@@ -339,16 +339,21 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             .unwrap_or_default();
         return Ok(json!({"rules": list}));
     }
+    // The cells an edited rule applies to from now on: `range`, else the selection.
+    let cells = if bool_param(p, "cells").unwrap_or(false) { Some(target_ranges(s, p)?) } else { None };
     let edited = match (p.get("edit"), p.get("rule")) {
         (None, _) => None,
-        (Some(_), None) => return Err(bad("home.manageRules", "missing `rule` for an edit")),
-        (Some(e), Some(rule)) => {
+        // `cells: true` alone gives the rule other cells and leaves it as it is.
+        (Some(_), None) if cells.is_none() => return Err(bad("home.manageRules", "missing `rule` for an edit")),
+        (Some(e), rule) => {
             let i = e.as_u64().ok_or_else(|| bad("home.manageRules", "`edit` must be a rule index"))?;
             // A number too large for `usize` on this target names no rule: casting it would
             // wrap to a real index and replace that rule instead of reporting out of range.
             let i = usize::try_from(i).map_err(|_| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            let rule = cf_rule(rule, "home.manageRules")?;
-            check_cf_rule("home.manageRules", &rule)?;
+            let rule = rule.map(|rule| cf_rule(rule, "home.manageRules")).transpose()?;
+            if let Some(rule) = &rule {
+                check_cf_rule("home.manageRules", rule)?;
+            }
             Some((i, rule))
         }
     };
@@ -362,7 +367,12 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some((i, rule)) = edited {
             let cf = sh.cond_formats.get_mut(i).ok_or_else(|| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            cf.rule = rule;
+            if let Some(rule) = rule {
+                cf.rule = rule;
+            }
+            if let Some(cells) = &cells {
+                cf.ranges.clone_from(cells);
+            }
         }
         if let Some(i) = u32_param(p, "moveUp").map(|v| v as usize)
             && i > 0

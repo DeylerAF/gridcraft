@@ -227,7 +227,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Manage Rules…",
             ["Home", "Styles", "Conditional Formatting"],
             None,
-            "{delete?: index, moveUp?: index, moveDown?: index, edit?: index, rule?: {...} (with edit)}",
+            "{delete?: index, moveUp?: index, moveDown?: index, edit?: index, rule?: {...} (with edit), cells?: true (with edit: the rule applies to `range`, else the selection)}",
             has_doc,
             manage_cf
         ),
@@ -473,6 +473,19 @@ mod tests {
         s.execute("home.manageRules", json!({"delete": 0, "moveDown": 0})).unwrap();
         let rules = s.execute("home.manageRules", json!({})).unwrap();
         assert_eq!(rules["rules"].as_array().map(Vec::len), Some(0));
+    }
+
+    #[test]
+    fn a_rule_is_given_other_cells() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "duplicate"}})).unwrap();
+        let before = s.execute("home.manageRules", json!({})).unwrap()["rules"][0]["rule"].clone();
+        s.execute("home.manageRules", json!({"edit": 0, "cells": true, "range": "B2:C5"})).unwrap();
+        let after = s.execute("home.manageRules", json!({})).unwrap()["rules"][0].clone();
+        assert_eq!((&after["ranges"], &after["rule"]), (&json!(["B2:C5"]), &before));
+        assert!(s.execute("home.manageRules", json!({"edit": 0})).is_err());
+        assert!(s.execute("home.manageRules", json!({"edit": 3, "cells": true})).is_err());
     }
 
     #[test]
