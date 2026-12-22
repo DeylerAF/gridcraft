@@ -18,14 +18,16 @@ use crate::outline;
 use crate::selection::current_region;
 
 mod filter;
+mod filter_dates;
 mod grouping;
 mod sort;
 mod tools;
 mod validation;
 
 pub use filter::{
-    FilterChoice, HeadFilter, filter_at, filter_by_cell_params, filter_choices, filter_choices_at, filter_choices_params, filter_choices_selection,
-    filter_choices_selection_at, filter_selection, filter_values,
+    DateDay, DateMonth, DateYear, FilterChoice, FilterColors, HeadFilter, filter_at, filter_by_cell_params, filter_choices, filter_choices_at,
+    filter_choices_params, filter_choices_selection, filter_choices_selection_at, filter_colors_at, filter_date_tree_at, filter_selection,
+    filter_values,
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 pub(crate) use filter::{grow_autofilter, migrate_loaded_autofilters, set_table_criterion, slicer_identity_token, slicer_tile_text};
@@ -71,7 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Filter Column",
             [],
             None,
-            "{column: \"B\" (or 0-based offset), table?: name (its own filter), values?: [..], blanks?: bool, custom?: {op: \">\", value: \"10\", op2?, value2?, and?}, top?: {count, bottom?, percent?}, aboveAverage?: bool, clear?: bool}",
+            "{column: \"B\" (or 0-based offset), table?: name (its own filter), values?: [..], blanks?: bool, dates?: [\"2024\", \"2024-03\" or \"2024-03-15\"] (a row whose date is in one passes, beside values), dynamic?: \"today\", \"thisWeek\" (weeks start on Sunday), \"thisMonth\", \"lastQuarter\", \"yearToDate\", \"Q1\" to \"Q4\" or \"M1\" to \"M12\" (any year), color?: {fill: \"#RRGGBB\" or \"none\"} or {font: \"#RRGGBB\" or \"auto\"} (the colour the cell shows, conditional formats included), custom?: {op: \">\", value: \"10\", op2?, value2?, and?}, top?: {count, bottom?, percent?}, aboveAverage?: bool, clear?: bool}",
             has_doc,
             filter_by
         ),

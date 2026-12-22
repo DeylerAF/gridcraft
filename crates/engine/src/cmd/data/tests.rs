@@ -1038,3 +1038,248 @@ fn a_tables_own_filter_is_reapplied_and_kept_in_the_file() {
     let right = filter_at(back.active(), CellRef::parse("E11").unwrap()).unwrap();
     assert!(right.criterion(4).is_some(), "the second table's filter is in the file");
 }
+
+// ---------------------------------------------------------------- AutoFilter by date, period and colour
+
+use gridcraft_core::date::{DateSystem, serial_from_ymd, serial_in_system};
+use gridcraft_model::DynamicKind;
+
+fn serial_of(sys: DateSystem, y: i64, m: i64, d: i64) -> f64 {
+    serial_from_ymd(sys, y, m, d).unwrap()
+}
+
+fn set_date_system(s: &mut Session, sys: DateSystem) {
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).date_system = sys;
+}
+
+/// A filtered A1:B7: a header, three dates (in the `yyyy-mm-dd` format), a 2024-04-01 date, a number in the
+/// General format and a blank in column A.
+fn dated_session(sys: DateSystem) -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    set_date_system(&mut s, sys);
+    let values = json!([
+        ["When", "Qty"],
+        [serial_of(sys, 2024, 3, 15), 1],
+        [serial_of(sys, 2024, 3, 20), 2],
+        [serial_of(sys, 2023, 6, 1), 3],
+        [serial_of(sys, 2024, 4, 1), 4],
+        [5, 5],
+        [null, 6]
+    ]);
+    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2:A5", "code": "yyyy-mm-dd"})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:B7"})).unwrap();
+    s
+}
+
+#[test]
+fn a_date_list_checks_dates_of_either_date_system_and_passes_only_dates() {
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let mut s = dated_session(sys);
+        // March 2024 holds rows 2 and 3; the number in General format and the blank are not dates.
+        s.execute("data.filterBy", json!({"column": "A", "dates": ["2024-03"]})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [4, 5, 6, 7], "{sys:?}");
+        // A year and a day beside each other.
+        s.execute("data.filterBy", json!({"column": "A", "dates": ["2023", "2024-03-15"]})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [3, 5, 6, 7], "{sys:?}");
+    }
+}
+
+#[test]
+fn a_day_item_takes_a_date_with_a_time_of_day() {
+    let sys = DateSystem::D1900;
+    let mut s = Session::new();
+    s.new_workbook();
+    let values = json!([["When"], [serial_of(sys, 2024, 3, 15) + 0.775], [serial_of(sys, 2024, 3, 16) + 0.1]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "A2:A3", "code": "yyyy-mm-dd hh:mm"})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A3"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "dates": ["2024-03-15"]})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3]);
+}
+
+#[test]
+fn a_dynamic_period_counts_from_todays_date_in_both_date_systems() {
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let today = serial_in_system(sys, gridcraft_calc::now_serial()).floor();
+        let mut s = Session::new();
+        s.new_workbook();
+        set_date_system(&mut s, sys);
+        let values = json!([["When"], [today - 1.0], [today], [today + 1.0]]);
+        s.execute("range.setValues", json!({"range": "A1", "values": values})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "A2:A4", "code": "yyyy-mm-dd"})).unwrap();
+        s.execute("data.filter", json!({"range": "A1:A4"})).unwrap();
+        s.execute("data.filterBy", json!({"column": "A", "dynamic": "today"})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [2, 4], "{sys:?}");
+        s.execute("data.filterBy", json!({"column": "A", "dynamic": "tomorrow"})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [2, 3], "{sys:?}");
+        // The filter keeps the bounds of the period it was made in, as the file will.
+        let wb = &s.doc().unwrap().wb;
+        let crit = filter_at(wb.active(), CellRef::parse("A1").unwrap()).unwrap().criterion(0).cloned();
+        assert_eq!(
+            crit,
+            Some(FilterCriterion::Dynamic {
+                kind: DynamicKind::Tomorrow,
+                val: Some(today + 1.0),
+                max_val: Some(today + 1.0),
+                val_iso: None,
+                max_val_iso: None
+            })
+        );
+    }
+}
+
+#[test]
+fn a_saved_date_filter_reapplied_hides_the_rows_it_hides() {
+    let mut s = dated_session(DateSystem::D1900);
+    s.execute("data.filterBy", json!({"column": "A", "dates": ["2024-03"]})).unwrap();
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut reopened = Session::new();
+    reopened.add_document(crate::DocState::from_saved(wb, None, "saved".into(), crate::Trust::FromFile));
+    reopened.execute("data.reapply", json!({})).unwrap();
+    assert_eq!(hidden_rows_of(&reopened), [4, 5, 6, 7], "the filter the file kept, not a list that hides every row");
+}
+
+#[test]
+fn a_saved_colour_filter_reapplied_hides_the_rows_it_hides() {
+    // The fill is kept as a dxf in the file, so the colour has to come back as the same RGB.
+    let mut s = coloured_session();
+    s.execute("data.filterBy", json!({"column": "A", "color": {"fill": "#FF0000"}})).unwrap();
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    let mut reopened = Session::new();
+    reopened.add_document(crate::DocState::from_saved(wb, None, "saved".into(), crate::Trust::FromFile));
+    reopened.execute("data.reapply", json!({})).unwrap();
+    assert_eq!(hidden_rows_of(&reopened), [3, 4, 5]);
+}
+
+#[test]
+fn undo_takes_back_a_date_filter() {
+    let mut s = dated_session(DateSystem::D1904);
+    s.execute("data.filterBy", json!({"column": "A", "dates": ["2024-03"]})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [4, 5, 6, 7]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(hidden_rows_of(&s), Vec::<u32>::new());
+}
+
+#[test]
+fn a_date_filter_with_a_bad_date_or_period_is_refused() {
+    let mut s = dated_session(DateSystem::D1900);
+    for p in [
+        json!({"column": "A", "dates": ["2024-13"]}),
+        json!({"column": "A", "dates": ["March"]}),
+        json!({"column": "A", "dates": "2024"}),
+        json!({"column": "A", "dynamic": "thisDecade"}),
+        json!({"column": "A", "color": {"fill": "red"}}),
+        json!({"column": "A", "color": {"border": "#FF0000"}}),
+    ] {
+        assert!(s.execute("data.filterBy", p.clone()).is_err(), "{p}");
+    }
+}
+
+/// Cells A2:A6 hold 1, 2, 3, 7 and 4 (in that order) with fills red, blue, none, and a conditional format
+/// that paints values over 5 light red (#FFC7CE). A3 has a green font, the others the automatic font.
+fn coloured_cells() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Value"], [1], [2], [3], [7], [4]]})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A2", "color": "#FF0000"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A6", "color": "#FF0000"})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A3", "color": "#0000FF"})).unwrap();
+    s.execute("home.fontColor", json!({"range": "A3", "color": "#00FF00"})).unwrap();
+    s.execute(
+        "home.conditionalFormat",
+        json!({"range": "A2:A6", "rule": {"type": "cellIs", "operator": "greater", "value": "5", "preset": "lightRedFill"}}),
+    )
+    .unwrap();
+    s
+}
+
+fn coloured_session() -> Session {
+    let mut s = coloured_cells();
+    s.execute("data.filter", json!({"range": "A1:A6"})).unwrap();
+    s
+}
+
+#[test]
+fn a_colour_filter_compares_the_colour_a_cell_shows_including_conditional_ones() {
+    let cases = [
+        (json!({"fill": "#FF0000"}), vec![3, 4, 5]),
+        (json!({"fill": "none"}), vec![2, 3, 5, 6]),
+        (json!({"fill": "#FFC7CE"}), vec![2, 3, 4, 6]),
+        (json!({"font": "#00FF00"}), vec![2, 4, 5, 6]),
+        (json!({"font": "auto"}), vec![3]),
+    ];
+    for (color, hidden) in cases {
+        let mut s = coloured_session();
+        s.execute("data.filterBy", json!({"column": "A", "color": color})).unwrap();
+        assert_eq!(hidden_rows_of(&s), hidden, "{color}");
+    }
+}
+
+#[test]
+fn a_theme_fill_matches_the_rgb_it_resolves_to() {
+    let mut s = coloured_cells();
+    s.execute("home.fillColor", json!({"range": "A4", "color": {"theme": 4, "tint": 0}})).unwrap();
+    s.execute("data.filter", json!({"range": "A1:A6"})).unwrap();
+    let wb = &s.doc().unwrap().wb;
+    let hex = gridcraft_model::Color::Theme(4, 0).hex(&wb.theme).unwrap();
+    s.execute("data.filterBy", json!({"column": "A", "color": {"fill": hex}})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [2, 3, 5, 6], "only the theme-filled row is left");
+}
+
+#[test]
+fn the_colour_list_gives_each_colour_once_in_order_with_no_fill_and_the_automatic_font() {
+    let s = coloured_session();
+    let colours = filter_colors_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
+    assert_eq!(colours.fills, vec![[0xFF, 0, 0], [0, 0, 0xFF], [0xFF, 0xC7, 0xCE]]);
+    assert!(colours.no_fill);
+    assert_eq!(colours.fonts, vec![[0, 0xFF, 0]]);
+    assert!(colours.auto_font);
+}
+
+#[test]
+fn the_colour_list_stops_at_64_colours_of_a_kind() {
+    let mut s = Session::new();
+    s.new_workbook();
+    let mut rows = vec![json!(["Value"])];
+    rows.extend((0..70).map(|_| json!([0])));
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    for i in 0..70 {
+        s.execute("home.fillColor", json!({"range": format!("A{}", i + 2), "color": format!("#{:06X}", i + 1)})).unwrap();
+    }
+    s.execute("data.filter", json!({"range": "A1:A71"})).unwrap();
+    let colours = filter_colors_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
+    assert_eq!(colours.fills.len(), 64);
+    assert_eq!(colours.fills[0], [0, 0, 1]);
+}
+
+#[test]
+fn the_date_tree_gives_years_months_and_days_with_what_the_filter_checks() {
+    let mut s = dated_session(DateSystem::D1900);
+    let head = CellRef::parse("A1").unwrap();
+    let tree = filter_date_tree_at(&s.doc().unwrap().wb, 0, head);
+    assert_eq!(tree.iter().map(|y| (y.year, y.checked, y.partly)).collect::<Vec<_>>(), vec![(2023, true, false), (2024, true, false)]);
+    assert_eq!(tree[1].months.iter().map(|m| m.month).collect::<Vec<_>>(), [3, 4]);
+    assert_eq!(tree[1].months[0].days.iter().map(|d| (d.day, d.checked)).collect::<Vec<_>>(), [(15, true), (20, true)]);
+
+    s.execute("data.filterBy", json!({"column": "A", "dates": ["2024-03-15"]})).unwrap();
+    let tree = filter_date_tree_at(&s.doc().unwrap().wb, 0, head);
+    assert!(!tree[0].checked && !tree[0].partly, "2023 has no row that passes");
+    let y2024 = &tree[1];
+    assert!(!y2024.checked && y2024.partly, "2024 is partly checked");
+    let march = &y2024.months[0];
+    assert!(!march.checked && march.partly);
+    assert_eq!(march.days.iter().map(|d| (d.day, d.checked)).collect::<Vec<_>>(), [(15, true), (20, false)]);
+}
+
+#[test]
+fn the_date_tree_follows_the_other_columns_filters() {
+    let mut s = dated_session(DateSystem::D1900);
+    s.execute("data.filterBy", json!({"column": "B", "custom": {"op": ">=", "value": "3"}})).unwrap();
+    let tree = filter_date_tree_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
+    assert_eq!(tree.iter().map(|y| y.year).collect::<Vec<_>>(), [2023, 2024]);
+    assert_eq!(tree[1].months.iter().map(|m| m.month).collect::<Vec<_>>(), [4], "March's rows have quantities 1 and 2");
+}

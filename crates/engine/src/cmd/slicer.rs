@@ -259,7 +259,7 @@ fn reapply_slicer(wb: &mut Workbook, sheet: usize, id: u32) -> Result<()> {
     }
     let criterion = sl.selected.map(|values| {
         let identities = values.iter().map(|v| super::data::slicer_identity_token(v)).collect();
-        FilterCriterion::Values { values, blanks: false, identities }
+        FilterCriterion::Values { values, blanks: false, identities, dates: vec![], calendar_type: None }
     });
     super::data::set_table_criterion(wb, sheet, &sl.table, &sl.column, criterion);
     Ok(())
