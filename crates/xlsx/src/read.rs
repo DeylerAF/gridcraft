@@ -445,6 +445,19 @@ fn remember_imported_chart_tab(wb: &Workbook, active_rel: Option<&str>) {
     }
 }
 
+/// The people whose comments the workbook holds.
+fn read_persons(cx: &mut Ctx, wb_rels: &[Rel]) {
+    if let Some(r) = find_rel(wb_rels, "person")
+        && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
+    {
+        for p in x.kids("person") {
+            if let (Some(id), Some(n)) = (p.attr("id"), p.attr("displayName")) {
+                cx.persons.insert(id.to_string(), n.to_string());
+            }
+        }
+    }
+}
+
 pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(Workbook, ReadReport), IoError> {
     let functions = opts.functions;
     let known_function = opts.known_function;
@@ -505,15 +518,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     read_workbook_styles(&mut cx, &mut wb, &wb_rels)?;
     read_shared_strings(&mut cx, &wb_rels)?;
 
-    if let Some(r) = find_rel(&wb_rels, "person").cloned()
-        && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
-    {
-        for p in x.kids("person") {
-            if let (Some(id), Some(n)) = (p.attr("id"), p.attr("displayName")) {
-                cx.persons.insert(id.to_string(), n.to_string());
-            }
-        }
-    }
+    read_persons(&mut cx, &wb_rels);
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
     crate::slicers::read_caches(&mut cx, &wb_rels);

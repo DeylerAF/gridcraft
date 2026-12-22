@@ -362,7 +362,15 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     names.push_str(&crate::slicers::defined_names(&out));
     let slicer_caches = crate::slicers::write_caches(&mut wb_rels, &mut out, &pivots, wb);
 
-    let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc, &slicer_caches);
+    let w = write_workbook_xml(
+        WorkbookHeader { wb, active, needs_calc: out.needs_calc },
+        &sheets_xml,
+        &names,
+        &kept,
+        &mut pivots,
+        &mut wb_rels,
+        &slicer_caches,
+    );
 
     // Workbook-level parts.
     let mut extra_fmts = pivots.number_formats(wb);
@@ -500,6 +508,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
 struct WorkbookHeader<'a> {
     wb: &'a Workbook,
     active: usize,
+    needs_calc: bool,
 }
 
 fn write_workbook_xml(
@@ -509,10 +518,9 @@ fn write_workbook_xml(
     kept: &crate::passthrough::WorkbookKept,
     pivots: &mut crate::pivot::PivotWriter,
     wb_rels: &mut Rels,
-    needs_calc: bool,
     slicer_caches: &str,
 ) -> String {
-    let WorkbookHeader { wb, active } = header;
+    let WorkbookHeader { wb, active, needs_calc } = header;
     let mut w = format!("{XML_DECL}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
     // A workbook read from a file keeps its <fileVersion> as it was: Excel trusts the saved values
     // only when appName is "xl" (#799). One without names GridCraft (#1699), and Excel recalculates it.
