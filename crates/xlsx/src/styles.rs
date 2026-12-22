@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
-use gridcraft_model::style::{DxfStated, Protection};
+use gridcraft_model::style::{DxfStated, GradientFill, GradientKind, GradientStop, MAX_GRADIENT_STOPS, Protection};
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, Underline, VAlign, VertAlign,
     Workbook,
@@ -172,12 +172,32 @@ pub fn read_fill(e: &El, palette: &[u32], dxf: bool) -> Fill {
         return Fill { pattern, fg, bg, gradient: None };
     }
     if let Some(g) = e.child("gradientFill") {
-        // Approximated by the first stop's colour.
-        if let Some(c) = g.kids("stop").next().and_then(|s| s.child("color")) {
-            return Fill::solid(read_color(c, palette));
-        }
+        return read_gradient(g, palette);
     }
     Fill::default()
+}
+
+/// A `<gradientFill>`: a linear gradient (the default `type`) or a path gradient, its stops in
+/// file order. Fewer than two stops is no gradient: the first stop's colour is the solid fill.
+fn read_gradient(g: &El, palette: &[u32]) -> Fill {
+    let stops: Vec<GradientStop> = g
+        .kids("stop")
+        .take(MAX_GRADIENT_STOPS)
+        .map(|s| GradientStop::new(s.attr_f64("position").unwrap_or(0.0), opt_color(s.child("color"), palette)))
+        .collect();
+    if stops.len() < 2 {
+        return match g.kids("stop").next().and_then(|s| s.child("color")) {
+            Some(c) => Fill::solid(read_color(c, palette)),
+            None => Fill::default(),
+        };
+    }
+    let kind = if g.attr("type") == Some("path") {
+        let inset = |name: &str| g.attr_f64(name).unwrap_or(0.0);
+        GradientKind::path([inset("left"), inset("right"), inset("top"), inset("bottom")])
+    } else {
+        GradientKind::linear(g.attr_f64("degree").unwrap_or(0.0))
+    };
+    Fill::gradient(GradientFill::new(kind, stops))
 }
 
 fn border_style(s: &str) -> BorderStyle {
@@ -535,7 +555,30 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     s
 }
 
+/// A `<fill>` holding a gradient. A gradient with fewer than two stops is written as its solid colour.
+fn gradient_fill_xml(g: &GradientFill) -> String {
+    let mut s = String::from("<fill><gradientFill");
+    match g.kind {
+        GradientKind::Linear { .. } => {
+            let _ = write!(s, " type=\"linear\" degree=\"{}\"", num(g.kind.degrees().unwrap_or(0.0)));
+        }
+        GradientKind::Path { .. } => {
+            let [left, right, top, bottom] = g.kind.insets().unwrap_or([0.0; 4]);
+            let _ = write!(s, " type=\"path\" left=\"{}\" right=\"{}\" top=\"{}\" bottom=\"{}\"", num(left), num(right), num(top), num(bottom));
+        }
+    }
+    s.push('>');
+    for stop in &g.stops {
+        let _ = write!(s, "<stop position=\"{}\"><color {}/></stop>", num(stop.position_f64()), color_attrs(&stop.color));
+    }
+    s.push_str("</gradientFill></fill>");
+    s
+}
+
 fn fill_xml(f: &Fill, dxf: bool) -> String {
+    if let Some(g) = f.gradient.as_deref().filter(|g| g.stops.len() >= 2) {
+        return gradient_fill_xml(g);
+    }
     if f.pattern == PatternType::None {
         return "<fill><patternFill patternType=\"none\"/></fill>".into();
     }
@@ -932,5 +975,137 @@ mod tests {
             assert_eq!(reopened.named, styles.named);
             assert_eq!(reopened.dxfs, styles.dxfs);
         }
+    }
+}
+
+#[cfg(test)]
+mod gradient_tests {
+    use super::*;
+
+    /// A `styles.xml` written the way Excel writes gradients: a linear fill at 90 degrees, a linear
+    /// fill at 45 with theme colours and tints, a path fill, three stops, one stop (a solid fill),
+    /// and a differential format with a gradient.
+    const EXCEL_STYLES: &str = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="1"><font><sz val="11"/><name val="Calibri"/><scheme val="minor"/></font></fonts>
+<fills count="7">
+<fill><patternFill patternType="none"/></fill>
+<fill><patternFill patternType="gray125"/></fill>
+<fill><gradientFill degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>
+<fill><gradientFill degree="45"><stop position="0"><color theme="4" tint="0.4"/></stop><stop position="1"><color theme="5" tint="-0.25"/></stop></gradientFill></fill>
+<fill><gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5"><stop position="0"><color rgb="FFFFFFFF"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill></fill>
+<fill><gradientFill><stop position="0"><color rgb="FF00FF00"/></stop><stop position="0.5"><color rgb="FFFFFF00"/></stop><stop position="1"><color rgb="FFFF0000"/></stop></gradientFill></fill>
+<fill><gradientFill degree="90"><stop position="0"><color rgb="FF123456"/></stop></gradientFill></fill>
+</fills>
+<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+<cellXfs count="7">
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+<xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="3" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="4" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="5" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="6" borderId="0" xfId="0" applyFill="1"/>
+<xf numFmtId="0" fontId="0" fillId="1" borderId="0" xfId="0"/>
+</cellXfs>
+<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>
+<dxfs count="1"><dxf><fill><gradientFill degree="90"><stop position="0"><color rgb="FFABCDEF"/></stop><stop position="1"><color rgb="FF000000"/></stop></gradientFill></fill></dxf></dxfs>
+</styleSheet>"#;
+
+    fn read(xml: &str) -> StylesIn {
+        read_styles(&crate::xml::parse(xml.as_bytes()).unwrap(), &[], "Calibri")
+    }
+
+    fn stop(position: f64, color: Color) -> GradientStop {
+        GradientStop::new(position, color)
+    }
+
+    #[test]
+    fn excel_gradients_are_read_with_their_kind_stops_and_colours() {
+        let styles = read(EXCEL_STYLES);
+        let linear = styles.xfs[1].fill.gradient.as_deref().unwrap();
+        assert_eq!(linear.kind, GradientKind::Linear { degree: 90_000 });
+        assert_eq!(linear.stops, vec![stop(0.0, Color::Rgb(0xFF0000)), stop(1.0, Color::Rgb(0x0000FF))]);
+        assert_eq!(styles.xfs[1].fill.pattern, PatternType::Solid, "the solid colour of the first stop stays");
+        assert_eq!(styles.xfs[1].fill.fg, Color::Rgb(0xFF0000));
+
+        let themed = styles.xfs[2].fill.gradient.as_deref().unwrap();
+        assert_eq!(themed.kind, GradientKind::Linear { degree: 45_000 });
+        assert_eq!(themed.stops, vec![stop(0.0, Color::Theme(4, 400)), stop(1.0, Color::Theme(5, -250))]);
+
+        let path = styles.xfs[3].fill.gradient.as_deref().unwrap();
+        assert_eq!(path.kind, GradientKind::Path { left: 50_000, right: 50_000, top: 50_000, bottom: 50_000 });
+        assert_eq!(path.stops.len(), 2);
+
+        let three = styles.xfs[4].fill.gradient.as_deref().unwrap();
+        assert_eq!(three.kind, GradientKind::Linear { degree: 0 }, "the default direction is left to right");
+        assert_eq!(three.stops.len(), 3);
+        assert_eq!(three.stops[1], stop(0.5, Color::Rgb(0xFFFF00)));
+
+        // One stop is no gradient: its colour is the solid fill, as it was before gradients were read.
+        assert_eq!(styles.xfs[5].fill, Fill::solid(Color::Rgb(0x123456)));
+
+        let dxf = styles.dxfs[0].fill.gradient.as_deref().unwrap();
+        assert_eq!(dxf.kind, GradientKind::Linear { degree: 90_000 });
+        assert_eq!(styles.dxfs[0].fill.fg, Color::Rgb(0xABCDEF));
+    }
+
+    #[test]
+    fn gradient_positions_and_insets_are_clamped_and_stops_capped() {
+        let mut stops = String::new();
+        for i in 0..300 {
+            stops.push_str(&format!("<stop position=\"{}\"><color rgb=\"FF0000{:02X}\"/></stop>", i as f64 / 100.0, i % 256));
+        }
+        let xml = format!(
+            r#"<styleSheet><fills count="1"><fill><gradientFill type="path" left="-3" right="9" top="NaN" bottom="0.25">{stops}</gradientFill></fill></fills>
+            <cellXfs count="1"><xf fillId="0"/></cellXfs></styleSheet>"#
+        );
+        let fill = &read(&xml).xfs[0].fill;
+        let g = fill.gradient.as_deref().unwrap();
+        assert_eq!(g.kind, GradientKind::Path { left: 0, right: 100_000, top: 0, bottom: 25_000 });
+        assert_eq!(g.stops.len(), MAX_GRADIENT_STOPS);
+        assert!(g.stops.iter().all(|s| s.position <= 100_000));
+    }
+
+    #[test]
+    fn gradients_survive_a_save_and_read_again_with_the_same_xml() {
+        let styles = read(EXCEL_STYLES);
+        let mut wb = Workbook::new();
+        for xf in &styles.xfs {
+            wb.styles.intern(xf.clone());
+        }
+        wb.cell_styles = styles.named.clone();
+        let (xml, _) = write_styles(&wb, &styles.dxfs, &[], NumFmts::default());
+        let reopened = read(&xml);
+        assert_eq!(reopened.xfs, styles.xfs);
+        assert_eq!(reopened.dxfs, styles.dxfs);
+
+        // Written again, the same XML.
+        let mut again = Workbook::new();
+        for xf in &reopened.xfs {
+            again.styles.intern(xf.clone());
+        }
+        let (second, _) = write_styles(&again, &reopened.dxfs, &[], NumFmts::default());
+        assert_eq!(second, xml);
+
+        // The XML a gradient is written as, in the form Excel reads.
+        let fills = &xml[xml.find("<fills").unwrap()..xml.find("</fills>").unwrap()];
+        assert!(
+            fills.contains(r#"<fill><gradientFill type="linear" degree="90"><stop position="0"><color rgb="FFFF0000"/></stop><stop position="1"><color rgb="FF0000FF"/></stop></gradientFill></fill>"#),
+            "{fills}"
+        );
+        assert!(fills.contains(r#"<gradientFill type="linear" degree="45"><stop position="0"><color theme="4" tint="0.4"/></stop>"#), "{fills}");
+        assert!(fills.contains(r#"<gradientFill type="path" left="0.5" right="0.5" top="0.5" bottom="0.5">"#), "{fills}");
+        assert!(xml.contains(r#"<dxf><fill><gradientFill type="linear" degree="90">"#), "{xml}");
+    }
+
+    #[test]
+    fn a_gradient_with_one_stop_is_written_as_its_solid_colour() {
+        let mut wb = Workbook::new();
+        let fill = Fill::gradient(GradientFill::new(GradientKind::linear(0.0), vec![stop(0.0, Color::Rgb(0x00FF00))]));
+        wb.styles.intern(Style { fill: fill.clone(), ..Style::default() });
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        assert!(!xml.contains("gradientFill"), "{xml}");
+        assert!(xml.contains(r#"<fgColor rgb="FF00FF00"/>"#), "{xml}");
+        assert_eq!(read(&xml).xfs[1].fill, Fill::solid(Color::Rgb(0x00FF00)));
     }
 }

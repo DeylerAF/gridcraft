@@ -18,6 +18,7 @@ mod equation_tests;
 mod extlist;
 mod fixtures;
 mod google_sheets_dummy;
+mod gradient_fill;
 mod ink_roundtrip;
 mod kept_objects;
 mod limits;
