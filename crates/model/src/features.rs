@@ -991,6 +991,28 @@ pub enum ShapeKind {
     Equation,
 }
 
+/// The preset geometry of a shape the kind does not describe: a preset GridCraft has no kind for
+/// (a star, a connector), the adjust values of a preset, or its flips. Saved with the shape, so an
+/// edited star is still a star. `Shape::kind` stays the closest kind for programs that do not know
+/// the preset.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShapeGeometry {
+    /// The preset's name (`star5`, `bentConnector3`).
+    pub preset: String,
+    /// The adjust values (`a:gd` name and formula, such as `adj` and `val 16667`), in file order.
+    #[serde(default)]
+    pub adjust: Vec<(String, String)>,
+    /// Mirrored left to right, and top to bottom.
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
+    /// The arrow heads of a line or connector, as `(head, tail)` types (`none`, `triangle`,
+    /// `stealth`, `diamond`, `oval`, `arrow`). `None` is the kind's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_ends: Option<(String, String)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shape {
     pub id: u32,
@@ -1005,6 +1027,10 @@ pub struct Shape {
     /// Degrees clockwise about the anchor rect's centre, in `[0, 360)`.
     #[serde(default)]
     pub rotation: f32,
+    /// The preset geometry the kind does not hold (see [`ShapeGeometry`]); `None` for the kinds
+    /// the model describes on its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<ShapeGeometry>,
     /// An equation's layout, rebuilt from `text` and never saved.
     #[serde(skip)]
     pub math: EquationCache,

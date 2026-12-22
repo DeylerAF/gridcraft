@@ -1,4 +1,5 @@
 use super::*;
+use crate::drawing::{KeepCandidate, keep};
 
 use crate::document_properties::{CONTENT_TYPE as CUSTOM_PROPERTIES_CONTENT_TYPE, PropertyRoots, SourceProperties};
 
@@ -440,6 +441,69 @@ impl KeptReader {
             p.charts = kept;
             sheet.preserved = Some(Arc::new(p));
         }
+    }
+
+    /// Keeps the original XML of the pictures and shapes read into `sheet` from its drawing
+    /// (`Ctx::drawing_keeps`), with the parts and relationships each refers to. An object that can't
+    /// be kept (a relationship to a missing or rewritten part, size limits) is written from the model
+    /// on save, and the reason is a warning.
+    pub fn objects(&mut self, cx: &mut Ctx<'_>, sheet: &mut Sheet) {
+        let read = std::mem::take(&mut cx.drawing_keeps);
+        if !self.on || read.is_empty() {
+            return;
+        }
+        let mut kept = vec![];
+        for candidate in read {
+            let (id, part) = (candidate.id, candidate.part.clone());
+            match self.object(cx, candidate) {
+                Ok(k) => kept.push(k),
+                Err(why) => cx.warn(format!("{part}: object {id} is written from the model: {why}")),
+            }
+        }
+        if !kept.is_empty() {
+            let mut p = sheet.preserved.as_deref().cloned().unwrap_or_default();
+            p.objects = kept;
+            sheet.preserved = Some(Arc::new(p));
+        }
+    }
+
+    /// One object's kept form: its XML, and what it refers to from its drawing part. Fails (keeping
+    /// nothing) when a relationship is missing, rewritten or unreadable, or when a limit is reached.
+    fn object(&mut self, cx: &mut Ctx<'_>, c: KeepCandidate) -> Result<PreservedObject, String> {
+        // The parts already counted against the budget are given back when a later relationship fails.
+        let (budget, slots) = (self.budget, self.parts_left);
+        let result = self.object_parts(cx, c);
+        if result.is_err() {
+            (self.budget, self.parts_left) = (budget, slots);
+        }
+        result
+    }
+
+    fn object_parts(&mut self, cx: &mut Ctx<'_>, c: KeepCandidate) -> Result<PreservedObject, String> {
+        if c.xml.len() > MAX_FRAGMENT || c.xml.len() > self.budget {
+            return Err("it is too large to keep".into());
+        }
+        let picture = matches!(c.object, DrawingObject::Image(_));
+        let (picture_rel, refs) = keep::referenced(&c.xml, picture);
+        let drels = raw_rels(cx, &c.part)?;
+        // The picture's own image comes from the model, so only its relationship must exist.
+        if let Some(id) = &picture_rel
+            && !drels.iter().any(|r| &r.id == id)
+        {
+            return Err(format!("it refers to {id}, which the drawing does not have"));
+        }
+        let mut rels = vec![];
+        let mut parts = vec![];
+        for id in &refs {
+            let r = drels.iter().find(|r| &r.id == id).ok_or_else(|| format!("it refers to {id}, which the drawing does not have"))?;
+            if !r.external {
+                let found = self.closure(cx, r, &HashSet::new(), &[])?;
+                parts.extend(found);
+            }
+            rels.push(r.clone());
+        }
+        self.budget = self.budget.saturating_sub(c.xml.len());
+        Ok(PreservedObject { id: c.id, object: c.object, anchor: c.anchor, xml: c.xml, picture_rel, rels, parts })
     }
 
     /// The caches of the kept PivotTables, each with its `<pivotCache>` entry (original `cacheId`

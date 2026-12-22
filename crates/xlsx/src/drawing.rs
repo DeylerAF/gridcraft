@@ -6,11 +6,15 @@
 //! text. Both carry the source in `descr="gridcraft:latex:…"`, which wins on reading; without it,
 //! Office Math in the subset `omml` reads is converted back to LaTeX.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{
+    Anchor, AnchorMode, Color, DrawingObject, Image, PreservedObject, Shape, ShapeFormat, ShapeGeometry, ShapeKind, ShapeTextAlign, ShapeTextAnchor,
+    Sheet, Theme,
+};
 
 use crate::IoError;
 use crate::read::Ctx;
@@ -18,8 +22,10 @@ use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 mod ink;
+pub(crate) mod keep;
 mod outline;
 
+pub(crate) use keep::KeepCandidate;
 pub(crate) use outline::OutlineTheme;
 
 // ---------------------------------------------------------------- reading
@@ -174,6 +180,10 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             CraftItem::Other(_) => {}
         }
     }
+    // The objects' own XML, for keeping those the model still holds unchanged on save. Nothing is
+    // kept when the part does not line up with the anchors read above.
+    let expected: Vec<String> = anchors.iter().copied().chain(alt_anchors.iter()).map(|a| local_name(&a.object.name)).collect();
+    let spans = keep::object_spans(&bytes, &expected);
     for (n, craft_a) in anchors.into_iter().chain(alt_anchors.iter()).enumerate() {
         let anchor = placement_to_anchor(&craft_a.placement, sheet);
         let n = n + 1;
@@ -190,6 +200,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 .unwrap_or_default(),
             _ => vec![&obj_el],
         };
+        // An anchor yields one object only when its span is the object the model reads from it.
+        let span = spans.as_ref().and_then(|s| s.get(n - 1)).filter(|s| s.name == obj_el.name && objs.len() == 1);
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
@@ -205,7 +217,17 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     };
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
                     let id = cx.next_object_id();
-                    sheet.images.push(Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt });
+                    let image = Image { id, anchor, data: data.into(), mime: mime_for(&target).to_string(), alt };
+                    if let Some(span) = span {
+                        cx.drawing_keeps.push(KeepCandidate {
+                            part: part.to_string(),
+                            id,
+                            object: DrawingObject::Image(image.clone()),
+                            anchor,
+                            xml: span.xml.clone(),
+                        });
+                    }
+                    sheet.images.push(image);
                 }
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
@@ -259,7 +281,19 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 "sp" | "cxnSp" => {
                     if let Some(s) = read_shape(obj, anchor, cx.shape_outline_theme.as_ref()) {
                         let id = cx.next_object_id();
-                        sheet.shapes.push(Shape { id, ..s });
+                        let shape = Shape { id, ..s };
+                        // An equation is saved from its source (its marker and Office Math are rebuilt on save),
+                        // so its XML is not kept.
+                        if let Some(span) = span.filter(|_| shape.kind != ShapeKind::Equation) {
+                            cx.drawing_keeps.push(KeepCandidate {
+                                part: part.to_string(),
+                                id,
+                                object: DrawingObject::Shape(Box::new(shape.clone())),
+                                anchor,
+                                xml: span.xml.clone(),
+                            });
+                        }
+                        sheet.shapes.push(shape);
                     }
                 }
                 "grpSp" => cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})")),
@@ -268,6 +302,11 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The local part of a qualified element name (`xdr:sp` → `sp`).
+fn local_name(name: &str) -> String {
+    name.rsplit(':').next().unwrap_or(name).to_string()
 }
 
 fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<Shape> {
@@ -330,13 +369,18 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
             format: Default::default(),
             rotation: 0.0,
             math: Default::default(),
+            geometry: None,
         });
     }
-    let fill = sp.child("solidFill").and_then(dml_color).unwrap_or_default();
+    let (fill, no_fill) = read_fill(sp, obj);
     let outline = outline::read(ln, obj.path(&["style", "lnRef"]), theme);
     let text = tb.map(|tb| if has_math { math_body_text(tb) } else { body_text(tb) }).unwrap_or_default();
     let mut format = read_text_format(obj.child("txBody"));
-    format.no_fill = sp.child("noFill").is_some();
+    // Text with no colour of its own takes the colour of the style's font reference.
+    if tb.is_some() && format.text_color.is_none() {
+        format.text_color = obj.path(&["style", "fontRef"]).and_then(dml_color);
+    }
+    format.no_fill = no_fill;
     format.no_line = outline.no_line;
     format.line_width_pt = outline.width_pt;
     let rotation = sp
@@ -345,7 +389,115 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, math: Default::default() })
+    let geometry = read_geometry(sp, prst, kind);
+    Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, geometry, math: Default::default() })
+}
+
+/// The fill of a shape and whether it has none. Its own fill is read first: a solid colour, or the
+/// first stop of a gradient (for display). Without one, the style's fill reference decides: index 0
+/// is no fill, any other index the colour of the reference (Excel's default shape takes accent 1).
+fn read_fill(sp: &El, obj: &El) -> (Color, bool) {
+    if let Some(solid) = sp.child("solidFill") {
+        return (dml_color(solid).unwrap_or_default(), false);
+    }
+    if sp.child("noFill").is_some() {
+        return (Color::Auto, true);
+    }
+    if let Some(grad) = sp.child("gradFill") {
+        let stop = grad.child("gsLst").and_then(|l| l.child("gs")).and_then(dml_color);
+        return (stop.unwrap_or_default(), false);
+    }
+    if sp.child("pattFill").is_some() || sp.child("blipFill").is_some() {
+        return (Color::Auto, false);
+    }
+    match obj.path(&["style", "fillRef"]) {
+        Some(r) if r.attr_u32("idx") == Some(0) => (Color::Auto, true),
+        Some(r) => (dml_color(r).unwrap_or_default(), false),
+        None => (Color::Auto, false),
+    }
+}
+
+/// The preset geometry, adjust values, flips and arrow heads a shape carries beyond what its kind
+/// describes. `None` when the kind's own preset writes the shape as it was read.
+fn read_geometry(sp: &El, prst: &str, kind: ShapeKind) -> Option<ShapeGeometry> {
+    /// Most adjust values kept for one shape, and their longest name and formula.
+    const MAX_ADJUST: usize = 16;
+    const MAX_ADJUST_NAME: usize = 32;
+    const MAX_ADJUST_FORMULA: usize = 64;
+    /// Longest preset name kept (the longest the spec defines is about 30 characters).
+    const MAX_PRESET: usize = 64;
+    if prst.len() > MAX_PRESET {
+        return None;
+    }
+    let xfrm = sp.child("xfrm");
+    let flip_h = xfrm.is_some_and(|x| x.flag("flipH", false));
+    let flip_v = xfrm.is_some_and(|x| x.flag("flipV", false));
+    let adjust: Vec<(String, String)> = sp
+        .child("prstGeom")
+        .and_then(|g| g.child("avLst"))
+        .into_iter()
+        .flat_map(|list| list.kids("gd"))
+        .filter_map(|gd| Some((gd.attr("name")?.to_string(), gd.attr("fmla")?.to_string())))
+        .filter(|(name, fmla)| name.len() <= MAX_ADJUST_NAME && fmla.len() <= MAX_ADJUST_FORMULA)
+        .take(MAX_ADJUST)
+        .collect();
+    let line_ends = read_line_ends(sp.child("ln")).filter(|ends| *ends != default_ends(kind, prst));
+    if kind_preset(kind) == prst && adjust.is_empty() && !flip_h && !flip_v && line_ends.is_none() {
+        return None;
+    }
+    Some(ShapeGeometry { preset: prst.to_string(), adjust, flip_h, flip_v, line_ends })
+}
+
+/// The arrow heads of an outline, as `(head, tail)` types, when it names either one. Types GridCraft
+/// does not know are read as `none`.
+fn read_line_ends(ln: Option<&El>) -> Option<(String, String)> {
+    let ln = ln?;
+    let end = |tag: &str| ln.child(tag).map(|e| line_end_type(e.attr("type").unwrap_or("none")));
+    let (head, tail) = (end("headEnd"), end("tailEnd"));
+    (head.is_some() || tail.is_some()).then(|| (head.unwrap_or("none").to_string(), tail.unwrap_or("none").to_string()))
+}
+
+/// The line end types of the schema (`ST_LineEndType`); anything else is `none`.
+fn line_end_type(v: &str) -> &'static str {
+    match v {
+        "triangle" => "triangle",
+        "stealth" => "stealth",
+        "diamond" => "diamond",
+        "oval" => "oval",
+        "arrow" => "arrow",
+        _ => "none",
+    }
+}
+
+/// The preset GridCraft writes for a kind when the shape keeps none of its own.
+fn kind_preset(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => "rect",
+        ShapeKind::RoundedRectangle => "roundRect",
+        ShapeKind::Ellipse => "ellipse",
+        ShapeKind::Triangle => "triangle",
+        ShapeKind::Line | ShapeKind::Arrow => "line",
+    }
+}
+
+/// The arrow heads GridCraft writes for a kind on a preset: an arrow has a triangle at its tail, on
+/// the line preset only (a block arrow carries its head in its shape).
+fn default_ends(kind: ShapeKind, prst: &str) -> (String, String) {
+    let tail = if kind == ShapeKind::Arrow && prst == "line" { "triangle" } else { "none" };
+    ("none".to_string(), tail.to_string())
+}
+
+/// The kind GridCraft describes a preset with, for the presets it has a kind for.
+fn preset_kind(prst: &str) -> Option<ShapeKind> {
+    Some(match prst {
+        "rect" => ShapeKind::Rectangle,
+        "roundRect" => ShapeKind::RoundedRectangle,
+        "ellipse" => ShapeKind::Ellipse,
+        "triangle" => ShapeKind::Triangle,
+        "line" | "straightConnector1" => ShapeKind::Line,
+        "rightArrow" => ShapeKind::Arrow,
+        _ => return None,
+    })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -637,10 +789,16 @@ fn xfrm(a: &Anchor, tag: &str) -> String {
 
 /// `deg` is written as `rot`, in 60000ths of a degree.
 fn xfrm_rot(a: &Anchor, tag: &str, deg: f32) -> String {
+    xfrm_flip(a, tag, deg, false, false)
+}
+
+/// [`xfrm_rot`] with the mirror flags of a shape's geometry.
+fn xfrm_flip(a: &Anchor, tag: &str, deg: f32, flip_h: bool, flip_v: bool) -> String {
     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
     let rot = (f64::from(deg.rem_euclid(360.0)) * 60000.0).round() as i64;
     let rot = if rot > 0 { format!(" rot=\"{rot}\"") } else { String::new() };
-    format!("<{tag}{rot}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></{tag}>", e(a.width), e(a.height))
+    let flips = format!("{}{}", if flip_h { " flipH=\"1\"" } else { "" }, if flip_v { " flipV=\"1\"" } else { "" });
+    format!("<{tag}{rot}{flips}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></{tag}>", e(a.width), e(a.height))
 }
 
 pub fn srgb(c: &Color, theme: &Theme) -> Option<String> {
@@ -655,14 +813,36 @@ pub enum Obj<'a> {
     Shape(&'a Shape),
     /// A slicer and the name its part gives it.
     Slicer(&'a gridcraft_model::Slicer, &'a str),
+    /// A picture or shape written as it was read, when the model still holds it unchanged.
+    Kept(KeptObj<'a>),
+}
+
+/// A kept picture or shape: the object it was read as, the anchor it is placed at now, and the new
+/// ids of its relationships by their ids in the source drawing.
+pub struct KeptObj<'a> {
+    pub object: &'a PreservedObject,
+    pub anchor: &'a Anchor,
+    pub rels: HashMap<String, String>,
 }
 
 /// The drawing part for a sheet's objects (relationship ids already assigned).
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     let mut items = Vec::with_capacity(objs.len());
+    // A kept object goes in as a placeholder element, replaced by its XML once the drawing is written.
+    let mut kept: Vec<(String, String)> = vec![];
     for (i, o) in objs.iter().enumerate() {
         let id = i + 2;
         match o {
+            Obj::Kept(k) => {
+                let name = format!("gc-kept-{i}");
+                let body = keep::element(k.object, k.anchor, id, &k.rels, sheet);
+                kept.push((format!("<{name}/>"), body));
+                items.push(CraftItem::Anchor(CraftAnchor {
+                    placement: to_placement(sheet, k.anchor),
+                    object: craft_xml::El::new(name),
+                    client_data: None,
+                }));
+            }
             Obj::Image(img, rid) => {
                 let placement = to_placement(sheet, &img.anchor);
                 let mut anchor = CraftAnchor::picture(placement, id as u32, &format!("Picture {}", id - 1), &img.alt, rid);
@@ -727,26 +907,35 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
         }
     }
     let dr = CraftDrawing { items, attrs: Vec::new() };
-    String::from_utf8_lossy(&dr.to_xml()).into_owned()
+    let mut xml = String::from_utf8_lossy(&dr.to_xml()).into_owned();
+    if !kept.is_empty() {
+        let root = keep::root_declarations(&xml);
+        for (placeholder, body) in &kept {
+            xml = xml.replacen(placeholder, &keep::without_declarations(body, &root), 1);
+        }
+    }
+    xml
 }
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
-    let (prst, tx) = match sh.kind {
-        ShapeKind::Rectangle => ("rect", false),
-        ShapeKind::RoundedRectangle => ("roundRect", false),
-        ShapeKind::Ellipse => ("ellipse", false),
-        ShapeKind::Triangle => ("triangle", false),
-        ShapeKind::Line | ShapeKind::Arrow => ("line", false),
-        // Equations are written by `write_equation`; this arm keeps the match whole.
-        ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation => ("rect", true),
-        ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
-    };
+    let tx = matches!(sh.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation);
+    // The preset the shape keeps from the file, with its adjust values, flips and arrow heads, when
+    // its kind describes that preset; else the kind's own.
+    let geometry = geometry_of(sh);
+    let prst = geometry.map_or(kind_preset(sh.kind), |g| g.preset.as_str());
+    let (flip_h, flip_v) = geometry.map_or((false, false), |g| (g.flip_h, g.flip_v));
+    let (head_end, tail_end) = geometry.and_then(|g| g.line_ends.clone()).unwrap_or_else(|| default_ends(sh.kind, prst));
+    let adjust: String = geometry
+        .map(|g| g.adjust.iter().map(|(n, f)| format!("<a:gd name=\"{}\" fmla=\"{}\"/>", esc_attr(n), esc_attr(f))).collect())
+        .unwrap_or_default();
+    let av = if adjust.is_empty() { "<a:avLst/>".to_string() } else { format!("<a:avLst>{adjust}</a:avLst>") };
     let _ = write!(
         s,
-        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{}\">{av}</a:prstGeom>",
         id - 1,
         if tx { " txBox=\"1\"" } else { "" },
-        xfrm_rot(&sh.anchor, "a:xfrm", sh.rotation)
+        xfrm_flip(&sh.anchor, "a:xfrm", sh.rotation, flip_h, flip_v),
+        esc_attr(prst)
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
@@ -757,7 +946,7 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     let line_width = sh.format.stroke_width_pt();
     if sh.format.no_line {
         s.push_str("<a:ln><a:noFill/></a:ln>");
-    } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow {
+    } else if line_c.is_some() || line_width.is_some() || sh.kind == ShapeKind::Arrow || head_end != "none" || tail_end != "none" {
         // The grid paints a line or arrow with no stored width 2 px thick (1.5 pt), so that is the
         // width saved for it; it then looks the same after reopening.
         let default_width = if matches!(sh.kind, ShapeKind::Line | ShapeKind::Arrow) { 1.5 } else { 0.75 };
@@ -770,8 +959,10 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
             None if sh.kind == ShapeKind::Arrow => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
             None => {}
         }
-        if sh.kind == ShapeKind::Arrow {
-            s.push_str("<a:tailEnd type=\"triangle\"/>");
+        for (tag, end) in [("headEnd", &head_end), ("tailEnd", &tail_end)] {
+            if end != "none" {
+                let _ = write!(s, "<a:{tag} type=\"{end}\"/>");
+            }
         }
         s.push_str("</a:ln>");
     }
@@ -816,6 +1007,19 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         s.push_str("</xdr:txBody>");
     }
     s.push_str("</xdr:sp>");
+}
+
+/// The geometry a shape writes from the file it came from, when its kind still describes it: the
+/// preset its kind writes or the one GridCraft reads as that kind (a line and an arrow share
+/// `line`), or, for a preset GridCraft has no kind for, a rectangle or a text box (the kinds such a
+/// preset is read as). A kind the user changed leaves the file's preset behind.
+fn geometry_of(sh: &Shape) -> Option<&ShapeGeometry> {
+    let g = sh.geometry.as_ref()?;
+    let applies = match preset_kind(&g.preset) {
+        Some(k) => k == sh.kind || kind_preset(sh.kind) == g.preset,
+        None => matches!(sh.kind, ShapeKind::Rectangle | ShapeKind::TextBox),
+    };
+    applies.then_some(g)
 }
 
 /// A text run's `a:rPr` attributes (size, bold, italic) and children in schema order (outline,

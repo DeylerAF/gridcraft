@@ -66,6 +66,9 @@ pub struct Ctx<'a> {
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
+    /// Pictures and shapes read from drawing parts, with their original XML, for the kept-object
+    /// pass after the sheet's drawing is read (see `KeptReader::objects`).
+    pub(crate) drawing_keeps: Vec<crate::drawing::KeepCandidate>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
     /// Table slicers: the caches of the workbook, and what the current sheet has for them.
@@ -462,6 +465,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         google_sheets_fallbacks: Default::default(),
         python: Default::default(),
         chart_parts: vec![],
+        drawing_keeps: vec![],
         cells: 0,
         slicers: Default::default(),
     };
@@ -576,6 +580,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
         kept.charts(&mut cx, &mut sheet);
+        kept.objects(&mut cx, &mut sheet);
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,
             Some("veryHidden") => Visibility::VeryHidden,

@@ -518,6 +518,29 @@ pub fn write_kept_chart(k: &PreservedChart, name: &str, drawing_rels: &mut Rels,
     drawing_rels.add("chart", &format!("/{name}"))
 }
 
+/// The kept XML of a picture or shape the model still holds as it was read: the object read with
+/// `id` in `sheet` (see `PreservedObject`), unchanged apart from its id and anchor, which the model
+/// places. `None` means the model writes the object itself.
+pub fn kept_object(sheet: &Sheet, id: u32, object: DrawingObject) -> Option<&PreservedObject> {
+    let k = sheet.preserved.as_deref()?.objects.iter().find(|k| k.id == id)?;
+    (unplaced_object(&object) == unplaced_object(&k.object)).then_some(k)
+}
+
+/// The object with its id and anchor cleared, to compare what the model holds apart from placement.
+fn unplaced_object(o: &DrawingObject) -> DrawingObject {
+    match o {
+        DrawingObject::Image(i) => DrawingObject::Image(Image { id: 0, anchor: Anchor::default(), ..i.clone() }),
+        DrawingObject::Shape(s) => DrawingObject::Shape(Box::new(Shape { id: 0, anchor: Anchor::default(), ..(**s).clone() })),
+    }
+}
+
+/// Writes the parts and relationships of a kept object (see [`kept_object`]) and returns the new
+/// ids of its relationships by the ids they had in the source drawing.
+pub fn write_kept_object(k: &PreservedObject, drawing_rels: &mut Rels, out: &mut Out) -> HashMap<String, String> {
+    let names = write_parts(out, &k.parts);
+    attach(drawing_rels, &k.rels, &names)
+}
+
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back
 /// (see [`chart_sheet_usable`]) are left out with the parts only they reach.
 pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> WorkbookKept {

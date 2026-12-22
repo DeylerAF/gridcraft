@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod chart_sheets;
 
-use crate::features::Chart;
+use crate::features::{Anchor, Chart, Image, Shape};
 use crate::sheet::Visibility;
 use crate::style::Style;
 
@@ -157,6 +157,39 @@ pub struct PreservedChart {
     pub parts: Vec<PreservedPart>,
 }
 
+/// A picture or a shape of a sheet's drawing, as GridCraft models it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DrawingObject {
+    Image(Image),
+    /// Boxed: a shape is much larger than a picture.
+    Shape(Box<Shape>),
+}
+
+/// A picture or shape kept with the XML it was read from, so that saving it without changes
+/// writes the original element back: the model's own formatting (fonts, adjust values, effects,
+/// crops, links…) survives what the model does not hold. The element is written in place of the
+/// model's only while the model object still equals [`Self::object`], apart from its id and
+/// position; a moved or resized object keeps its XML with the new position and size.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PreservedObject {
+    /// The id of the model object read from it.
+    pub id: u32,
+    /// The object as GridCraft read it (id 0, default anchor).
+    pub object: DrawingObject,
+    /// The anchor it was read with, to tell whether it moved or was resized.
+    pub anchor: Anchor,
+    /// The object's element as the drawing part wrote it, with the namespace declarations it
+    /// needs. Relationship ids are those of the source drawing.
+    pub xml: String,
+    /// The relationship of a picture's own image (`a:blip`), which the element refers to; the
+    /// image itself is written from the model's bytes, so it is not kept a second time.
+    pub picture_rel: Option<String>,
+    /// The other relationships the element refers to (hyperlinks, picture fills), ids unchanged.
+    pub rels: Vec<PreservedRel>,
+    /// The parts those relationships reach.
+    pub parts: Vec<PreservedPart>,
+}
+
 /// The XLSX custom table styles and the original formatting they refer to.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PreservedTableStyles {
@@ -206,6 +239,8 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
+    /// The pictures and shapes of the sheet's drawing kept with their XML (sheet owner only).
+    pub objects: Vec<PreservedObject>,
     /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
     /// by the JSON reader, for the open to report; never written.
     pub chart_sheets_unreadable: bool,
@@ -220,6 +255,7 @@ impl Preserved {
             && self.vml.is_none()
             && self.sheets.is_empty()
             && self.charts.is_empty()
+            && self.objects.is_empty()
     }
     /// Total bytes held.
     pub fn byte_len(&self) -> usize {
@@ -227,7 +263,9 @@ impl Preserved {
             .iter()
             .chain(self.vml.iter())
             .chain(self.charts.iter().flat_map(|c| c.parts.iter()))
+            .chain(self.objects.iter().flat_map(|o| o.parts.iter()))
             .fold(0usize, |n, p| n.saturating_add(p.data.len()))
+            .saturating_add(self.objects.iter().fold(0usize, |n, o| n.saturating_add(o.xml.len())))
     }
 }
 

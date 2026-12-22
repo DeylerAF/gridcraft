@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 
 use gridcraft_model::{Color, ShapeKind, Workbook};
 
@@ -83,6 +84,17 @@ fn assert_shapes(wb: &Workbook) {
     }
 }
 
+/// Drops the kept XML of the sheets' objects, so a save writes every shape from the model. These
+/// shapes are untouched, so a save would write their XML as it was read; these tests check the
+/// model's writer, which saves the shapes a person edits.
+fn save_from_model(wb: &mut Workbook) {
+    for sheet in wb.sheets.iter_mut() {
+        if let Some(preserved) = Arc::make_mut(sheet).preserved.as_mut() {
+            Arc::make_mut(preserved).objects.clear();
+        }
+    }
+}
+
 fn saved_drawing(bytes: &[u8]) -> crate::xml::El {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut drawing = Vec::new();
@@ -99,7 +111,8 @@ fn theme_outline_shade_and_width_survive_xlsx_save() {
         (Some(3), ""),
         (Some(2), r#"<a:ln w="25400"/>"#),
     ]);
-    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let (mut wb, _) = read_xlsx(&bytes).unwrap();
+    save_from_model(&mut wb);
     // #4472C4 at a 15% linear-light shade rounds to #172C51.
     assert_shapes(&wb);
     let bytes = write_xlsx(&wb).unwrap();
@@ -134,7 +147,8 @@ fn zero_line_reference_suppresses_only_the_inherited_outline() {
         (None, ""),
         (Some(4), ""),
     ]);
-    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let (mut wb, _) = read_xlsx(&bytes).unwrap();
+    save_from_model(&mut wb);
     let saved = write_xlsx(&wb).unwrap();
     let (reopened, _) = read_xlsx(&saved).unwrap();
     let expected = [
@@ -171,7 +185,8 @@ fn width_only_outline_survives_xlsx_save_with_automatic_color() {
             </a:gsLst><a:lin ang="0" scaled="0"/></a:gradFill></a:ln>"#,
         ),
     ]);
-    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let (mut wb, _) = read_xlsx(&bytes).unwrap();
+    save_from_model(&mut wb);
     let saved = write_xlsx(&wb).unwrap();
     let root = saved_drawing(&saved);
     let properties: Vec<_> = root.children.iter().filter_map(|anchor| anchor.path(&["sp", "spPr"])).collect();

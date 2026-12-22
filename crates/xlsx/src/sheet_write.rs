@@ -12,12 +12,12 @@ use craft_xlsx::{
 };
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
-    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox, NoteCorner, Orientation,
-    PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind, Workbook,
-    default_icon_thresholds, icon_count,
+    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox, NoteCorner,
+    Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind,
+    Workbook, default_icon_thresholds, icon_count,
 };
 
-use crate::drawing::{Obj, image_content_type, image_ext};
+use crate::drawing::{KeptObj, Obj, image_content_type, image_ext};
 use crate::fmla::text_to_file;
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
 use crate::tables::{col_width_to_px, paper_id, px_to_col_width, px_to_pt};
@@ -535,7 +535,17 @@ fn write_sheet_drawing_rel(
         out.default_type(ext, image_content_type(ext));
         let file = out.image_part(ext, &img.data);
         let rid = drels.add("image", &format!("../media/{file}"));
-        objs.push(Obj::Image(img, rid));
+        match crate::passthrough::kept_object(sheet, img.id, DrawingObject::Image(img.clone())) {
+            // Unchanged since it was read: its original XML, with the image's new relationship id.
+            Some(k) => {
+                let mut rels = crate::passthrough::write_kept_object(k, &mut drels, out);
+                if let Some(own) = &k.picture_rel {
+                    rels.insert(own.clone(), rid);
+                }
+                objs.push(Obj::Kept(KeptObj { object: k, anchor: &img.anchor, rels }));
+            }
+            None => objs.push(Obj::Image(img, rid)),
+        }
     }
     for ch in &sheet.charts {
         out.charts += 1;
@@ -564,7 +574,13 @@ fn write_sheet_drawing_rel(
         objs.push(Obj::Chart(ch, rid));
     }
     for sh in &sheet.shapes {
-        objs.push(Obj::Shape(sh));
+        match crate::passthrough::kept_object(sheet, sh.id, DrawingObject::Shape(Box::new(sh.clone()))) {
+            Some(k) => {
+                let rels = crate::passthrough::write_kept_object(k, &mut drels, out);
+                objs.push(Obj::Kept(KeptObj { object: k, anchor: &sh.anchor, rels }));
+            }
+            None => objs.push(Obj::Shape(sh)),
+        }
     }
     for s in slicers {
         objs.push(Obj::Slicer(s.slicer, &s.name));
