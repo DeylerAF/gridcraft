@@ -11,7 +11,7 @@
 use std::collections::BTreeSet;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, FilterCriterion, PivotFilter, PivotSort, Slicer, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, FilterCriterion, PivotDateGroup, PivotFilter, PivotSort, PivotTable, Slicer, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -201,6 +201,21 @@ pub(crate) fn reconcile(wb: &mut Workbook, pid: u32, prefer: Option<u32>, from_p
     }
 }
 
+/// Whether a PivotTable's field is grouped by dates on an axis. Its items are then the groups, which
+/// a slicer cannot select, and a slicer on it is not written.
+pub(crate) fn date_grouped_on_axis(pt: &PivotTable, field: &str) -> bool {
+    pt.rows.iter().chain(pt.columns.iter()).any(|f| f.source_col.eq_ignore_ascii_case(field) && f.date_group != PivotDateGroup::None)
+}
+
+/// A slicer change never overwrites cells. A report that would grow into data says so without the
+/// `replace` hint: a slicer command cannot pass `replace`, so the hint would send the user nowhere.
+fn click_refresh_error(e: String) -> String {
+    match e.strip_prefix("There's already data in ").and_then(|rest| rest.split(". Do you want").next()) {
+        Some(cell) => format!("The PivotTable report would grow into data at {cell}. Clear that data first: a slicer does not overwrite cells."),
+        None => e,
+    }
+}
+
 /// Writes a slicer's selection into what it filters and re-applies it: the table's filter, or, for a
 /// PivotTable slicer, the PivotTable's item filter, after which the PivotTable is recalculated.
 fn reapply_slicer(wb: &mut Workbook, sheet: usize, id: u32) -> Result<()> {
@@ -208,7 +223,7 @@ fn reapply_slicer(wb: &mut Workbook, sheet: usize, id: u32) -> Result<()> {
     if let Some(pid) = sl.pivot {
         reconcile(wb, pid, Some(id), false);
         if let Some((si, pi)) = pivot_position(wb, pid) {
-            pv::refresh(wb, si, pi, false).map_err(EngineError::Other)?;
+            pv::refresh(wb, si, pi, false).map_err(|e| EngineError::Other(click_refresh_error(e)))?;
         }
         return Ok(());
     }
@@ -327,6 +342,9 @@ fn insert_pivot_slicer(s: &mut Session, p: &Json, pivot: &Json) -> Result<Json> 
         let anchor_at = pt.last_range.map_or((pt.anchor.row, pt.anchor.col), |r| (r.start.row, r.end.col));
         (si, pt, column, selected, anchor_at)
     };
+    if date_grouped_on_axis(&pt, &column) {
+        return Err(bad(C, format!("`{column}` is grouped by dates on an axis, so a slicer cannot filter it; remove the grouping first")));
+    }
     let at = match cell_param_on(s, p, "at", si)? {
         Some(at) => at,
         None => CellRef::new(anchor_at.0, anchor_at.1.saturating_add(2).min(gridcraft_core::MAX_COLS - 1)),
@@ -808,5 +826,110 @@ mod pivot_tests {
         let pid = pivot_of(&s).id;
         assert!(s.execute("insert.slicer", json!({"pivot": pid, "column": "Nope"})).is_err());
         assert!(s.execute("insert.slicer", json!({"pivot": "NoSuchPivot", "column": "Region"})).is_err());
+    }
+
+    /// Day serials and Sales, with the Day field on the rows of a PivotTable.
+    fn days_pivot() -> Session {
+        let mut s = Session::new();
+        s.new_workbook();
+        let rows = json!([["Day", "Sales"], [45292, 10], [45323, 20], [45352, 30], [45383, 40]]);
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        s.execute("selection.set", json!({"range": "A1"})).unwrap();
+        s.execute("insert.pivotTable", json!({"rows": ["Day"], "values": ["Sales"]})).unwrap();
+        s
+    }
+
+    #[test]
+    fn a_slicer_cannot_be_made_on_a_field_grouped_by_dates_on_an_axis() {
+        let mut s = days_pivot();
+        let pid = pivot_of(&s).id;
+        s.execute("pivot.group", json!({"pivot": pid, "field": "Day", "by": "months"})).unwrap();
+        let err = s.execute("insert.slicer", json!({"pivot": pid, "column": "Day"})).unwrap_err().to_string();
+        assert!(err.contains("grouped by dates"), "{err}");
+        assert!(s.doc().unwrap().wb.active().unwrap().slicers.is_empty());
+    }
+
+    #[test]
+    fn grouping_a_field_with_a_slicer_is_refused_and_changes_nothing() {
+        let mut s = days_pivot();
+        let pid = pivot_of(&s).id;
+        s.execute("insert.slicer", json!({"pivot": pid, "column": "Day"})).unwrap();
+        let err = s.execute("pivot.group", json!({"pivot": pid, "field": "Day", "by": "months"})).unwrap_err().to_string();
+        assert!(err.contains("delete the slicer first"), "{err}");
+        assert_eq!(pivot_of(&s).rows[0].date_group, PivotDateGroup::None);
+        assert_eq!(s.doc().unwrap().wb.active().unwrap().slicers.len(), 1);
+    }
+
+    #[test]
+    fn a_copied_sheet_has_its_own_pivot_table_and_its_slicer() {
+        let (mut s, id) = product_pivot_with_slicer("Region");
+        s.execute("slicer.toggle", json!({"slicer": id, "value": "East"})).unwrap();
+        s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+        let copy_slicer = s.doc().unwrap().wb.sheets[1].slicers[0].id;
+        assert_ne!(s.doc().unwrap().wb.sheets[0].pivots[0].id, s.doc().unwrap().wb.sheets[1].pivots[0].id);
+
+        // The copy is the active sheet: its slicer drives the copy's PivotTable only.
+        s.execute("slicer.toggle", json!({"slicer": copy_slicer, "value": "West"})).unwrap();
+        assert_eq!(grand_total(&s), 285.0);
+        s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        assert_eq!(grand_total(&s), 415.0, "the original keeps its East selection");
+        assert_eq!(slicer(&s, id).selected, Some(vec!["East".into()]));
+
+        // Deleting the copy's PivotTable leaves the original's slicer and its PivotTable alone.
+        s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+        s.execute("pivot.delete", json!({})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+        assert_eq!(slicer(&s, id).selected, Some(vec!["East".into()]));
+        assert_eq!(grand_total(&s), 415.0);
+    }
+
+    #[test]
+    fn deleting_the_sheet_of_a_pivot_table_deletes_its_slicer_on_another_sheet() {
+        let (mut s, _) = product_pivot_with_slicer("Region");
+        let pt_sheet = s.doc().unwrap().wb.active_sheet();
+        s.execute("home.insertSheet", json!({})).unwrap();
+        let other = s.doc().unwrap().wb.active_sheet();
+        {
+            // The slicer on a sheet of its own, as a file can have it.
+            let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+            let sl = std::sync::Arc::make_mut(&mut wb.sheets[pt_sheet]).slicers.pop().unwrap();
+            std::sync::Arc::make_mut(&mut wb.sheets[other]).slicers.push(sl);
+        }
+        s.execute("sheet.activate", json!({"sheet": pt_sheet})).unwrap();
+        s.execute("home.deleteSheet", json!({"sheet": pt_sheet})).unwrap();
+        let wb = s.doc().unwrap().wb.clone();
+        assert!(wb.sheets.iter().all(|sh| sh.slicers.is_empty()), "the slicer went with its PivotTable");
+        assert!(wb.sheets.iter().all(|sh| sh.pivots.is_empty()));
+    }
+
+    #[test]
+    fn a_slicer_change_that_would_grow_the_report_into_data_says_so_without_replace() {
+        let (mut s, id) = product_pivot_with_slicer("Product");
+        s.execute("slicer.toggle", json!({"slicer": id, "value": "Apples"})).unwrap();
+        // The report grows to row 6 when Pears joins Apples: a value there blocks the growth.
+        s.execute("range.setValues", json!({"range": "A6", "values": [["X"]]})).unwrap();
+        let err = s.execute("slicer.toggle", json!({"slicer": id, "value": "Pears", "multi": true})).unwrap_err().to_string();
+        assert!(err.contains("would grow into data at") && !err.contains("replace"), "{err}");
+        assert_eq!(slicer(&s, id).selected, Some(vec!["Apples".into()]), "the click changed nothing");
+    }
+
+    #[test]
+    fn undo_takes_back_the_insert_and_the_delete_of_a_pivot_slicer() {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"]})).unwrap();
+        let pid = pivot_of(&s).id;
+        let id = s.execute("insert.slicer", json!({"pivot": pid, "column": "Region"})).unwrap()["slicer"].as_u64().unwrap() as u32;
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(s.doc().unwrap().wb.active().unwrap().slicers.is_empty());
+        assert!(pivot_of(&s).filters.is_empty());
+
+        s.execute("edit.redo", json!({})).unwrap();
+        s.execute("slicer.toggle", json!({"slicer": id, "value": "East"})).unwrap();
+        s.execute("slicer.delete", json!({"slicer": id})).unwrap();
+        assert!(pivot_of(&s).filters.is_empty());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(slicer(&s, id).selected, Some(vec!["East".into()]));
+        assert_eq!(region_filter(&s).and_then(|f| f.selected), Some(vec!["East".into()]));
+        assert_eq!(grand_total(&s), 415.0);
     }
 }

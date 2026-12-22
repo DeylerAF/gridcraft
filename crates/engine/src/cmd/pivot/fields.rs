@@ -258,6 +258,15 @@ pub(super) fn update(s: &mut Session, p: &Json, f: impl FnOnce(&mut PivotTable, 
         let mut new = pt.clone();
         let mut out = f(&mut new, &src, &cx.wb)?;
         let pid = new.id;
+        // A field the change groups by dates on an axis cannot keep its slicer: the slicer would not be written.
+        let grouped = cx.wb.sheets.iter().flat_map(|sh| sh.slicers.iter()).any(|sl| {
+            sl.pivot == Some(pid)
+                && crate::cmd::slicer::date_grouped_on_axis(&new, &sl.column)
+                && !crate::cmd::slicer::date_grouped_on_axis(&pt, &sl.column)
+        });
+        if grouped {
+            return Err(other("This field has a slicer, and a slicer cannot filter a field grouped by dates on an axis: delete the slicer first."));
+        }
         if let Some(slot) = cx.sheet_mut(si)?.pivots.get_mut(pi) {
             *slot = new;
         }
