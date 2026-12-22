@@ -968,6 +968,71 @@ pub struct Image {
     pub alt: String,
 }
 
+/// What a kept drawing object is, as the file made it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum KeptKind {
+    /// A group of pictures and shapes (`xdr:grpSp`).
+    Group,
+    /// A SmartArt diagram (a graphic frame of the diagram URI).
+    Diagram,
+    /// An embedded OLE object, shown by its fallback picture when there is one.
+    Embedded,
+    /// A picture linked to a file outside the workbook; nothing is shown.
+    LinkedPicture,
+    /// Any other graphic frame GridCraft has no kind for.
+    Other,
+}
+
+/// A picture of a kept object, as its bytes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptPicture {
+    /// Encoded bytes, base64 in JSON. Shared like [`Image::data`].
+    #[serde(with = "crate::b64::shared_slice")]
+    pub data: std::sync::Arc<[u8]>,
+    pub mime: String,
+    pub alt: String,
+}
+
+/// What a kept object shows of one of its pictures or shapes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum KeptBody {
+    /// A shape. Its own anchor is unused; the box is the part's [`KeptPart::rect`].
+    Shape(Box<Shape>),
+    Picture(KeptPicture),
+}
+
+/// One picture or shape a kept object shows, in drawing order.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptPart {
+    /// `x`, `y`, `width` and `height` as fractions of the object's box (0 to 1, a little beyond
+    /// is allowed).
+    pub rect: [f32; 4],
+    /// Degrees clockwise about the centre of [`Self::rect`], in `[0, 360)`.
+    #[serde(default)]
+    pub rotation: f32,
+    pub body: KeptBody,
+}
+
+/// A drawing object GridCraft cannot edit (a group, SmartArt, an OLE object, a linked picture, or
+/// another graphic frame). It is shown as its [`KeptPart`]s, moves, resizes and is deleted like
+/// the other objects, and is saved back with the XML and parts it was read with (see
+/// `PreservedObject`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptObject {
+    /// Workbook-unique, from the same counter as the other objects.
+    pub id: u32,
+    pub anchor: Anchor,
+    pub kind: KeptKind,
+    /// The object's name (`cNvPr name`).
+    pub name: String,
+    /// The object's description (`cNvPr descr`).
+    pub alt: String,
+    /// What it shows, in drawing order; empty when nothing can be shown (a SmartArt without its
+    /// drawing part, a linked picture).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drawing: Vec<KeptPart>,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ShapeKind {
     #[default]
@@ -1302,10 +1367,13 @@ pub enum ObjKind {
     Slicer,
     Equation,
     Control,
+    /// A group, SmartArt, OLE object or linked picture ([`KeptObject`]).
+    Kept,
 }
 
 impl ObjKind {
-    pub const ALL: [ObjKind; 6] = [ObjKind::Chart, ObjKind::Image, ObjKind::Shape, ObjKind::Slicer, ObjKind::Equation, ObjKind::Control];
+    pub const ALL: [ObjKind; 7] =
+        [ObjKind::Chart, ObjKind::Image, ObjKind::Shape, ObjKind::Slicer, ObjKind::Equation, ObjKind::Control, ObjKind::Kept];
 
     /// The name used in command parameters.
     pub fn name(self) -> &'static str {
@@ -1316,6 +1384,7 @@ impl ObjKind {
             ObjKind::Slicer => "slicer",
             ObjKind::Equation => "equation",
             ObjKind::Control => "control",
+            ObjKind::Kept => "kept",
         }
     }
 

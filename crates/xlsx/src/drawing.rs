@@ -12,17 +12,19 @@ use std::fmt::Write as _;
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{
-    Anchor, AnchorMode, Color, DrawingObject, Image, PreservedObject, Shape, ShapeFormat, ShapeGeometry, ShapeKind, ShapeTextAlign, ShapeTextAnchor,
-    Sheet, Theme,
+    Anchor, AnchorMode, Color, DrawingObject, Image, KeptKind, PreservedObject, Shape, ShapeFormat, ShapeGeometry, ShapeKind, ShapeTextAlign,
+    ShapeTextAnchor, Sheet, Theme,
 };
 
 use crate::IoError;
+use crate::package::Rel;
 use crate::read::Ctx;
 use crate::tables::EMU_PER_PX;
 use crate::xml::{El, esc, esc_attr};
 
 mod ink;
 pub(crate) mod keep;
+mod kept;
 mod outline;
 
 pub(crate) use keep::KeepCandidate;
@@ -205,11 +207,18 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         for obj in objs {
             match obj.name.as_str() {
                 "pic" => {
-                    let Some(rid) = obj.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else { continue };
-                    let Some(rel) = rels.iter().find(|r| r.id == rid && !r.external) else {
-                        cx.warn("a linked (not embedded) picture was skipped");
+                    let blip = obj.path(&["blipFill", "blip"]);
+                    let Some(rid) = blip.and_then(|b| b.attr("embed").or_else(|| b.attr("link"))) else { continue };
+                    let Some(rel) = rels.iter().find(|r| r.id == rid) else {
+                        cx.warn(format!("a picture without its relationship was skipped ({part}, object {n})"));
                         continue;
                     };
+                    // A picture linked to a file outside the workbook is kept as it is: there is no
+                    // picture to show.
+                    if rel.external {
+                        read_kept(cx, part, &rels, obj, (KeptKind::LinkedPicture, anchor), span, sheet)?;
+                        continue;
+                    }
                     let target = rel.target.clone();
                     let Some(data) = cx.pkg.read(&target)? else {
                         cx.warn(format!("missing picture {target}"));
@@ -225,6 +234,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                             object: DrawingObject::Image(image.clone()),
                             anchor,
                             xml: span.xml.clone(),
+                            extra: vec![],
                         });
                     }
                     sheet.images.push(image);
@@ -274,8 +284,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                         }
                     } else if uri.contains("chartex") || uri.contains("chartEx") {
                         cx.warn(format!("a histogram, waterfall, treemap… chart without its chart part was skipped ({part}, object {n})"));
-                    } else {
-                        cx.warn(format!("an embedded object (SmartArt, OLE…) was skipped ({part}, object {n})"));
+                    } else if let Some(kind) = kept::kind_of(obj) {
+                        read_kept(cx, part, &rels, obj, (kind, anchor), span, sheet)?;
                     }
                 }
                 "sp" | "cxnSp" => {
@@ -291,16 +301,45 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                                 object: DrawingObject::Shape(Box::new(shape.clone())),
                                 anchor,
                                 xml: span.xml.clone(),
+                                extra: vec![],
                             });
                         }
                         sheet.shapes.push(shape);
                     }
                 }
-                "grpSp" => cx.warn(format!("grouped shapes are not supported and were skipped ({part}, object {n})")),
+                "grpSp" => read_kept(cx, part, &rels, obj, (KeptKind::Group, anchor), span, sheet)?,
                 _ => {}
             }
         }
     }
+    Ok(())
+}
+
+/// Reads a group, SmartArt, OLE object, linked picture or other graphic frame as a kept object,
+/// and records it: the sheet shows its pieces, and its XML and parts are kept for the save (with
+/// `span`, the element as the part wrote it).
+fn read_kept(
+    cx: &mut Ctx<'_>,
+    part: &str,
+    rels: &[Rel],
+    obj: &El,
+    (kind, anchor): (KeptKind, Anchor),
+    span: Option<&keep::ObjectSpan>,
+    sheet: &mut Sheet,
+) -> Result<(), IoError> {
+    let id = cx.next_object_id();
+    let read = kept::read(cx, part, rels, obj, kind, anchor, id)?;
+    if let Some(span) = span {
+        cx.drawing_keeps.push(KeepCandidate {
+            part: part.to_string(),
+            id,
+            object: DrawingObject::Kept(Box::new(read.object.clone())),
+            anchor,
+            xml: span.xml.clone(),
+            extra: read.extra,
+        });
+    }
+    sheet.kept_objects.push(read.object);
     Ok(())
 }
 
@@ -825,17 +864,22 @@ pub struct KeptObj<'a> {
     pub rels: HashMap<String, String>,
 }
 
+/// The first id a piece of a kept group takes in a drawing (its objects take 2, 3, … in order).
+const PIECE_ID_BASE: u32 = 1 << 20;
+
 /// The drawing part for a sheet's objects (relationship ids already assigned).
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
     let mut items = Vec::with_capacity(objs.len());
     // A kept object goes in as a placeholder element, replaced by its XML once the drawing is written.
     let mut kept: Vec<(String, String)> = vec![];
+    // The ids of the pieces of kept groups, above the objects' own ids.
+    let mut piece_id = PIECE_ID_BASE;
     for (i, o) in objs.iter().enumerate() {
         let id = i + 2;
         match o {
             Obj::Kept(k) => {
                 let name = format!("gc-kept-{i}");
-                let body = keep::element(k.object, k.anchor, id, &k.rels, sheet);
+                let body = keep::element(k.object, k.anchor, id, &mut piece_id, &k.rels, sheet);
                 kept.push((format!("<{name}/>"), body));
                 items.push(CraftItem::Anchor(CraftAnchor {
                     placement: to_placement(sheet, k.anchor),

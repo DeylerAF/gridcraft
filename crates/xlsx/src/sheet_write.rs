@@ -26,6 +26,7 @@ use crate::write::{
     XML_DECL, x14_cf_rule_guid,
 };
 use crate::xml::{encode_xstring, esc, esc_attr, num};
+use gridcraft_model::KeptShown;
 
 /// The worksheet extension holding Excel 2010 conditional formats.
 const EXT_X14_CF: &str = "{78C0D931-6437-407d-A8EE-F0AAD7539E65}";
@@ -512,6 +513,11 @@ fn write_sheet_notes_frag(
     (legacy_rid, kept.elements(&controls))
 }
 
+/// The kept XML of a kept object the model still holds unchanged (see `kept_object`).
+fn kept_kept<'a>(sheet: &'a Sheet, k: &gridcraft_model::KeptObject) -> Option<&'a gridcraft_model::PreservedObject> {
+    crate::passthrough::kept_object(sheet, k.id, DrawingObject::Kept(Box::new(k.clone())))
+}
+
 fn write_sheet_drawing_rel(
     wb: &Workbook,
     si: usize,
@@ -520,12 +526,16 @@ fn write_sheet_drawing_rel(
     rels: &mut Rels,
     out: &mut Out,
 ) -> Option<String> {
-    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() && slicers.is_empty() {
+    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() && sheet.kept_objects.is_empty() && slicers.is_empty() {
         return None;
     }
     out.drawings += 1;
     let dn = out.drawings;
     let mut drels = Rels::default();
+    // What a kept object the model cannot keep is written as: its pieces, by kind. Declared before
+    // `objs`, which borrows them.
+    let pieces: Vec<Vec<KeptShown>> =
+        sheet.kept_objects.iter().map(|k| if kept_kept(sheet, k).is_some() { vec![] } else { sheet.kept_display(k) }).collect();
     let mut objs: Vec<Obj<'_>> = vec![];
     for img in &sheet.images {
         if img.data.is_empty() {
@@ -580,6 +590,29 @@ fn write_sheet_drawing_rel(
                 objs.push(Obj::Kept(KeptObj { object: k, anchor: &sh.anchor, rels }));
             }
             None => objs.push(Obj::Shape(sh)),
+        }
+    }
+    for (k, shown) in sheet.kept_objects.iter().zip(&pieces) {
+        match kept_kept(sheet, k) {
+            Some(p) => {
+                let rels = crate::passthrough::write_kept_object(p, &mut drels, out);
+                objs.push(Obj::Kept(KeptObj { object: p, anchor: &k.anchor, rels }));
+            }
+            None => {
+                for piece in shown {
+                    match piece {
+                        KeptShown::Image(img) if !img.data.is_empty() => {
+                            let ext = image_ext(&img.mime, &img.data);
+                            out.default_type(ext, image_content_type(ext));
+                            let file = out.image_part(ext, &img.data);
+                            let rid = drels.add("image", &format!("../media/{file}"));
+                            objs.push(Obj::Image(img, rid));
+                        }
+                        KeptShown::Image(_) => {}
+                        KeptShown::Shape(sh) => objs.push(Obj::Shape(sh)),
+                    }
+                }
+            }
         }
     }
     for s in slicers {

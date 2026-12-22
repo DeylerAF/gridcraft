@@ -1,6 +1,7 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::text::wrap_lines;
 use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use gridcraft_model::KeptShown;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 
@@ -17,6 +18,8 @@ enum PicKey {
     Floating(usize, usize),
     /// A cell picture: sheet index, cell and the thumbnail size it is decoded at.
     Cell(usize, CellRef, u32, u32),
+    /// A picture a kept object shows: sheet index, kept object and piece index.
+    Kept(usize, usize, usize),
 }
 
 /// Decoded pictures reused across the pages (and repeated title rows) that print them, so a
@@ -220,6 +223,31 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
             continue;
         }
         draw_shape(pg, wb, shp, b, (x, y, w, h));
+    }
+    // The pieces of kept objects (groups, SmartArt, OLE objects), placed on the sheet.
+    for (ki, k) in sh.kept_objects.iter().enumerate() {
+        for (pi, shown) in sh.kept_display(k).into_iter().enumerate() {
+            let anchor = match &shown {
+                KeptShown::Image(im) => im.anchor,
+                KeptShown::Shape(shp) => shp.anchor,
+            };
+            let r = anchor_rect(sh, &anchor);
+            if !visible(r) {
+                continue;
+            }
+            let (x, y, w, h) = place(r);
+            match &shown {
+                KeptShown::Image(im) => {
+                    let (mw, mh) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
+                    let room = pg.image_room();
+                    if let Some(decoded) = pics.get(PicKey::Kept(si, ki, pi), || decode_image(&im.data, mw, mh, room)) {
+                        let (px, pw, ph) = &*decoded;
+                        pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
+                    }
+                }
+                KeptShown::Shape(shp) => draw_shape(pg, wb, shp, b, (x, y, w, h)),
+            }
+        }
     }
     for (chi, ch) in sh.charts.iter().enumerate() {
         let r = anchor_rect(sh, &ch.anchor);

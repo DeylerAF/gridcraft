@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) mod chart_sheets;
 
-use crate::features::{Anchor, Chart, Image, Shape};
+use crate::features::{Anchor, Chart, Image, KeptObject, Shape};
 use crate::sheet::Visibility;
 use crate::style::Style;
 
@@ -163,6 +163,8 @@ pub enum DrawingObject {
     Image(Image),
     /// Boxed: a shape is much larger than a picture.
     Shape(Box<Shape>),
+    /// A group, SmartArt, OLE object or linked picture. Boxed, as a kept object holds its parts.
+    Kept(Box<KeptObject>),
 }
 
 /// A picture or shape kept with the XML it was read from, so that saving it without changes
@@ -239,7 +241,9 @@ pub struct Preserved {
     pub sheets: Vec<PreservedSheet>,
     /// The original parts of the sheet's embedded charts (sheet owner only).
     pub charts: Vec<PreservedChart>,
-    /// The pictures and shapes of the sheet's drawing kept with their XML (sheet owner only).
+    /// The drawing objects kept with their XML (sheet owner only): pictures and shapes GridCraft
+    /// can edit (their XML is kept when untouched), and groups, SmartArt, embedded objects and
+    /// linked pictures it cannot (see `KeptObject`), each found by its object id.
     pub objects: Vec<PreservedObject>,
     /// A native JSON file held chart sheets that could not be read, so none were kept. Set only
     /// by the JSON reader, for the open to report; never written.

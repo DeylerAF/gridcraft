@@ -1,3 +1,5 @@
+use gridcraft_model::KeptObject;
+
 use super::read::{map_rel_ids, vml_block_max};
 use super::*;
 
@@ -172,7 +174,15 @@ pub(super) fn write_parts(out: &mut Out, parts: &[PreservedPart]) -> NameMap {
 }
 
 /// [`write_parts`] with some parts' new names already chosen in `names`.
-fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> NameMap {
+fn write_parts_named(out: &mut Out, parts: &[PreservedPart], names: NameMap) -> NameMap {
+    let (names, own) = claim_parts(out, parts, names);
+    write_claimed(out, parts, &names, &own, &HashMap::new());
+    names
+}
+
+/// Chooses the new name of each part, and the workbook's names for parts it shares with it. Returns
+/// the names and the names this call's parts claimed.
+fn claim_parts(out: &mut Out, parts: &[PreservedPart], mut names: NameMap) -> (NameMap, HashSet<String>) {
     for p in parts {
         names.entry(normalize(&p.name)).or_insert_with(|| out.kept.claim(&p.name));
     }
@@ -180,6 +190,12 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
     for (k, v) in &out.kept.wb_names {
         names.entry(k.clone()).or_insert_with(|| v.clone());
     }
+    (names, own)
+}
+
+/// Writes the parts named by [`claim_parts`]. `ids` renames the drawing relationship ids a
+/// SmartArt's data part names (`dataModelExt relId`), once they are assigned.
+fn write_claimed(out: &mut Out, parts: &[PreservedPart], names: &NameMap, own: &HashSet<String>, ids: &HashMap<String, String>) {
     let mut written = HashSet::new();
     for p in parts {
         let Some(new) = names.get(&normalize(&p.name)).cloned() else { continue };
@@ -189,23 +205,48 @@ fn write_parts_named(out: &mut Out, parts: &[PreservedPart], mut names: NameMap)
         // The model database is found by extension, as Excel writes it (`Default
         // Extension="data"`). Another `.data` part with a different content type keeps its own
         // `Override`, because only one default per extension exists.
+        let data = if p.content_type.contains("diagramData") { relink_diagram_data(&p.data, ids) } else { p.data.to_vec() };
         if p.content_type.eq_ignore_ascii_case(crate::pivot_model::CT_MODEL_DATA)
             && new.to_ascii_lowercase().ends_with(".data")
             && out.default_type("data", &p.content_type)
         {
-            out.part(&new, None, p.data.to_vec());
+            out.part(&new, None, data);
         } else {
-            out.part(&new, Some(&p.content_type), p.data.to_vec());
+            out.part(&new, Some(&p.content_type), data);
         }
         if !p.dxfs.is_empty() || !p.num_fmts.is_empty() {
             let dxfs = p.dxfs.iter().map(|(old, s)| (*old, crate::styles::dxf_id(&mut out.dxfs, s))).collect();
             out.kept.patches.list.push((new.clone(), p.data.clone(), dxfs, p.num_fmts.clone()));
         }
         if !p.rels.is_empty() {
-            out.part(&rels_part_name(&new), None, part_rels_xml(&p.rels, &names).into_bytes());
+            out.part(&rels_part_name(&new), None, part_rels_xml(&p.rels, names).into_bytes());
         }
     }
-    names
+}
+
+/// A SmartArt's data part with its `dataModelExt relId` (the relationship of the drawing that holds
+/// the diagram) renamed to the id the drawing gives it. Other bytes stay as they are.
+fn relink_diagram_data(data: &[u8], ids: &HashMap<String, String>) -> Vec<u8> {
+    const KEY: &str = "relId=\"";
+    let Ok(text) = std::str::from_utf8(data) else { return data.to_vec() };
+    if ids.is_empty() || !text.contains(KEY) {
+        return data.to_vec();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(KEY) {
+        let start = i + KEY.len();
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find('"') else {
+            rest = &rest[start..];
+            break;
+        };
+        let old = &rest[start..start + len];
+        out.push_str(ids.get(old).map_or(old, String::as_str));
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    out.into_bytes()
 }
 
 /// Adds the owner's relationships; returns old id → new id.
@@ -531,14 +572,19 @@ fn unplaced_object(o: &DrawingObject) -> DrawingObject {
     match o {
         DrawingObject::Image(i) => DrawingObject::Image(Image { id: 0, anchor: Anchor::default(), ..i.clone() }),
         DrawingObject::Shape(s) => DrawingObject::Shape(Box::new(Shape { id: 0, anchor: Anchor::default(), ..(**s).clone() })),
+        DrawingObject::Kept(k) => DrawingObject::Kept(Box::new(KeptObject { id: 0, anchor: Anchor::default(), ..(**k).clone() })),
     }
 }
 
 /// Writes the parts and relationships of a kept object (see [`kept_object`]) and returns the new
 /// ids of its relationships by the ids they had in the source drawing.
 pub fn write_kept_object(k: &PreservedObject, drawing_rels: &mut Rels, out: &mut Out) -> HashMap<String, String> {
-    let names = write_parts(out, &k.parts);
-    attach(drawing_rels, &k.rels, &names)
+    // The names come first: the drawing's relationships point at them, and the new ids of those
+    // relationships are what the parts name.
+    let (names, own) = claim_parts(out, &k.parts, NameMap::new());
+    let ids = attach(drawing_rels, &k.rels, &names);
+    write_claimed(out, &k.parts, &names, &own, &ids);
+    ids
 }
 
 /// Writes the workbook's kept parts and relationships. Chart sheets that can't be written back

@@ -1129,6 +1129,7 @@ impl Workbook {
                     .map(|o| o.id)
                     .chain(s.images.iter().map(|o| o.id))
                     .chain(s.shapes.iter().map(|o| o.id))
+                    .chain(s.kept_objects.iter().map(|o| o.id))
                     .chain(s.tables.iter().map(|o| o.id))
                     .chain(s.slicers.iter().map(|o| o.id))
                     .chain(s.controls.iter().map(|o| o.id))

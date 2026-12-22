@@ -484,7 +484,13 @@ impl KeptReader {
             return Err("it is too large to keep".into());
         }
         let picture = matches!(c.object, DrawingObject::Image(_));
-        let (picture_rel, refs) = keep::referenced(&c.xml, picture);
+        let (picture_rel, mut refs) = keep::referenced(&c.xml, picture);
+        // What the object reaches beyond its XML (a SmartArt's drawing) is kept with it.
+        for id in &c.extra {
+            if !refs.contains(id) {
+                refs.push(id.clone());
+            }
+        }
         let drels = raw_rels(cx, &c.part)?;
         // The picture's own image comes from the model, so only its relationship must exist.
         if let Some(id) = &picture_rel

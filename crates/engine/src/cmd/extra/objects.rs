@@ -10,7 +10,7 @@ use super::{
 /// is present but not one of the names (`null`, a number, an unknown word) is an error, as for
 /// the `object.*` commands, where the kind is required.
 fn kind_param(p: &Json, cmd: &str) -> Result<ObjKind> {
-    let err = || bad(cmd, "kind must be chart, image, shape, slicer or equation");
+    let err = || bad(cmd, "kind must be chart, image, shape, slicer, equation, control or kept");
     match p.get("kind") {
         None => Ok(ObjKind::Shape),
         Some(Json::String(k)) => ObjKind::parse(k).ok_or_else(err),
@@ -87,6 +87,7 @@ pub(super) fn arrange(s: &mut Session, p: &Json, forward: bool) -> Result<Json> 
                 sh.shapes.iter().position(|c| c.id == id && shape_is(kind, c)).map(|i| reorder(&mut sh.shapes, i, forward, extreme))
             }
             ObjKind::Control => sh.controls.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.controls, i, forward, extreme)),
+            ObjKind::Kept => sh.kept_objects.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.kept_objects, i, forward, extreme)),
         };
         found.ok_or_else(|| bad("arrange", "no such object"))?;
         Ok(Json::Null)
@@ -100,6 +101,11 @@ pub(super) fn selection_pane(s: &mut Session, _: &Json) -> Result<Json> {
     for c in &sh.shapes {
         let kind = if c.kind == ShapeKind::Equation { "equation" } else { "shape" };
         v.push(json!({"kind": kind, "id": c.id, "name": format!("{:?} {}", c.kind, c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
+    }
+    // Kept objects (groups, SmartArt, OLE objects) paint with the shapes; their names are the file's.
+    for c in &sh.kept_objects {
+        let name = if c.name.is_empty() { format!("{:?} {}", c.kind, c.id) } else { c.name.clone() };
+        v.push(json!({"kind": "kept", "id": c.id, "name": name, "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
     }
     for c in &sh.images {
         v.push(json!({"kind": "image", "id": c.id, "name": format!("Picture {}", c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
@@ -128,6 +134,7 @@ fn anchors_of(sh: &mut Sheet, kind: ObjKind) -> Vec<(u32, &mut Anchor)> {
         ObjKind::Image => sh.images.iter_mut().map(|c| (c.id, &mut c.anchor)).collect(),
         ObjKind::Slicer => sh.slicers.iter_mut().map(|c| (c.id, &mut c.anchor)).collect(),
         ObjKind::Control => sh.controls.iter_mut().map(|c| (c.id, &mut c.anchor)).collect(),
+        ObjKind::Kept => sh.kept_objects.iter_mut().map(|c| (c.id, &mut c.anchor)).collect(),
         ObjKind::Shape | ObjKind::Equation => sh.shapes.iter_mut().filter(|c| shape_is(kind, c)).map(|c| (c.id, &mut c.anchor)).collect(),
     }
 }

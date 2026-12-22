@@ -34,7 +34,7 @@ pub(crate) struct ObjectSpan {
     pub(crate) xml: String,
 }
 
-/// A picture or shape the reader read from a drawing, to be kept with its XML.
+/// A picture, shape or kept object the reader read from a drawing, to be kept with its XML.
 #[derive(Debug)]
 pub(crate) struct KeepCandidate {
     /// The drawing part it came from (its relationships are read from there).
@@ -47,6 +47,9 @@ pub(crate) struct KeepCandidate {
     pub(crate) anchor: Anchor,
     /// The element's XML as the part wrote it.
     pub(crate) xml: String,
+    /// Relationship ids of the drawing the element does not name but its parts do (a SmartArt's
+    /// drawing part, named by its data part), kept with the element.
+    pub(crate) extra: Vec<String>,
 }
 
 /// The spans of a drawing's objects, in the order `read_drawing` reads its anchors: the anchors
@@ -324,7 +327,12 @@ pub(crate) fn referenced(xml: &str, picture: bool) -> (Option<String>, Vec<Strin
 /// The XML an object is written with: its element with `id` as its drawing object id, its
 /// relationship ids mapped through `rels` (old id → id in the new drawing), and, when it was moved
 /// or resized, its `a:off` and `a:ext` as `anchor` places it. Everything else is the bytes read.
-pub(crate) fn element(k: &PreservedObject, anchor: &Anchor, id: usize, rels: &HashMap<String, String>, sheet: &Sheet) -> String {
+///
+/// The object's own id goes to its first `cNvPr`; the pieces of a group (its other `cNvPr`s) get
+/// fresh ids from `next_id`, so the drawing's ids stay unique. Only the object's own `off` and
+/// `ext` (its first ones) take the new place and size: a group's pieces are in its child space and
+/// follow the group's box by themselves.
+pub(crate) fn element(k: &PreservedObject, anchor: &Anchor, id: usize, next_id: &mut u32, rels: &HashMap<String, String>, sheet: &Sheet) -> String {
     let read = &k.anchor;
     let moved = read.cell != anchor.cell || read.dx != anchor.dx || read.dy != anchor.dy;
     let resized = read.width != anchor.width || read.height != anchor.height;
@@ -334,21 +342,41 @@ pub(crate) fn element(k: &PreservedObject, anchor: &Anchor, id: usize, rels: &Ha
     let cx = emu(f64::from(anchor.width.max(0.0)));
     let cy = emu(f64::from(anchor.height.max(0.0)));
     let prefixes = rel_prefixes(&k.xml);
+    let (mut cnv_seen, mut off_seen, mut ext_seen) = (false, false, false);
     rewrite_attrs(&k.xml, |local, attrs| {
         let mut edits: Vec<(usize, String)> = vec![];
-        for (i, (name, value)) in attrs.iter().enumerate() {
-            match (local, *name) {
-                ("cNvPr", "id") => edits.push((i, id.to_string())),
-                ("off", "x") if moved => edits.push((i, x.to_string())),
-                ("off", "y") if moved => edits.push((i, y.to_string())),
-                ("ext", "cx") if resized => edits.push((i, cx.to_string())),
-                ("ext", "cy") if resized => edits.push((i, cy.to_string())),
-                _ => {
-                    let is_rel = name.split_once(':').is_some_and(|(p, _)| prefixes.iter().any(|q| q == p));
-                    if let (true, Some(new)) = (is_rel, rels.get(*value)) {
-                        edits.push((i, new.clone()));
-                    }
+        let index = |name: &str| attrs.iter().position(|(n, _)| *n == name);
+        match local {
+            "cNvPr" => {
+                if let Some(i) = index("id") {
+                    let new = if std::mem::replace(&mut cnv_seen, true) {
+                        *next_id = next_id.saturating_add(1);
+                        *next_id
+                    } else {
+                        id as u32
+                    };
+                    edits.push((i, new.to_string()));
                 }
+            }
+            // An `a:ext` of an extension list has no `cx`, so it is not the object's size.
+            "off" if index("x").is_some() && !std::mem::replace(&mut off_seen, true) => {
+                if let (true, Some(i), Some(j)) = (moved, index("x"), index("y")) {
+                    edits.push((i, x.to_string()));
+                    edits.push((j, y.to_string()));
+                }
+            }
+            "ext" if index("cx").is_some() && !std::mem::replace(&mut ext_seen, true) => {
+                if let (true, Some(i), Some(j)) = (resized, index("cx"), index("cy")) {
+                    edits.push((i, cx.to_string()));
+                    edits.push((j, cy.to_string()));
+                }
+            }
+            _ => {}
+        }
+        for (i, (name, value)) in attrs.iter().enumerate() {
+            let is_rel = name.split_once(':').is_some_and(|(p, _)| prefixes.iter().any(|q| q == p));
+            if let (true, Some(new)) = (is_rel, rels.get(*value)) {
+                edits.push((i, new.clone()));
             }
         }
         edits

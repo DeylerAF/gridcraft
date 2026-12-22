@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::cell::{Cell, CellPicture};
 use crate::features::{
-    Anchor, AutoFilter, Chart, Comment, CondFormat, FormControl, Hyperlink, Image, LineInfo, ObjKind, ObjRef, PivotTable, PrintSettings, Shape,
-    ShapeKind, SheetProtection, Slicer, Sparkline, Table, Validation,
+    Anchor, AnchorMode, AutoFilter, Chart, Comment, CondFormat, FormControl, Hyperlink, Image, KeptBody, KeptObject, LineInfo, ObjKind, ObjRef,
+    PivotTable, PrintSettings, Shape, ShapeKind, SheetProtection, Slicer, Sparkline, Table, Validation,
 };
 use crate::store::CellStore;
 use crate::style::{Color, StyleId};
@@ -202,6 +202,10 @@ pub struct Sheet {
     pub charts: Vec<Chart>,
     pub images: Vec<Image>,
     pub shapes: Vec<Shape>,
+    /// Groups, SmartArt, OLE objects and linked pictures GridCraft shows but cannot edit, kept
+    /// with the XML and parts they were read with (see [`KeptObject`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept_objects: Vec<KeptObject>,
     pub sparklines: Vec<Sparkline>,
     /// On-sheet slicer widgets (filter a table column by clicking value tiles).
     #[serde(default)]
@@ -234,6 +238,13 @@ pub struct Sheet {
 
 fn yes() -> bool {
     true
+}
+
+/// A picture or shape a kept object shows, placed on its sheet (see [`Sheet::kept_display`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum KeptShown {
+    Image(Image),
+    Shape(Box<Shape>),
 }
 
 /// Default width of a column and height of a row (pixels at 96 dpi) for the default font.
@@ -286,6 +297,7 @@ impl Sheet {
             charts: vec![],
             images: vec![],
             shapes: vec![],
+            kept_objects: vec![],
             sparklines: vec![],
             slicers: vec![],
             controls: vec![],
@@ -364,6 +376,8 @@ impl Sheet {
             ObjKind::Slicer
         } else if self.controls.iter().any(|o| o.id == id) {
             ObjKind::Control
+        } else if self.kept_objects.iter().any(|o| o.id == id) {
+            ObjKind::Kept
         } else {
             return None;
         };
@@ -385,6 +399,7 @@ impl Sheet {
             ObjKind::Slicer => self.slicers.iter().find(|c| c.id == o.id).map(|c| c.anchor),
             ObjKind::Equation => self.shapes.iter().find(|c| c.id == o.id && c.kind == ShapeKind::Equation).map(|c| c.anchor),
             ObjKind::Control => self.controls.iter().find(|c| c.id == o.id).map(|c| c.anchor),
+            ObjKind::Kept => self.kept_objects.iter().find(|c| c.id == o.id).map(|c| c.anchor),
         }
     }
 
@@ -396,6 +411,7 @@ impl Sheet {
             ObjKind::Slicer => self.slicers.iter_mut().find(|c| c.id == o.id).map(|c| &mut c.anchor),
             ObjKind::Equation => self.shapes.iter_mut().find(|c| c.id == o.id && c.kind == ShapeKind::Equation).map(|c| &mut c.anchor),
             ObjKind::Control => self.controls.iter_mut().find(|c| c.id == o.id).map(|c| &mut c.anchor),
+            ObjKind::Kept => self.kept_objects.iter_mut().find(|c| c.id == o.id).map(|c| &mut c.anchor),
         }
     }
 
@@ -413,12 +429,13 @@ impl Sheet {
             ObjKind::Slicer => take(&mut self.slicers, |c| c.id == o.id),
             ObjKind::Equation => take(&mut self.shapes, |c| c.id == o.id && c.kind == ShapeKind::Equation),
             ObjKind::Control => take(&mut self.controls, |c| c.id == o.id),
+            ObjKind::Kept => take(&mut self.kept_objects, |c| c.id == o.id),
         }
     }
 
-    /// Every floating object's anchor in a fixed order (charts, images, shapes, slicers, controls)
-    /// that [`Sheet::object_anchors_mut`] repeats, so a pass can compute new anchors from the old
-    /// ones and write them back in step.
+    /// Every floating object's anchor in a fixed order (charts, images, shapes, slicers, controls,
+    /// kept objects) that [`Sheet::object_anchors_mut`] repeats, so a pass can compute new anchors
+    /// from the old ones and write them back in step.
     pub fn object_anchors(&self) -> impl Iterator<Item = &Anchor> {
         self.charts
             .iter()
@@ -427,6 +444,7 @@ impl Sheet {
             .chain(self.shapes.iter().map(|o| &o.anchor))
             .chain(self.slicers.iter().map(|o| &o.anchor))
             .chain(self.controls.iter().map(|o| &o.anchor))
+            .chain(self.kept_objects.iter().map(|o| &o.anchor))
     }
 
     pub fn object_anchors_mut(&mut self) -> impl Iterator<Item = &mut Anchor> {
@@ -437,6 +455,41 @@ impl Sheet {
             .chain(self.shapes.iter_mut().map(|o| &mut o.anchor))
             .chain(self.slicers.iter_mut().map(|o| &mut o.anchor))
             .chain(self.controls.iter_mut().map(|o| &mut o.anchor))
+            .chain(self.kept_objects.iter_mut().map(|o| &mut o.anchor))
+    }
+
+    /// The pictures and shapes a kept object shows, placed on this sheet: each part's box is its
+    /// fraction of the object's box, so it moves and resizes with the object. The ids are 0; these
+    /// are for display and printing only, the object itself stays a [`KeptObject`].
+    pub fn kept_display(&self, k: &KeptObject) -> Vec<KeptShown> {
+        let a = k.anchor;
+        let (x0, y0) = (self.col_left(a.cell.col) + f64::from(a.dx), self.row_top(a.cell.row) + f64::from(a.dy));
+        let (w, h) = (f64::from(a.width.max(0.0)), f64::from(a.height.max(0.0)));
+        let place = |x: f64, y: f64, w: f64, h: f64| {
+            let col = self.col_at(x);
+            let row = self.row_at(y);
+            Anchor {
+                cell: gridcraft_core::CellRef::new(row, col),
+                dx: (x - self.col_left(col)) as f32,
+                dy: (y - self.row_top(row)) as f32,
+                width: w as f32,
+                height: h as f32,
+                mode: AnchorMode::Absolute,
+            }
+        };
+        k.drawing
+            .iter()
+            .map(|p| {
+                let [fx, fy, fw, fh] = p.rect.map(f64::from);
+                let anchor = place(x0 + fx * w, y0 + fy * h, fw * w, fh * h);
+                match &p.body {
+                    KeptBody::Shape(s) => KeptShown::Shape(Box::new(Shape { id: 0, anchor, rotation: p.rotation, ..(**s).clone() })),
+                    KeptBody::Picture(pic) => {
+                        KeptShown::Image(Image { id: 0, anchor, data: Arc::new(pic.data.to_vec()), mime: pic.mime.clone(), alt: pic.alt.clone() })
+                    }
+                }
+            })
+            .collect()
     }
     /// Displayed value of a cell: its own value, or a spilled value.
     pub fn value(&self, c: CellRef) -> Value {
@@ -1032,6 +1085,14 @@ mod tests {
                 s.slicers.push(Slicer { id, table: String::new(), column: String::new(), caption: String::new(), anchor, selected: None, columns: 1 })
             }
             ObjKind::Control => s.controls.push(FormControl { id, anchor, ..Default::default() }),
+            ObjKind::Kept => s.kept_objects.push(crate::KeptObject {
+                id,
+                anchor,
+                kind: crate::KeptKind::Group,
+                name: String::new(),
+                alt: String::new(),
+                drawing: vec![],
+            }),
         }
     }
 
@@ -1057,11 +1118,13 @@ mod tests {
             (ObjKind::Shape, 12),
             (ObjKind::Equation, 8),
             (ObjKind::Control, 15),
+            (ObjKind::Kept, 5),
+            (ObjKind::Kept, 14),
         ];
         for &(kind, id) in &inserted {
             push_object(&mut s, kind, id, Anchor { cell: CellRef::new(id, 0), ..Default::default() });
         }
-        let per_kind = s.charts.len() + s.images.len() + s.shapes.len() + s.slicers.len() + s.controls.len();
+        let per_kind = s.charts.len() + s.images.len() + s.shapes.len() + s.slicers.len() + s.controls.len() + s.kept_objects.len();
         assert_eq!(per_kind, inserted.len());
         assert_eq!(s.object_anchors().count(), per_kind, "object_anchors visits every collection");
         assert_eq!(s.object_anchors_mut().count(), per_kind, "object_anchors_mut visits every collection");
@@ -1072,10 +1135,10 @@ mod tests {
         }
         let marks: Vec<f32> = s.object_anchors().map(|a| a.dx).collect();
         assert_eq!(marks, (0..per_kind).map(|i| i as f32).collect::<Vec<f32>>());
-        // The sequence is the documented one (charts, images, shapes, slicers, controls, each in
-        // insertion order; equations are shapes) and every object appears in it once.
+        // The sequence is the documented one (charts, images, shapes, slicers, controls, kept
+        // objects, each in insertion order; equations are shapes) and every object appears in it once.
         let collection = |k: ObjKind| if k == ObjKind::Equation { ObjKind::Shape } else { k };
-        let documented: Vec<u32> = [ObjKind::Chart, ObjKind::Image, ObjKind::Shape, ObjKind::Slicer, ObjKind::Control]
+        let documented: Vec<u32> = [ObjKind::Chart, ObjKind::Image, ObjKind::Shape, ObjKind::Slicer, ObjKind::Control, ObjKind::Kept]
             .iter()
             .flat_map(|&k| inserted.iter().filter(move |(kind, _)| collection(*kind) == k).map(|&(_, id)| id))
             .collect();
