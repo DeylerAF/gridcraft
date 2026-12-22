@@ -53,6 +53,8 @@ craft-xlsx = { git = "https://github.com/storytold/craft-libs", rev = "d525cf049
 craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", version = "0.1.0" }
 craft-xls = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", version = "0.1.0" }
 craft-drawingml = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", version = "0.1.0" }
+# The paths craft-drawingml's preset geometry is built of.
+kurbo = "0.13"
 craft-mcp-server = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", version = "=0.1.0" }
 # Agents in the open window: the ArtCraft Launcher's switch, the connection file and the CLI's live
 # client (`craft-control`, feature `agents`), and the app's link host, control server and Agents page

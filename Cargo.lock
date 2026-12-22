@@ -3225,6 +3225,7 @@ version = "0.20.0"
 dependencies = [
  "cap-std",
  "craft-csv",
+ "craft-drawingml",
  "craft-gridcraft-format",
  "getrandom 0.4.3",
  "gridcraft-calc",
@@ -3238,6 +3239,7 @@ dependencies = [
  "gridcraft-pdf",
  "gridcraft-xlsx",
  "image",
+ "kurbo",
  "log",
  "serde",
  "serde_json",

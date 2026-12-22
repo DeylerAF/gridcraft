@@ -1056,14 +1056,79 @@ pub enum ShapeKind {
     Equation,
 }
 
-/// The preset geometry of a shape the kind does not describe: a preset GridCraft has no kind for
-/// (a star, a connector), the adjust values of a preset, or its flips. Saved with the shape, so an
+impl ShapeKind {
+    /// The preset a shape of this kind is, when it keeps no geometry of its own.
+    pub fn preset(self) -> &'static str {
+        match self {
+            ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => "rect",
+            ShapeKind::RoundedRectangle => "roundRect",
+            ShapeKind::Ellipse => "ellipse",
+            ShapeKind::Triangle => "triangle",
+            ShapeKind::Line | ShapeKind::Arrow => "line",
+        }
+    }
+
+    /// The kind that describes a preset, for the presets that have one.
+    pub fn of_preset(preset: &str) -> Option<ShapeKind> {
+        Some(match preset {
+            "rect" => ShapeKind::Rectangle,
+            "roundRect" => ShapeKind::RoundedRectangle,
+            "ellipse" => ShapeKind::Ellipse,
+            "triangle" => ShapeKind::Triangle,
+            "line" | "straightConnector1" => ShapeKind::Line,
+            "rightArrow" => ShapeKind::Arrow,
+            _ => return None,
+        })
+    }
+
+    /// The arrow heads (head, tail) of a shape of this kind on a preset, when it names none: an arrow
+    /// has a triangle at its tail, on the line preset only (a block arrow carries its head in its
+    /// shape).
+    pub fn line_ends(self, preset: &str) -> (&'static str, &'static str) {
+        ("none", if self == ShapeKind::Arrow && preset == "line" { "triangle" } else { "none" })
+    }
+}
+
+/// How a part of a freeform takes the fill of its shape: as it is, lighter or darker, or not at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PathFill {
+    #[default]
+    Normal,
+    None,
+    Lighten,
+    LightenLess,
+    Darken,
+    DarkenLess,
+}
+
+/// One outline of a freeform.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShapePath {
+    /// `M x y`, `L x y`, `C x1 y1 x2 y2 x y`, `Q x1 y1 x y` and `Z`, in units of
+    /// [`Self::BOX`]ths of the shape's box.
+    pub outline: String,
+    #[serde(default)]
+    pub fill: PathFill,
+    /// Whether the outline is drawn.
+    pub stroke: bool,
+}
+
+impl ShapePath {
+    /// The width and the height of the box the outline is in.
+    pub const BOX: f64 = 100_000.0;
+}
+
+/// The geometry of a shape the kind does not describe: a preset GridCraft has no kind for (a star, a
+/// connector), the adjust values of a preset, its flips, or a freeform. Saved with the shape, so an
 /// edited star is still a star. `Shape::kind` stays the closest kind for programs that do not know
 /// the preset.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShapeGeometry {
-    /// The preset's name (`star5`, `bentConnector3`).
+    /// The preset's name (`star5`, `bentConnector3`); empty for a freeform.
     pub preset: String,
+    /// The outlines of a freeform, from back to front.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<ShapePath>,
     /// The adjust values (`a:gd` name and formula, such as `adj` and `val 16667`), in file order.
     #[serde(default)]
     pub adjust: Vec<(String, String)>,
@@ -1099,6 +1164,21 @@ pub struct Shape {
     /// An equation's layout, rebuilt from `text` and never saved.
     #[serde(skip)]
     pub math: EquationCache,
+}
+
+impl Shape {
+    /// The geometry the shape keeps from its file, while its kind still describes it: the preset its
+    /// kind is written with or one that is read as that kind (a line and an arrow share `line`), or,
+    /// for a freeform or a preset that has no kind, a rectangle or a text box (the kinds such a shape
+    /// is read as). A kind the user changed leaves the file's geometry behind.
+    pub fn own_geometry(&self) -> Option<&ShapeGeometry> {
+        let g = self.geometry.as_ref()?;
+        let applies = match ShapeKind::of_preset(&g.preset) {
+            Some(kind) => kind == self.kind || self.kind.preset() == g.preset,
+            None => matches!(self.kind, ShapeKind::Rectangle | ShapeKind::TextBox),
+        };
+        applies.then_some(g)
+    }
 }
 
 /// The laid-out form of an equation's LaTeX source. It is derived data: rebuilt by

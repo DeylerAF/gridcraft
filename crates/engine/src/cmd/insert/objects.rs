@@ -135,6 +135,10 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         "textBox" => ShapeKind::TextBox,
         _ => ShapeKind::Rectangle,
     };
+    let (kind, geometry) = match str_param(p, "preset") {
+        None => (kind, None),
+        Some(name) => super::shape_change::of_preset(name).ok_or_else(|| bad("insert.shape", format!("there is no shape called `{name}`")))?,
+    };
     let d = s.doc()?;
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
@@ -165,7 +169,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         format: Default::default(),
         rotation: 0.0,
         math: Default::default(),
-        geometry: None,
+        geometry,
     };
     let sheet = d.wb.active_sheet();
     edit(s, |cx| {

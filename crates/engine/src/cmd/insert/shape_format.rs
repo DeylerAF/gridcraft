@@ -1,6 +1,7 @@
 //! `shape.format`: the text, the fill, the outline and the text look of a shape already on the sheet.
 
-use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
+use craft_drawingml::preset;
+use gridcraft_model::{Shape, ShapeTextAlign, ShapeTextAnchor};
 
 use super::{Color, EngineError, Json, PROTECTED, Result, Session, ShapeKind, bad, bool_param, edit, f64_param, ok, str_param, u32_param};
 use crate::cmd::format::color_param;
@@ -24,12 +25,18 @@ fn paint(p: &Json, key: &str) -> Result<Paint> {
     }
 }
 
-/// Whether a shape of this kind holds text of its own (an icon's text is its name, ink's its points).
-fn holds_text(kind: ShapeKind) -> bool {
-    matches!(
-        kind,
-        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle | ShapeKind::TextBox | ShapeKind::WordArt
-    )
+/// Whether a shape holds text of its own (an icon's text is its name, ink's its points). An arrow is a
+/// line, but the block arrows of the gallery are boxes that take words.
+pub fn holds_text(shape: &Shape) -> bool {
+    match shape.kind {
+        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle | ShapeKind::TextBox | ShapeKind::WordArt => {
+            shape.own_geometry().is_none_or(|own| !preset::is_line_like(&own.preset))
+        }
+        ShapeKind::Line | ShapeKind::Arrow => {
+            shape.own_geometry().is_some_and(|own| own.paths.is_empty() && !own.preset.is_empty() && !preset::is_line_like(&own.preset))
+        }
+        ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => false,
+    }
 }
 
 pub(super) fn shape_format(s: &mut Session, p: &Json) -> Result<Json> {
@@ -57,7 +64,7 @@ pub(super) fn shape_format(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = d.wb.active_sheet();
     let sh = d.wb.active().ok_or_else(|| bad(CMD, "no such shape"))?;
     let old = sh.shapes.iter().find(|shape| shape.id == id).ok_or_else(|| bad(CMD, "no such shape"))?;
-    if text.is_some() && !holds_text(old.kind) {
+    if text.is_some() && !holds_text(old) {
         return Err(bad(CMD, "this shape holds no text"));
     }
     if text == Some("") && old.kind == ShapeKind::WordArt {
@@ -129,5 +136,15 @@ mod tests {
         assert!(s.execute("shape.format", json!({"id": line, "text": "no"})).is_err());
         assert!(s.execute("shape.format", json!({"id": 9999, "bold": true})).is_err());
         assert!(s.execute("shape.format", json!({"id": id, "fill": "greenish"})).is_err());
+    }
+
+    #[test]
+    fn a_block_arrow_takes_text_and_a_connector_does_not() {
+        let mut s = crate::Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        for (preset, takes) in [("rightArrow", true), ("star5", true), ("straightConnector1", false), ("bentConnector3", false), ("arc", false)] {
+            let id = s.execute("insert.shape", json!({"preset": preset})).unwrap()["shape"].clone();
+            assert_eq!(s.execute("shape.format", json!({"id": id, "text": "Go"})).is_ok(), takes, "{preset}");
+        }
     }
 }

@@ -648,6 +648,27 @@ pub const MAX_DOC_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 /// Deepest `q` nesting a PDF consumer must support (the PDF specification's implementation limits).
 const MAX_SAVE_DEPTH: usize = 28;
 /// Line join styles, as the `j` operator takes them.
+/// One step of an outline ([`Page::outline`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Move([f32; 2]),
+    Line([f32; 2]),
+    Curve([f32; 2], [f32; 2], [f32; 2]),
+    Close,
+}
+
+impl Step {
+    /// The step with each of its points moved by `f`.
+    pub fn map(self, f: impl Fn([f32; 2]) -> [f32; 2]) -> Step {
+        match self {
+            Step::Move(p) => Step::Move(f(p)),
+            Step::Line(p) => Step::Line(f(p)),
+            Step::Curve(a, b, p) => Step::Curve(f(a), f(b), f(p)),
+            Step::Close => Step::Close,
+        }
+    }
+}
+
 const JOIN_MITER: u8 = 0;
 const JOIN_ROUND: u8 = 1;
 const MAX_PAGE_LINKS: usize = 4096;
@@ -857,6 +878,43 @@ impl Page {
             (true, true) => " B",
             (true, false) => " f",
             _ => " S",
+        });
+        self.op(&s);
+    }
+
+    /// An outline of lines and curves, filled and/or stroked (round joins). With `even_odd`, what two
+    /// of its rings cover is left empty.
+    pub fn outline(&mut self, steps: &[Step], fill: Option<Rgb>, stroke: Option<(Rgb, f32)>, even_odd: bool) {
+        let ok = |step: &Step| match step {
+            Step::Move(p) | Step::Line(p) => finite(p),
+            Step::Curve(a, b, p) => finite(a) && finite(b) && finite(p),
+            Step::Close => true,
+        };
+        if !matches!(steps.first(), Some(Step::Move(_))) || (fill.is_none() && stroke.is_none()) || !steps.iter().all(ok) || self.full() {
+            return;
+        }
+        let mut s = String::new();
+        if let Some(f) = fill {
+            self.set_fill(&mut s, f);
+        }
+        if let Some((c, w)) = stroke {
+            self.set_stroke(&mut s, c, w, "", JOIN_ROUND);
+        }
+        let at = |p: &[f32; 2]| format!("{} {}", n(p[0]), n(self.y(p[1])));
+        for step in steps {
+            let _ = match step {
+                Step::Move(p) => write!(s, "{} m ", at(p)),
+                Step::Line(p) => write!(s, "{} l ", at(p)),
+                Step::Curve(a, b, p) => write!(s, "{} {} {} c ", at(a), at(b), at(p)),
+                Step::Close => write!(s, "h "),
+            };
+        }
+        s.push_str(match (fill.is_some(), stroke.is_some(), even_odd) {
+            (true, true, false) => "B",
+            (true, true, true) => "B*",
+            (true, false, false) => "f",
+            (true, false, true) => "f*",
+            _ => "S",
         });
         self.op(&s);
     }

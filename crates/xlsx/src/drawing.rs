@@ -9,11 +9,13 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 
+use craft_drawingml::custgeom;
+use craft_drawingml::preset::FillMode;
 use craft_xlsx::{Anchor as CraftAnchor, Drawing as CraftDrawing, Item as CraftItem, Marker as CraftMarker, Placement as CraftPlacement};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
 use gridcraft_model::{
-    Anchor, AnchorMode, Color, DrawingObject, Image, KeptKind, PreservedObject, Shape, ShapeFormat, ShapeGeometry, ShapeKind, ShapeTextAlign,
-    ShapeTextAnchor, Sheet, Theme,
+    Anchor, AnchorMode, Color, DrawingObject, Image, KeptKind, PathFill, PreservedObject, Shape, ShapeFormat, ShapeGeometry, ShapeKind, ShapePath,
+    ShapeTextAlign, ShapeTextAnchor, Sheet, Theme,
 };
 
 use crate::IoError;
@@ -432,7 +434,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
         .and_then(|r| r.parse::<f64>().ok())
         .filter(|r| r.is_finite())
         .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
-    let geometry = read_geometry(sp, prst, kind);
+    let geometry = read_geometry(sp, prst, kind, &anchor);
     Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, geometry, math: Default::default() })
 }
 
@@ -461,8 +463,9 @@ fn read_fill(sp: &El, obj: &El) -> (Color, bool) {
 }
 
 /// The preset geometry, adjust values, flips and arrow heads a shape carries beyond what its kind
-/// describes. `None` when the kind's own preset writes the shape as it was read.
-fn read_geometry(sp: &El, prst: &str, kind: ShapeKind) -> Option<ShapeGeometry> {
+/// describes, or its outlines when it is a freeform. `None` when the kind's own preset writes the
+/// shape as it was read.
+fn read_geometry(sp: &El, prst: &str, kind: ShapeKind, anchor: &Anchor) -> Option<ShapeGeometry> {
     /// Most adjust values kept for one shape, and their longest name and formula.
     const MAX_ADJUST: usize = 16;
     const MAX_ADJUST_NAME: usize = 32;
@@ -484,11 +487,86 @@ fn read_geometry(sp: &El, prst: &str, kind: ShapeKind) -> Option<ShapeGeometry> 
         .filter(|(name, fmla)| name.len() <= MAX_ADJUST_NAME && fmla.len() <= MAX_ADJUST_FORMULA)
         .take(MAX_ADJUST)
         .collect();
-    let line_ends = read_line_ends(sp.child("ln")).filter(|ends| *ends != default_ends(kind, prst));
-    if kind_preset(kind) == prst && adjust.is_empty() && !flip_h && !flip_v && line_ends.is_none() {
+    let paths = sp.child("custGeom").map(|geometry| read_paths(geometry, anchor)).unwrap_or_default();
+    let line_ends = read_line_ends(sp.child("ln"));
+    if !paths.is_empty() {
+        let line_ends = line_ends.filter(|(head, tail)| head != "none" || tail != "none");
+        return Some(ShapeGeometry { paths, flip_h, flip_v, line_ends, ..ShapeGeometry::default() });
+    }
+    let line_ends = line_ends.filter(|(head, tail)| (head.as_str(), tail.as_str()) != kind.line_ends(prst));
+    if kind.preset() == prst && adjust.is_empty() && !flip_h && !flip_v && line_ends.is_none() {
         return None;
     }
-    Some(ShapeGeometry { preset: prst.to_string(), adjust, flip_h, flip_v, line_ends })
+    Some(ShapeGeometry { preset: prst.to_string(), adjust, flip_h, flip_v, line_ends, paths })
+}
+
+/// The outlines of a freeform (`a:custGeom`), in the box of [`ShapePath`]. None when they are longer
+/// than a shape keeps: it is then shown as its box, and its XML is still the file's.
+fn read_paths(geometry: &El, anchor: &Anchor) -> Vec<ShapePath> {
+    /// Longest outlines kept for one shape, in bytes.
+    const MAX_OUTLINE: usize = 1 << 20;
+    let emu = |px: f32| f64::from(px.max(0.0)) * 9525.0;
+    let (wide, high) = (emu(anchor.width), emu(anchor.height));
+    let mut out = Vec::new();
+    let mut bytes = 0usize;
+    for path in custgeom::read_cust_geom(&crate::chart::to_craft_el(geometry), wide, high) {
+        // A path without a space of its own is in that of the shape.
+        let of = |own: f64, shape: f64| if own > 0.0 { own } else { shape };
+        let (w, h) = (of(path.w, wide), of(path.h, high));
+        let scale = |v: f64, side: f64| if side > 0.0 { (v / side * ShapePath::BOX).clamp(-1.0e9, 1.0e9).round() } else { 0.0 };
+        let mut outline = String::new();
+        for (step, numbers) in custgeom::parse_path(&path.d) {
+            if !outline.is_empty() {
+                outline.push(' ');
+            }
+            outline.push(step);
+            for (i, v) in numbers.iter().enumerate() {
+                let _ = write!(outline, " {}", scale(*v, if i % 2 == 0 { w } else { h }));
+            }
+            if bytes.saturating_add(outline.len()) > MAX_OUTLINE {
+                return Vec::new();
+            }
+        }
+        if outline.is_empty() {
+            continue;
+        }
+        bytes += outline.len();
+        let fill = match path.fill {
+            FillMode::Norm => PathFill::Normal,
+            FillMode::None => PathFill::None,
+            FillMode::Lighten => PathFill::Lighten,
+            FillMode::LightenLess => PathFill::LightenLess,
+            FillMode::Darken => PathFill::Darken,
+            FillMode::DarkenLess => PathFill::DarkenLess,
+        };
+        out.push(ShapePath { outline, fill, stroke: path.stroke });
+    }
+    out
+}
+
+/// A freeform's outlines as `a:custGeom`.
+fn paths_xml(paths: &[ShapePath], anchor: &Anchor) -> String {
+    let paths: Vec<custgeom::CustomPath> = paths
+        .iter()
+        .map(|p| custgeom::CustomPath {
+            w: ShapePath::BOX,
+            h: ShapePath::BOX,
+            d: p.outline.clone(),
+            fill: match p.fill {
+                PathFill::Normal => FillMode::Norm,
+                PathFill::None => FillMode::None,
+                PathFill::Lighten => FillMode::Lighten,
+                PathFill::LightenLess => FillMode::LightenLess,
+                PathFill::Darken => FillMode::Darken,
+                PathFill::DarkenLess => FillMode::DarkenLess,
+            },
+            stroke: p.stroke,
+        })
+        .collect();
+    let mut w = craft_xml::Writer::new();
+    let emu = |px: f32| (f64::from(px.max(0.0)) * 9525.0) as i64;
+    custgeom::write_cust_geom(&mut w, &paths, &[], (emu(anchor.width), emu(anchor.height)));
+    w.finish()
 }
 
 /// The arrow heads of an outline, as `(head, tail)` types, when it names either one. Types GridCraft
@@ -510,37 +588,6 @@ fn line_end_type(v: &str) -> &'static str {
         "arrow" => "arrow",
         _ => "none",
     }
-}
-
-/// The preset GridCraft writes for a kind when the shape keeps none of its own.
-fn kind_preset(kind: ShapeKind) -> &'static str {
-    match kind {
-        ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink => "rect",
-        ShapeKind::RoundedRectangle => "roundRect",
-        ShapeKind::Ellipse => "ellipse",
-        ShapeKind::Triangle => "triangle",
-        ShapeKind::Line | ShapeKind::Arrow => "line",
-    }
-}
-
-/// The arrow heads GridCraft writes for a kind on a preset: an arrow has a triangle at its tail, on
-/// the line preset only (a block arrow carries its head in its shape).
-fn default_ends(kind: ShapeKind, prst: &str) -> (String, String) {
-    let tail = if kind == ShapeKind::Arrow && prst == "line" { "triangle" } else { "none" };
-    ("none".to_string(), tail.to_string())
-}
-
-/// The kind GridCraft describes a preset with, for the presets it has a kind for.
-fn preset_kind(prst: &str) -> Option<ShapeKind> {
-    Some(match prst {
-        "rect" => ShapeKind::Rectangle,
-        "roundRect" => ShapeKind::RoundedRectangle,
-        "ellipse" => ShapeKind::Ellipse,
-        "triangle" => ShapeKind::Triangle,
-        "line" | "straightConnector1" => ShapeKind::Line,
-        "rightArrow" => ShapeKind::Arrow,
-        _ => return None,
-    })
 }
 
 /// A shape's text formatting: vertical anchor (`a:bodyPr anchor`), the first paragraph's
@@ -967,23 +1014,29 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
 
 fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
     let tx = matches!(sh.kind, ShapeKind::TextBox | ShapeKind::WordArt | ShapeKind::Equation);
-    // The preset the shape keeps from the file, with its adjust values, flips and arrow heads, when
-    // its kind describes that preset; else the kind's own.
-    let geometry = geometry_of(sh);
-    let prst = geometry.map_or(kind_preset(sh.kind), |g| g.preset.as_str());
+    // The preset the shape keeps from the file, with its adjust values, flips and arrow heads, or the
+    // outlines of its freeform, when its kind describes that; else the kind's own preset.
+    let geometry = sh.own_geometry();
+    let prst = geometry.map_or(sh.kind.preset(), |g| g.preset.as_str());
     let (flip_h, flip_v) = geometry.map_or((false, false), |g| (g.flip_h, g.flip_v));
-    let (head_end, tail_end) = geometry.and_then(|g| g.line_ends.clone()).unwrap_or_else(|| default_ends(sh.kind, prst));
+    let (head_end, tail_end) = geometry.and_then(|g| g.line_ends.clone()).unwrap_or_else(|| {
+        let (head, tail) = sh.kind.line_ends(prst);
+        (head.to_string(), tail.to_string())
+    });
     let adjust: String = geometry
         .map(|g| g.adjust.iter().map(|(n, f)| format!("<a:gd name=\"{}\" fmla=\"{}\"/>", esc_attr(n), esc_attr(f))).collect())
         .unwrap_or_default();
     let av = if adjust.is_empty() { "<a:avLst/>".to_string() } else { format!("<a:avLst>{adjust}</a:avLst>") };
+    let outline = match geometry {
+        Some(g) if !g.paths.is_empty() => paths_xml(&g.paths, &sh.anchor),
+        _ => format!("<a:prstGeom prst=\"{}\">{av}</a:prstGeom>", esc_attr(prst)),
+    };
     let _ = write!(
         s,
-        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{}\">{av}</a:prstGeom>",
+        "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}{outline}",
         id - 1,
         if tx { " txBox=\"1\"" } else { "" },
-        xfrm_flip(&sh.anchor, "a:xfrm", sh.rotation, flip_h, flip_v),
-        esc_attr(prst)
+        xfrm_flip(&sh.anchor, "a:xfrm", sh.rotation, flip_h, flip_v)
     );
     if let Some(c) = srgb(&sh.fill, theme) {
         let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
@@ -1055,19 +1108,6 @@ fn write_plain_shape(s: &mut String, sh: &Shape, id: usize, theme: &Theme) {
         s.push_str("</xdr:txBody>");
     }
     s.push_str("</xdr:sp>");
-}
-
-/// The geometry a shape writes from the file it came from, when its kind still describes it: the
-/// preset its kind writes or the one GridCraft reads as that kind (a line and an arrow share
-/// `line`), or, for a preset GridCraft has no kind for, a rectangle or a text box (the kinds such a
-/// preset is read as). A kind the user changed leaves the file's preset behind.
-fn geometry_of(sh: &Shape) -> Option<&ShapeGeometry> {
-    let g = sh.geometry.as_ref()?;
-    let applies = match preset_kind(&g.preset) {
-        Some(k) => k == sh.kind || kind_preset(sh.kind) == g.preset,
-        None => matches!(sh.kind, ShapeKind::Rectangle | ShapeKind::TextBox),
-    };
-    applies.then_some(g)
 }
 
 /// A text run's `a:rPr` attributes (size, bold, italic) and children in schema order (outline,

@@ -314,7 +314,18 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         let (dx, dy) = (px - cx, py - cy);
         [cx + dx * cs - dy * sn, cy + dx * sn + dy * cs]
     };
+    let own = crate::shapes::outline(shp, w, h, line.map_or(0.0, |(_, width)| width), b.scale);
     match shp.kind {
+        _ if let Some(own) = &own => {
+            let line = match own.is_line() && !shp.format.no_line {
+                true => Some((line.map(|l| l.0).or(fill).unwrap_or([0, 0, 0]), line_width.unwrap_or(b.k).max(0.3))),
+                false => line,
+            };
+            for part in &own.parts {
+                let steps: Vec<_> = part.steps.iter().map(|step| step.map(|[px, py]| turn([x + px, y + py]))).collect();
+                pg.outline(&steps, part.paint.color(fill, line.map(|l| l.0)), line.filter(|_| part.stroke), part.even_odd);
+            }
+        }
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
                 .map(|i| {
@@ -350,6 +361,13 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         return;
     }
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
+    // The text of a shape with a geometry of its own goes in the box its preset gives it, upside down
+    // when the shape is mirrored top to bottom.
+    let upside_down = own.as_ref().is_some_and(|own| own.text_turned);
+    let (x, y, w, h) = own.map_or((x, y, w, h), |own| (x + own.text[0], y + own.text[1], own.text[2], own.text[3]));
+    let (mx, my) = (x + w / 2.0, y + h / 2.0);
+    let turn = |[px, py]: [f32; 2]| turn(if upside_down { [2.0 * mx - px, 2.0 * my - py] } else { [px, py] });
+    let angle = if upside_down { angle + std::f32::consts::PI } else { angle };
     let fm = &shp.format;
     let text_box = shp.kind == ShapeKind::TextBox;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * b.scale;

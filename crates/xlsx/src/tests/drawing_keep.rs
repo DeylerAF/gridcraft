@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
-use gridcraft_model::{Color, ShapeKind, Sheet};
+use gridcraft_model::{Color, PathFill, ShapeKind, Sheet};
 
 use super::minimal;
 use crate::xml;
@@ -411,4 +411,52 @@ fn connector_arrow_heads_are_read_into_the_model() {
     let curve = wb.sheets[0].shapes.iter().find(|s| s.geometry.as_ref().is_some_and(|g| g.preset == "curvedConnector3")).unwrap();
     let geometry = curve.geometry.as_ref().unwrap();
     assert_eq!(geometry.line_ends, Some(("triangle".to_string(), "stealth".to_string())));
+}
+
+/// A freeform: a folded page whose corner is darker and whose fold is a guide of its own, in a path
+/// space of 21600 by 10800, and a wave without a space of its own.
+const FREEFORM: &str = r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="8" name="Freeform 7"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm flipH="1"><a:off x="190500" y="190500"/><a:ext cx="1905000" cy="952500"/></a:xfrm><a:custGeom><a:avLst/><a:gdLst><a:gd name="fold" fmla="*/ w 3 4"/></a:gdLst><a:ahLst/><a:cxnLst/><a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="21600" h="10800"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:lnTo><a:pt x="fold" y="0"/></a:lnTo><a:lnTo><a:pt x="21600" y="5400"/></a:lnTo><a:lnTo><a:pt x="0" y="10800"/></a:lnTo><a:close/></a:path><a:path w="21600" h="10800" fill="darken" stroke="0"><a:moveTo><a:pt x="fold" y="0"/></a:moveTo><a:lnTo><a:pt x="21600" y="5400"/></a:lnTo><a:lnTo><a:pt x="fold" y="5400"/></a:lnTo><a:close/></a:path><a:path fill="none"><a:moveTo><a:pt x="0" y="0"/></a:moveTo><a:cubicBezTo><a:pt x="952500" y="0"/><a:pt x="952500" y="952500"/><a:pt x="1905000" y="952500"/></a:cubicBezTo></a:path></a:pathLst></a:custGeom><a:solidFill><a:srgbClr val="FFC000"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="404040"/></a:solidFill></a:ln></xdr:spPr></xdr:sp>"#;
+
+#[test]
+fn a_freeform_keeps_its_outlines_when_it_is_edited() {
+    let bytes = package(&[anchored(1, 1, FREEFORM)], DRAWING_RELS);
+    let mut wb = read_xlsx(&bytes).unwrap().0;
+    let shape = &wb.sheets[0].shapes[0];
+    assert_eq!(shape.kind, ShapeKind::Rectangle, "for programs that know no freeforms");
+    let read = shape.geometry.clone().expect("the outlines are read");
+    assert!(read.flip_h && read.preset.is_empty());
+    let outlines: Vec<(&str, PathFill, bool)> = read.paths.iter().map(|p| (p.outline.as_str(), p.fill, p.stroke)).collect();
+    // Read against the box the anchor gives the shape, whose size a two-cell anchor sets.
+    let (w, h) = (f64::from(shape.anchor.width) * 9525.0, f64::from(shape.anchor.height) * 9525.0);
+    let at = |x: f64, y: f64| format!("{} {}", (x / w * 100_000.0).round(), (y / h * 100_000.0).round());
+    let wave = format!("M 0 0 C {} {} {}", at(952_500.0, 0.0), at(952_500.0, 952_500.0), at(1_905_000.0, 952_500.0));
+    assert_eq!(
+        outlines,
+        [
+            ("M 0 0 L 75000 0 L 100000 50000 L 0 100000 Z", PathFill::Normal, true),
+            ("M 75000 0 L 100000 50000 L 75000 50000 Z", PathFill::Darken, false),
+            (wave.as_str(), PathFill::None, true),
+        ]
+    );
+    // Not edited, it is the file's own XML.
+    let kept = saved_objects(&write_xlsx(&wb).unwrap(), "xl/drawings/drawing1.xml");
+    assert!(kept["Freeform 7"].contains(r#"fmla="*/ w 3 4""#), "the guides are still there");
+    // Edited, it is written from the model with the same outlines.
+    sheet_mut(&mut wb).shapes[0].text = "Page".into();
+    let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
+    let xml = part(&saved, "xl/drawings/drawing1.xml");
+    assert!(xml.contains("<a:custGeom>") && !xml.contains("prstGeom") && xml.contains(r#"flipH="1""#), "{xml}");
+    let again = read_xlsx(&saved).unwrap().0;
+    assert_eq!(again.sheets[0].shapes[0].geometry.as_ref(), Some(&read));
+    assert_eq!(again.sheets[0].shapes[0].text, "Page");
+}
+
+#[test]
+fn a_freeform_without_outlines_is_its_box() {
+    let start = FREEFORM.find("<a:pathLst>").unwrap();
+    let end = FREEFORM.find("</a:pathLst>").unwrap();
+    let empty = format!("{}<a:pathLst>{}", &FREEFORM[..start], &FREEFORM[end..]).replace(r#" flipH="1""#, "");
+    let wb = read_xlsx(&package(&[anchored(1, 1, &empty)], DRAWING_RELS)).unwrap().0;
+    assert_eq!(wb.sheets[0].shapes[0].geometry, None);
 }

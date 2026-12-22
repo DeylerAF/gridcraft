@@ -20,6 +20,7 @@ mod chart;
 mod cond_format;
 pub(super) mod links;
 mod objects;
+mod shape_change;
 mod shape_format;
 mod table;
 
@@ -29,6 +30,7 @@ use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
+pub use shape_format::holds_text;
 use shape_format::shape_format;
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
 pub(crate) use table::{rename_table, rename_table_in_columns};
@@ -143,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shapes",
             ["Insert", "Illustrations"],
             None,
-            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox, at?, width?, height?, text?, fill?, line?}",
+            "{kind: rectangle|roundedRectangle|ellipse|triangle|line|arrow|textBox | preset: the name of a DrawingML preset (star5, cloud, flowChartDecision…), at?, width?, height?, text?, fill?, line?}",
             has_doc,
             insert_shape
         ),
@@ -169,6 +171,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id: shape id, text?, fill?: hex|none, line?: hex|none, lineWidth?: points, color?: hex (text), fontSize?, bold?, italic?, align?: left|center|right, anchor?: top|middle|bottom}",
             has_doc,
             shape_format
+        ),
+        cmd!(
+            "shape.change",
+            "Change Shape",
+            [],
+            None,
+            "{id: shape id, preset?: the name of a DrawingML preset (star5, cloud…), flipH?: bool, flipV?: bool, start?, end?: none|triangle|stealth|diamond|oval|arrow (the ends of a line)}",
+            has_doc,
+            shape_change::shape_change
         ),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape|slicer|equation|control, id}", has_doc, delete_object),
         cmd!(

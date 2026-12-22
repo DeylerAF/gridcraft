@@ -290,6 +290,34 @@ fn pdf_export_rotates_a_shape_outline_and_its_text() {
     assert_ne!(red_path(&upright), red_path(&turned), "the rectangle's printed outline is rotated");
     assert!(turned.contains("0 -1 1 0") && turned.contains("(TURNED) Tj"), "shape text uses the rotation matrix: {turned}");
 }
+/// A shape is printed with the outline of its preset, not as its box; a mirrored line goes the other
+/// way, with its heads.
+#[test]
+fn pdf_export_draws_the_outline_of_a_preset() {
+    let page = |params: Json, change: Json| {
+        let mut s = s();
+        let id = s.execute("insert.shape", params).unwrap()["shape"].clone();
+        let mut change = change;
+        change["id"] = id;
+        s.execute("shape.change", change).unwrap();
+        pdf_pages(&mut s).remove(0)
+    };
+    // From the colour of its fill to the operator that fills it.
+    let red = |page: &str| {
+        let tail = page.split("1 0 0 rg").nth(1).expect("the red fill").to_string();
+        tail[..tail.find(['f', 'B']).expect("it is filled")].to_string()
+    };
+    let star = red(&page(json!({"preset": "star5", "fill": "#FF0000", "at": "A1", "width": 100, "height": 100}), json!({})));
+    assert_eq!((star.matches(" l ").count(), star.matches(" m ").count()), (9, 1), "ten corners: {star}");
+    let heart = red(&page(json!({"preset": "heart", "fill": "#FF0000", "at": "A1", "width": 100, "height": 100}), json!({})));
+    assert!(heart.contains(" c "), "curves: {heart}");
+    let line = |change: Json| page(json!({"kind": "arrow", "line": "#0000FF", "at": "A1", "width": 100, "height": 50}), change);
+    let (down, up) = (line(json!({})), line(json!({"flipV": true})));
+    assert_ne!(down, up);
+    assert_eq!(up.matches(" S").count(), 1, "the line: {up}");
+    assert!(up.contains("0 0 1 rg"), "its head is of its colour: {up}");
+}
+
 #[test]
 fn pdf_export_omits_no_outline_line_and_arrow_paths() {
     for kind in ["line", "arrow"] {
