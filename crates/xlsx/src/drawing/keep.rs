@@ -229,17 +229,24 @@ fn decls_of(e: &BytesStart<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A raw attribute value (as the part wrote it) in a value of double quotes: a double quote the
+/// value holds, written inside single quotes in the part, becomes `&quot;`. The other escapes are
+/// already in the raw value, so they stay as they are.
+fn quoted(raw: &str) -> String {
+    raw.replace('"', "&quot;")
+}
+
 /// `frag` with the declarations of `scope` it does not make itself (`own`) added to its start tag.
-fn add_decls(frag: &str, scope: &[(String, String)], own: &[(String, String)]) -> String {
+pub(crate) fn add_decls(frag: &str, scope: &[(String, String)], own: &[(String, String)]) -> String {
     let mut add = String::new();
     for (p, v) in scope {
         if own.iter().any(|(q, _)| q == p) {
             continue;
         }
         if p.is_empty() {
-            let _ = write!(add, " xmlns=\"{v}\"");
+            let _ = write!(add, " xmlns=\"{}\"", quoted(v));
         } else {
-            let _ = write!(add, " xmlns:{p}=\"{v}\"");
+            let _ = write!(add, " xmlns:{p}=\"{}\"", quoted(v));
         }
     }
     if add.is_empty() {
@@ -262,7 +269,7 @@ pub(crate) fn without_declarations(body: &str, root: &[(String, String)]) -> Str
     let Some(span) = first_tag(body) else { return body.to_string() };
     let mut tag = body[span.clone()].to_string();
     for (prefix, uri) in root {
-        tag = tag.replacen(&format!(" xmlns:{prefix}=\"{uri}\""), "", 1);
+        tag = tag.replacen(&format!(" xmlns:{prefix}=\"{}\"", quoted(uri)), "", 1);
     }
     format!("{tag}{}", &body[span.end..])
 }
@@ -503,5 +510,15 @@ mod tests {
         let own = vec![("a".to_string(), "own".to_string())];
         let xml = add_decls("<xdr:sp id=\"1\"/>", &scope, &own);
         assert_eq!(xml, format!("<xdr:sp xmlns:r=\"{REL_NS}\" id=\"1\"/>"));
+    }
+
+    /// A declaration written in single quotes keeps its raw double quote: the value is written
+    /// back escaped, so the object's start tag stays well-formed.
+    #[test]
+    fn a_double_quote_in_a_single_quoted_declaration_is_escaped_when_written() {
+        let scope = vec![("q".to_string(), "urn:a\"b".to_string())];
+        let xml = add_decls("<xdr:sp id=\"1\"/>", &scope, &[]);
+        assert_eq!(xml, "<xdr:sp xmlns:q=\"urn:a&quot;b\" id=\"1\"/>");
+        assert!(crate::xml::parse(xml.as_bytes()).is_ok(), "{xml}");
     }
 }
