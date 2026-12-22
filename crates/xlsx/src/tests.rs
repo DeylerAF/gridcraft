@@ -28,6 +28,7 @@ mod multilevel_category_roundtrip;
 mod note_box;
 mod ods_formula_tests;
 mod ods_line_tests;
+mod ods_roundtrip_tests;
 mod ods_sheet_tests;
 mod ods_style_tests;
 mod ods_tests;

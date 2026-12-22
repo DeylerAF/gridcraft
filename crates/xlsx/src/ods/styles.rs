@@ -220,8 +220,10 @@ fn alignment(props: &Properties) -> Alignment {
 /// Cell protection, as the file states it. The attribute name is not verified against a
 /// LibreOffice file yet; without it the model's default (locked, not hidden) stands.
 fn protection(props: &Properties, base: Protection) -> Protection {
-    match props.get(CELL_PROPS, "style:cell-protection") {
+    // `cell-protect` is `none` for an unlocked cell; a locked one states `protected`, or
+    // `hidden-and-protected` for a hidden formula. LibreOffice writes it in the style namespace.
+    match props.get(CELL_PROPS, "style:cell-protect").or_else(|| props.get(CELL_PROPS, "fo:cell-protect")) {
         None => base,
-        Some(p) => Protection { locked: p.contains("protected"), hidden: p.contains("hidden") },
+        Some(p) => Protection { locked: p != "none", hidden: p.contains("hidden") },
     }
 }

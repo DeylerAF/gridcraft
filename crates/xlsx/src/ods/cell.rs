@@ -1,6 +1,7 @@
 //! The cells of one `table:table-row`: values, formulas, merges and text, with repeated columns
 //! expanded and bounded by the grid and the read's budget.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use craft_xml::El;
@@ -52,6 +53,8 @@ pub(super) struct RowCx<'c> {
     pub(super) styles: &'c mut CellStyles,
     pub(super) counts: &'c mut Counts,
     pub(super) budget: &'c mut Budget,
+    /// The default cell style of each column (its start, its end and the style), by start.
+    pub(super) col_defaults: &'c BTreeMap<u32, (u32, String)>,
 }
 
 /// One cell of a row, at its column, with its spans. `cell` is `None` for a merged cell with no
@@ -84,7 +87,7 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         let repeat = count(el, "table:number-columns-repeated")?;
         let cols_span = count(el, "table:number-columns-spanned")?;
         let rows_span = count(el, "table:number-rows-spanned")?;
-        let template = read_cell(el, covered, cx)?;
+        let template = read_cell(el, covered, col, cx)?;
         let matrix = matrix_size(el)?;
         let merged = !covered && (cols_span > 1 || rows_span > 1);
         let note = if covered { None } else { annotation(el)? };
@@ -212,7 +215,7 @@ fn shifted(f: &Formula, rows: u32, cols: u32) -> Formula {
 
 /// One cell element as a cell, or `None` when it holds nothing the grid keeps: no value, text or
 /// formula. A covered cell with content is kept, as the grid shows it.
-fn read_cell(el: &El, covered: bool, cx: &mut RowCx<'_>) -> Result<Option<Cell>, IoError> {
+fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Option<Cell>, IoError> {
     let value_type =
         if attr(el, "calcext:value-type")? == Some("error") { Some(ValueType::Error) } else { attr(el, "office:value-type")?.and_then(value_type) };
     let key = match value_type {
@@ -225,7 +228,7 @@ fn read_cell(el: &El, covered: bool, cx: &mut RowCx<'_>) -> Result<Option<Cell>,
     let raw = attr(el, key)?.map(str::to_string);
     let (text, paragraphs) = displayed_text(el, MAX_CELL_TEXT)?;
     let formula_text = attr(el, "table:formula")?.map(str::to_string);
-    let style_name = attr(el, "table:style-name")?.map(str::to_string);
+    let own_style = attr(el, "table:style-name")?.map(str::to_string);
     // Refused while the row is read, before the rest of it is: the text read so far, once per cell.
     let stored = raw.as_ref().map_or(0, String::len) + text.len() + formula_text.as_ref().map_or(0, String::len);
     cx.budget.text = cx.budget.text.saturating_add(stored as u64);
@@ -233,9 +236,11 @@ fn read_cell(el: &El, covered: bool, cx: &mut RowCx<'_>) -> Result<Option<Cell>,
         return Err(IoError::TooLarge(format!("the spreadsheet's text is longer than {} bytes", MAX_TEXT)));
     }
     let has_content = raw.is_some() || !text.is_empty() || formula_text.is_some() || matches!(value_type, Some(t) if t != ValueType::Void);
-    if !has_content && style_name.is_none() {
+    if !has_content && own_style.is_none() {
         return Ok(None);
     }
+    // A cell without a style of its own takes its column's default cell style.
+    let style_name = own_style.or_else(|| column_default(cx.col_defaults, col).map(str::to_string));
     let src = craft_ods::Cell {
         value_type: value_type.map(to_ods),
         raw: raw.clone(),
@@ -302,6 +307,12 @@ fn typed_style(base: StyleId, value_type: Option<ValueType>, raw: Option<&str>, 
         Some(code) if wb.get(base).num_fmt.is_general() => wb.derive(base, |s| s.num_fmt = NumFmt::new(code)),
         _ => base,
     }
+}
+
+/// The default cell style of column `col`, when its `table:table-column` states one.
+pub(super) fn column_default(defaults: &BTreeMap<u32, (u32, String)>, col: u32) -> Option<&str> {
+    let (_, (end, name)) = defaults.range(..=col).next_back()?;
+    (col < *end).then_some(name.as_str())
 }
 
 /// The formula of a cell as the engine reads it, or `None` (counted) when it is not read. A

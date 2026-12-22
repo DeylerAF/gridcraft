@@ -96,3 +96,18 @@ fn repeats_past_the_grid_are_clipped_and_the_line_limit_is_reported() {
     assert_eq!(wb.sheets[0].rows.len(), 1_000_000 - 16_384, "rows are stored up to the line limit");
     assert!(report.warnings.iter().any(|w| w.contains("left out")), "{:?}", report.warnings);
 }
+
+#[test]
+fn a_cell_without_a_style_takes_its_column_default_and_blank_cells_stay_out() {
+    let automatic = r##"<style:style style:name="ce12" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style>
+        <style:style style:name="ce13" style:family="table-cell"><style:text-properties fo:font-style="italic"/></style:style>"##;
+    let table = r##"<table:table table:name="S"><table:table-column table:default-cell-style-name="ce12" table:number-columns-repeated="2"/><table:table-column table:default-cell-style-name="ce13"/><table:table-column/>
+        <table:table-row><table:table-cell office:value-type="float" office:value="1"/><table:table-cell office:value-type="float" office:value="2"/><table:table-cell table:style-name="ce12" office:value-type="float" office:value="3"/><table:table-cell office:value-type="float" office:value="4"/><table:table-cell/></table:table-row></table:table>"##;
+    let (wb, _) = read_ods(&package(automatic, table)).unwrap();
+    let s = &wb.sheets[0];
+    let font = |c: u32| wb.styles.get(s.cell(gridcraft_core::CellRef::new(0, c)).unwrap().style).font.clone();
+    assert!(font(0).bold && font(1).bold, "columns A and B take their default style");
+    assert!(font(2).bold && !font(2).italic, "a cell's own style beats its column's default (C is italic by default)");
+    assert!(!font(3).bold && !font(3).italic, "column D has no default");
+    assert_eq!(s.cells.len(), 4, "the blank cell in column E is not stored");
+}

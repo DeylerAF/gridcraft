@@ -175,3 +175,31 @@ fn an_oversized_style_part_is_refused_while_read() {
     let bytes = package("", &automatic, &one_row(r##"<table:table-cell table:style-name="big" office:value-type="float" office:value="1"/>"##), None);
     assert!(matches!(read_ods(&bytes), Err(IoError::TooLarge(_)) | Err(IoError::Format(_))));
 }
+
+#[test]
+fn a_grouped_number_style_as_libreoffice_writes_it_reads_as_its_format() {
+    let automatic = r##"<style:style style:name="ce9" style:family="table-cell" style:parent-style-name="Default" style:data-style-name="N4"/>
+<number:number-style style:name="N4"><number:number number:decimal-places="2" number:min-decimal-places="2" number:min-integer-digits="1" number:grouping="true"/></number:number-style>"##;
+    let bytes =
+        package("", automatic, &one_row(r##"<table:table-cell table:style-name="ce9" office:value-type="float" office:value="10.5"/>"##), None);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let (_, id) = a1_style(&bytes);
+    let code = wb.styles.get(id).num_fmt.as_str().to_string();
+    assert_eq!(code, "#,##0.00", "the grouped form, as LibreOffice writes it");
+}
+
+#[test]
+fn protection_states_follow_cell_protect() {
+    let automatic = r##"<style:style style:name="ce10" style:family="table-cell"><style:table-cell-properties style:cell-protect="none"/></style:style>
+<style:style style:name="ce11" style:family="table-cell"><style:table-cell-properties style:cell-protect="hidden-and-protected"/></style:style>"##;
+    let cells = r##"<table:table-cell table:style-name="ce10" office:value-type="float" office:value="1"/><table:table-cell table:style-name="ce11" office:value-type="float" office:value="2"/><table:table-cell office:value-type="float" office:value="3"/>"##;
+    let bytes = package("", automatic, &one_row(cells), None);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let s = &wb.sheets[0];
+    let unlocked = wb.styles.get(s.cell(CellRef::new(0, 0)).unwrap().style).protection;
+    assert!(!unlocked.locked && !unlocked.hidden, "none is an unlocked cell");
+    let hidden = wb.styles.get(s.cell(CellRef::new(0, 1)).unwrap().style).protection;
+    assert!(hidden.locked && hidden.hidden, "hidden-and-protected is a hidden formula");
+    let default = wb.styles.get(s.cell(CellRef::new(0, 2)).unwrap().style).protection;
+    assert!(default.locked && !default.hidden, "a cell without the attribute is locked, as in ODF");
+}

@@ -282,3 +282,17 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
     );
     assert!(matches!(read_ods(&late), Err(IoError::TooLarge(_))));
 }
+
+#[test]
+fn ods_deep_nesting_is_refused_or_read_without_overflowing_the_stack() {
+    // A cell whose text is 20 000 spans deep: the reader must answer, not recurse until it crashes.
+    let depth = 20_000;
+    let inner = "x";
+    let nested = format!("{}{inner}{}", "<text:span>".repeat(depth), "</text:span>".repeat(depth));
+    let body = format!(r#"<table:table-cell office:value-type="string"><text:p>{nested}</text:p></table:table-cell>"#);
+    let bytes = row(&body);
+    match read_ods(&bytes) {
+        Ok((wb, _)) => assert!(wb.sheets.len() == 1),
+        Err(e) => assert!(matches!(e, IoError::Format(_) | IoError::Xml(_) | IoError::TooLarge(_)), "{e:?}"),
+    }
+}

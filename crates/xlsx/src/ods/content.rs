@@ -49,6 +49,8 @@ struct SheetState {
     row: u32,
     /// The next column to size, 0-based.
     col: u32,
+    /// The default cell style of each column, by its start: its end and the style.
+    col_defaults: BTreeMap<u32, (u32, String)>,
 }
 
 /// The reader's state over the whole document.
@@ -144,7 +146,7 @@ impl<'a> Reader<'a> {
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
-        self.sheet = Some(SheetState { sheet, row: 0, col: 0 });
+        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new() });
         Ok(())
     }
 
@@ -227,11 +229,15 @@ impl<'a> Reader<'a> {
         let repeat = count(el, "table:number-columns-repeated")?;
         let size = self.styles.column_width(attr(el, "table:style-name")?);
         let hidden = attr(el, "table:visibility")? == Some("collapse");
+        let default_style = attr(el, "table:default-cell-style-name")?.map(str::to_string);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.col;
         let end = first.saturating_add(repeat).min(MAX_COLS);
         if let Some(info) = line_info(size, size.is_some(), hidden, 0) {
             store_lines(&mut state.sheet.cols, first..end, &info, &mut self.budget, &mut self.counts);
+        }
+        if let Some(name) = default_style {
+            state.col_defaults.insert(first, (end, name));
         }
         state.col = first.saturating_add(repeat);
         Ok(())
@@ -249,9 +255,17 @@ impl<'a> Reader<'a> {
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
         let end = first.saturating_add(repeat);
-        let mut cx =
-            RowCx { map: self.sheets, wb: &mut self.wb.styles, styles: &mut self.styles, counts: &mut self.counts, budget: &mut self.budget };
-        let pieces = row_pieces(el, &mut cx)?;
+        let pieces = {
+            let mut cx = RowCx {
+                map: self.sheets,
+                wb: &mut self.wb.styles,
+                styles: &mut self.styles,
+                counts: &mut self.counts,
+                budget: &mut self.budget,
+                col_defaults: &state.col_defaults,
+            };
+            row_pieces(el, &mut cx)?
+        };
         let last = end.min(MAX_ROWS);
         if let Some(info) = info {
             store_lines(&mut state.sheet.rows, first..last, &info, &mut self.budget, &mut self.counts);
