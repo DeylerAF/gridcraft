@@ -84,6 +84,21 @@ pub mod shared {
     }
 }
 
+/// Base64 for byte blobs shared as `Arc<[u8]>` (the pictures of kept drawing objects).
+pub mod shared_slice {
+    use std::sync::Arc;
+
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Arc<[u8]>, s: S) -> Result<S::Ok, S::Error> {
+        super::serialize(v, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Arc<[u8]>, D::Error> {
+        super::deserialize(d).map(Arc::from)
+    }
+}
+
 /// Base64 for optional shared byte blobs (VBA projects): `null`/missing stays `None`.
 pub mod opt {
     use std::sync::Arc;

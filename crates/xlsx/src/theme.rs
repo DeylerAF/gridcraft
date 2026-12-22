@@ -4,10 +4,14 @@
 //! while cell colour `theme` indices (and the model's `Theme.colors`) use lt1, dk1, lt2, dk2, ….
 
 use std::fmt::Write as _;
+use std::ops::Range;
 
 use gridcraft_model::Theme;
+use quick_xml::Reader;
+use quick_xml::events::Event;
 
-use crate::xml::{El, esc_attr};
+use crate::drawing::keep;
+use crate::xml::{self, El, esc_attr};
 
 const MAX_SCRIPT_FONTS: usize = 64;
 const MAX_SCRIPT_FONT_CHARS: usize = 256;
@@ -139,7 +143,20 @@ pub fn write_theme(t: &Theme) -> String {
         esc_attr(&t.minor_font_cs),
         script_fonts_xml(&t.minor_font_scripts)
     );
-    // Format scheme: three entries per list, as the schema requires.
+    // The file's own format scheme when the model kept it: shapes refer to its styles by index, so
+    // a save that rewrote it would change the untouched ones.
+    if t.format_scheme.is_empty() {
+        push_generic_format_scheme(&mut s);
+    } else {
+        s.push_str(&t.format_scheme);
+    }
+    s.push_str("</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>");
+    s
+}
+
+/// GridCraft's own format scheme, for a workbook whose file had none: three entries per list, as
+/// the schema requires.
+fn push_generic_format_scheme(s: &mut String) {
     s.push_str("<a:fmtScheme name=\"Craft\"><a:fillStyleLst>");
     for _ in 0..3 {
         s.push_str("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
@@ -159,8 +176,161 @@ pub fn write_theme(t: &Theme) -> String {
     for _ in 0..3 {
         s.push_str("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
     }
-    s.push_str("</a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>");
-    s
+    s.push_str("</a:bgFillStyleLst></a:fmtScheme>");
+}
+
+/// The longest format scheme kept, in bytes of XML: a file's styles take a few kilobytes, so a
+/// longer one (a hostile file) is not kept and the workbook gets GridCraft's own.
+const MAX_FORMAT_SCHEME_BYTES: usize = 64 * 1024;
+
+const DML: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+
+/// The fill that stands in for a picture fill of the file's format scheme: a colour fill of the
+/// shape's own colour, in the same place, so the styles that refer to the scheme by index keep
+/// their index.
+const COLOUR_FILL: &str = "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>";
+
+/// The theme's format scheme as the save writes it.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct FormatScheme {
+    /// The scheme's XML, empty when the theme has none the save can keep.
+    pub(crate) xml: String,
+    /// The picture fills of the scheme that were saved as colour fills (see [`format_scheme`]).
+    pub(crate) pictures: usize,
+}
+
+/// The theme's format scheme, read from the part's `bytes`, as the save writes it. Shapes refer to
+/// its styles by index, so the scheme is kept as the file wrote it, with the namespace declarations
+/// its prefixes need: a rebuilt one loses prefixes and namespaces. A picture fill is the one part
+/// that cannot be kept, because its image is a relationship of the theme, which the save does not
+/// carry: it is saved as a colour fill in its place, so the indices stay right. A scheme that still
+/// refers to a relationship, or is too long to keep (a hostile file), is not kept, and the workbook
+/// gets GridCraft's own.
+pub(crate) fn format_scheme(bytes: &[u8]) -> FormatScheme {
+    let data = xml::to_utf8(bytes);
+    let Ok(text) = std::str::from_utf8(&data) else { return FormatScheme::default() };
+    let Some(span) = fmt_scheme_span(text) else { return FormatScheme::default() };
+    let raw = &text[span];
+    if raw.len() > MAX_FORMAT_SCHEME_BYTES {
+        return FormatScheme::default();
+    }
+    // The saved theme declares `a:` as DrawingML, so an input whose `a:` means anything else cannot
+    // keep its scheme as it is. The declarations of the theme's root go to the scheme itself, except
+    // that one, so its prefixes resolve in the saved theme.
+    let root = keep::root_declarations(text);
+    if root.iter().any(|(p, uri)| p == "a" && uri != DML) {
+        return FormatScheme::default();
+    }
+    let scope: Vec<(String, String)> = root.into_iter().filter(|(p, uri)| !(p == "a" && uri == DML)).collect();
+    let frag = keep::add_decls(raw, &scope, &keep::root_declarations(raw));
+    let prefixes = keep::rel_prefixes(&frag);
+    let mut out = String::with_capacity(frag.len());
+    let mut last = 0;
+    let mut pictures = 0;
+    for entry in fill_entries(&frag) {
+        if keep::refers_to_relationship(&frag[entry.clone()], &prefixes) {
+            out.push_str(&frag[last..entry.start]);
+            out.push_str(COLOUR_FILL);
+            last = entry.end;
+            pictures += 1;
+        }
+    }
+    out.push_str(&frag[last..]);
+    // GridCraft's own scheme is what the save writes for a theme that had none: read back, it is
+    // not kept, so the theme reads back as it was saved.
+    let mut own = String::new();
+    push_generic_format_scheme(&mut own);
+    if out.len() > MAX_FORMAT_SCHEME_BYTES || out == own || keep::refers_to_relationship(&out, &prefixes) {
+        return FormatScheme::default();
+    }
+    FormatScheme { xml: out, pictures }
+}
+
+/// The byte range of the `fmtScheme` of the theme's `themeElements`, from its start tag to its end
+/// tag. `None` when the theme has none, or it is empty (nothing to keep).
+fn fmt_scheme_span(text: &str) -> Option<Range<usize>> {
+    let mut reader = Reader::from_str(text);
+    // The elements open at the current event, by local name.
+    let mut open: Vec<String> = vec![];
+    let mut start = 0;
+    let mut scheme_start = None;
+    loop {
+        let event = reader.read_event().ok()?;
+        let end = usize::try_from(reader.buffer_position()).ok()?;
+        match event {
+            Event::Eof => return None,
+            Event::Start(e) => {
+                let local = e.local_name().as_ref().to_string();
+                if scheme_start.is_none() && in_theme_elements(&open) && local == "fmtScheme" {
+                    scheme_start = Some(start);
+                }
+                open.push(local);
+            }
+            Event::Empty(e) => {
+                if in_theme_elements(&open) && e.local_name().as_ref() == "fmtScheme" {
+                    return None;
+                }
+            }
+            Event::End(_) => {
+                open.pop();
+                if let Some(from) = scheme_start
+                    && open.len() == 2
+                {
+                    return Some(from..end);
+                }
+            }
+            _ => {}
+        }
+        start = end;
+    }
+}
+
+/// Whether the element about to open stands directly in `themeElements` (`open` lists the elements
+/// open now, the theme's root first).
+fn in_theme_elements(open: &[String]) -> bool {
+    open.len() == 2 && open[1] == "themeElements"
+}
+
+/// The byte ranges of the fills of a format scheme (`frag`, the element from its start tag to its
+/// end tag): each child of its `fillStyleLst` and `bgFillStyleLst`.
+fn fill_entries(frag: &str) -> Vec<Range<usize>> {
+    let mut reader = Reader::from_str(frag);
+    // The elements open at the current event, by local name: the scheme, then its list.
+    let mut open: Vec<String> = vec![];
+    let mut out = vec![];
+    let mut start = 0;
+    let mut entry_start = 0;
+    while let Ok(event) = reader.read_event() {
+        let Ok(end) = usize::try_from(reader.buffer_position()) else { break };
+        match event {
+            Event::Eof => break,
+            Event::Start(e) => {
+                if in_fill_list(&open) {
+                    entry_start = start;
+                }
+                open.push(e.local_name().as_ref().to_string());
+            }
+            Event::Empty(_) => {
+                if in_fill_list(&open) {
+                    out.push(start..end);
+                }
+            }
+            Event::End(_) => {
+                open.pop();
+                if in_fill_list(&open) {
+                    out.push(entry_start..end);
+                }
+            }
+            _ => {}
+        }
+        start = end;
+    }
+    out
+}
+
+/// Whether the element about to open, or the one just closed, is a child of a fill list.
+fn in_fill_list(open: &[String]) -> bool {
+    open.len() == 2 && matches!(open[1].as_str(), "fillStyleLst" | "bgFillStyleLst")
 }
 
 #[cfg(test)]
@@ -264,5 +434,99 @@ mod tests {
         let t = read_theme(&crate::xml::parse(xml.as_bytes()).unwrap());
         assert_eq!(t.major_font_scripts.len(), 64);
         assert!(t.major_font_scripts.iter().all(|(script, face)| script.chars().count() <= 256 && face.chars().count() <= 256));
+    }
+}
+
+#[cfg(test)]
+mod format_scheme_tests {
+    use super::*;
+
+    const NS: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">"#;
+    const A14: &str = "http://schemas.microsoft.com/office/drawing/2010/main";
+
+    /// Whether `xml` is well-formed: its elements close in order and nothing is left open.
+    fn well_formed(xml: &str) -> bool {
+        let mut reader = Reader::from_str(xml);
+        let mut depth = 0i32;
+        loop {
+            match reader.read_event() {
+                Ok(Event::Start(_)) => depth += 1,
+                Ok(Event::End(_)) => depth -= 1,
+                Ok(Event::Eof) => return depth == 0,
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// The file's own line styles are kept and written back, not replaced by GridCraft's.
+    #[test]
+    fn own_format_scheme_is_kept_and_written_back() {
+        let x = format!(
+            r#"{NS}<a:themeElements><a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="31750"><a:solidFill><a:srgbClr val="226644"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
+        );
+        let kept = format_scheme(x.as_bytes()).xml;
+        assert!(kept.starts_with(r#"<a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="31750">"#), "{kept}");
+        let written = write_theme(&Theme { format_scheme: kept.clone(), ..Theme::default() });
+        assert!(written.contains(&kept), "{written}");
+    }
+
+    /// GridCraft's own scheme, as the save writes it for a theme that had none, is not kept when it
+    /// is read back: the theme reads back as it was saved.
+    #[test]
+    fn gridcraft_own_scheme_is_not_kept_when_read_back() {
+        let written = write_theme(&Theme::default());
+        assert!(format_scheme(written.as_bytes()).xml.is_empty());
+    }
+
+    /// A scheme too long to keep is not kept, and a theme without one keeps none.
+    #[test]
+    fn hostile_format_scheme_is_not_kept() {
+        let lines = r#"<a:ln w="1"/>"#.repeat(10_000);
+        let x =
+            format!(r#"{NS}<a:themeElements><a:fmtScheme name="Big"><a:lnStyleLst>{lines}</a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#);
+        assert!(format_scheme(x.as_bytes()).xml.is_empty());
+        let none = format!(r#"{NS}<a:themeElements/></a:theme>"#);
+        assert!(format_scheme(none.as_bytes()).xml.is_empty());
+    }
+
+    /// A picture fill (`r:embed`, the theme's own relationship, with an `a14` option in its
+    /// extension list) is saved as a colour fill in its place: no relationship dangles, the other
+    /// fills keep their index, and the saved theme is well-formed.
+    #[test]
+    fn picture_fill_is_saved_as_a_colour_fill_in_its_place() {
+        const SCHEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" name="Picture"><a:themeElements><a:fmtScheme name="Picture"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"/></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:srgbClr val="226644"/></a:solidFill><a:blipFill rotWithShape="1"><a:blip r:embed="rId1"><a:extLst><a:ext uri="{28A0092B-C50C-407E-A947-70E740481C1C}"><a14:useLocalDpi xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" val="0"/></a:ext></a:extLst></a:blip><a:tile/></a:blipFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+        let kept = format_scheme(SCHEME.as_bytes());
+        assert_eq!(kept.pictures, 1);
+        assert!(!kept.xml.contains("blipFill") && !kept.xml.contains("embed"), "{}", kept.xml);
+        assert!(
+            kept.xml.contains(r#"<a:bgFillStyleLst><a:solidFill><a:srgbClr val="226644"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>"#),
+            "{}",
+            kept.xml
+        );
+        let written = write_theme(&Theme { format_scheme: kept.xml.clone(), ..Theme::default() });
+        assert!(well_formed(&written), "{written}");
+        assert!(!written.contains("embed="), "{written}");
+    }
+
+    /// A namespace the scheme uses, declared on the theme's root only, is declared on the scheme in
+    /// the saved theme, so its elements keep the namespace they had.
+    #[test]
+    fn namespace_used_by_the_scheme_is_declared_on_it() {
+        const SCHEME: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" name="Office"><a:themeElements><a:fmtScheme name="Office"><a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w="6350"><a:extLst><a:ext uri="{C807C97D-BFC1-408E-A445-0C87EB9F89A2}"><a14:useLocalDpi val="0"/></a:ext></a:extLst></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+        let kept = format_scheme(SCHEME.as_bytes());
+        assert_eq!(kept.pictures, 0);
+        assert!(kept.xml.starts_with(&format!(r#"<a:fmtScheme xmlns:a14="{A14}" name="Office">"#)), "{}", kept.xml);
+        assert!(kept.xml.contains(r#"<a14:useLocalDpi val="0"/>"#), "{}", kept.xml);
+        let written = write_theme(&Theme { format_scheme: kept.xml.clone(), ..Theme::default() });
+        assert!(well_formed(&written), "{written}");
+    }
+
+    /// A theme whose `a:` prefix names another namespace cannot keep its scheme as written: the
+    /// saved theme declares `a:` as DrawingML, so the scheme is not kept.
+    #[test]
+    fn scheme_under_a_prefix_bound_elsewhere_is_not_kept() {
+        const SCHEME: &str = r#"<a:theme xmlns:a="urn:not-drawingml" name="Other"><a:themeElements><a:fmtScheme name="Other"><a:lnStyleLst><a:ln w="6350"/></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#;
+        assert!(format_scheme(SCHEME.as_bytes()).xml.is_empty());
     }
 }

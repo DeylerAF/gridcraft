@@ -1118,7 +1118,8 @@ impl Workbook {
 
     /// `count` distinct ids no object in the workbook uses, sorted: the ones above the largest id
     /// in use while they last, then the lowest free ones. Fewer come back only when the id space
-    /// is exhausted.
+    /// is exhausted. An id whose kept XML is still held (a deleted object's, see `Sheet::preserved`)
+    /// is not handed out either, so a new object never takes over that XML.
     pub fn free_object_ids(&self, count: usize) -> Vec<u32> {
         let mut used: Vec<u32> = self
             .sheets
@@ -1129,9 +1130,11 @@ impl Workbook {
                     .map(|o| o.id)
                     .chain(s.images.iter().map(|o| o.id))
                     .chain(s.shapes.iter().map(|o| o.id))
+                    .chain(s.kept_objects.iter().map(|o| o.id))
                     .chain(s.tables.iter().map(|o| o.id))
                     .chain(s.slicers.iter().map(|o| o.id))
                     .chain(s.controls.iter().map(|o| o.id))
+                    .chain(s.preserved.iter().flat_map(|p| p.objects.iter().map(|o| o.id)))
             })
             .collect();
         used.sort_unstable();

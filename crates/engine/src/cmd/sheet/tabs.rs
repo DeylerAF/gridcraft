@@ -157,11 +157,16 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             sh.tables.clear(); // table names must be unique
-            sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
+            // The copied pictures, shapes and kept objects (groups, SmartArt, OLE objects) keep their file
+            // content (XML and parts) under their new ids. The sheet's own file content (its legacy drawing
+            // for form controls, its other parts and the original chart parts) is not copied: it stays with
+            // the original, and the copy is written from the model.
+            let file_objects = sh.preserved.as_deref().map(|p| p.objects.clone()).unwrap_or_default();
+            sh.preserved = None;
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
-            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len();
+            let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len() + sh.kept_objects.len();
             let ids = cx.wb.free_object_ids(count);
             if ids.len() < count {
                 return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
@@ -169,10 +174,30 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             let mut ids = ids.into_iter();
             let mut fresh = || ids.next().unwrap_or(u32::MAX);
             sh.charts.iter_mut().for_each(|o| o.id = fresh());
-            sh.images.iter_mut().for_each(|o| o.id = fresh());
-            sh.shapes.iter_mut().for_each(|o| o.id = fresh());
+            let mut moved: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            let targets = sh
+                .images
+                .iter_mut()
+                .map(|o| &mut o.id)
+                .chain(sh.shapes.iter_mut().map(|o| &mut o.id))
+                .chain(sh.kept_objects.iter_mut().map(|o| &mut o.id));
+            for id in targets {
+                let new = fresh();
+                moved.insert(*id, new);
+                *id = new;
+            }
             sh.slicers.iter_mut().for_each(|o| o.id = fresh());
             sh.controls.iter_mut().for_each(|o| o.id = fresh());
+            let objects: Vec<gridcraft_model::PreservedObject> = file_objects
+                .into_iter()
+                .filter_map(|mut k| {
+                    k.id = *moved.get(&k.id)?;
+                    Some(k)
+                })
+                .collect();
+            if !objects.is_empty() {
+                sh.preserved = Some(std::sync::Arc::new(gridcraft_model::preserved::Preserved { objects, ..Default::default() }));
+            }
             let at = to.min(n);
             // The copy gets its own copies of the sheet's names, referring to the copy.
             let copies: Vec<gridcraft_model::DefinedName> = cx

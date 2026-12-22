@@ -66,6 +66,9 @@ pub struct Ctx<'a> {
     /// The current sheet's charts read from chart parts: (model chart id, chart part name). Their
     /// original XML is kept for saving (see `passthrough`).
     pub chart_parts: Vec<(u32, String)>,
+    /// Pictures and shapes read from drawing parts, with their original XML, for the kept-object
+    /// pass after the sheet's drawing is read (see `KeptReader::objects`).
+    pub(crate) drawing_keeps: Vec<crate::drawing::KeepCandidate>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
     /// Table slicers: the caches of the workbook, and what the current sheet has for them.
@@ -165,6 +168,12 @@ impl Ctx<'_> {
     /// Reads and parses an optional part: problems other than size limits become warnings.
     pub fn optional_xml(&mut self, part: &str) -> Result<Option<El>, IoError> {
         let read = self.pkg.read_xml(part);
+        self.optional_part(part, read)
+    }
+
+    /// As [`Self::optional_xml`], with the bytes the part was parsed from.
+    pub fn optional_xml_with_source(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
+        let read = self.pkg.read_xml_with_source(part);
         self.optional_part(part, read)
     }
 
@@ -311,9 +320,14 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
 fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) -> Result<(), IoError> {
     // Theme, then styles: a font's link to the theme's body font is read against it.
     if let Some(r) = find_rel(wb_rels, "theme").cloned()
-        && let Some(x) = cx.optional_xml(&r.target)?
+        && let Some((x, source)) = cx.optional_xml_with_source(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        let scheme = crate::theme::format_scheme(&source);
+        if scheme.pictures > 0 {
+            cx.warn(format!("{} picture fill(s) of the theme are saved as colour fills: the theme's pictures are not kept", scheme.pictures));
+        }
+        wb.theme.format_scheme = scheme.xml;
         cx.shape_outline_theme = crate::theme::read_outline_theme(&x, &wb.theme);
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.
@@ -462,6 +476,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         google_sheets_fallbacks: Default::default(),
         python: Default::default(),
         chart_parts: vec![],
+        drawing_keeps: vec![],
         cells: 0,
         slicers: Default::default(),
     };
@@ -576,6 +591,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         sheet.preserved = crate::extlist::keep_sheet(&mut cx, &name, sheet.preserved.take(), kept.keeps());
         sheet.file_id = se.attr_u32("sheetId").unwrap_or(0);
         kept.charts(&mut cx, &mut sheet);
+        kept.objects(&mut cx, &mut sheet);
         sheet.visibility = match se.attr("state") {
             Some("hidden") => Visibility::Hidden,
             Some("veryHidden") => Visibility::VeryHidden,
