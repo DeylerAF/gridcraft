@@ -422,7 +422,7 @@ impl Sheet {
             v.retain(|x| !f(x));
             v.len() != n
         }
-        match o.kind {
+        let removed = match o.kind {
             ObjKind::Chart => take(&mut self.charts, |c| c.id == o.id),
             ObjKind::Image => take(&mut self.images, |c| c.id == o.id),
             ObjKind::Shape => take(&mut self.shapes, |c| c.id == o.id),
@@ -430,6 +430,20 @@ impl Sheet {
             ObjKind::Equation => take(&mut self.shapes, |c| c.id == o.id && c.kind == ShapeKind::Equation),
             ObjKind::Control => take(&mut self.controls, |c| c.id == o.id),
             ObjKind::Kept => take(&mut self.kept_objects, |c| c.id == o.id),
+        };
+        if removed {
+            self.forget_kept_xml(o.id);
+        }
+        removed
+    }
+
+    /// Drops the kept XML of the object `id` (see [`crate::PreservedObject`]): an object put in its
+    /// place later is a new object, not the one the file held, so it is written from the model.
+    fn forget_kept_xml(&mut self, id: u32) {
+        if self.preserved.as_deref().is_some_and(|p| p.objects.iter().any(|k| k.id == id))
+            && let Some(preserved) = self.preserved.as_mut()
+        {
+            Arc::make_mut(preserved).objects.retain(|k| k.id != id);
         }
     }
 
