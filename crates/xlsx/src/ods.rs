@@ -6,6 +6,7 @@ mod cell;
 mod content;
 pub(crate) mod formula;
 mod styles;
+mod views;
 mod xml;
 
 use std::io::{Cursor, Read};
@@ -89,9 +90,14 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         Some(bytes) => Some(parse_part(&bytes)?),
         None => None,
     };
-    let mut reader = content::Reader::new(&finals, &map, styles::CellStyles::new(styles_xml.as_ref(), &scan.styles));
+    let (mut views, settings_failed) = read_views(&mut package)?;
+    views.resolve(&ods_names);
+    let mut reader = content::Reader::new(&finals, &map, styles::CellStyles::new(styles_xml.as_ref(), &scan.styles), views);
     content::read(&content, &mut reader)?;
     let (wb, mut report) = reader.finish();
+    if settings_failed {
+        report.warn("settings.xml could not be read; the views of the sheets were left out.");
+    }
     if wb.sheets.is_empty() {
         return Err(IoError::Format("the ODS has no tables".into()));
     }
@@ -107,6 +113,18 @@ fn parse_part(bytes: &[u8]) -> Result<El, IoError> {
     XmlOptions { doctype: Doctype::Reject, ..XmlOptions::canonical(&canonical).strict() }
         .parse(bytes)
         .map_err(|e| IoError::Xml(format!("ODS styles: {e}")))
+}
+
+/// The view settings of `settings.xml`. A part that does not parse leaves the views out and is
+/// reported by the caller; it does not stop the read.
+fn read_views(package: &mut craft_odf::Package) -> Result<(views::Views, bool), IoError> {
+    let Some(bytes) = package.read("settings.xml").map_err(map_odf)? else {
+        return Ok((views::Views::default(), false));
+    };
+    match parse_part(&bytes) {
+        Ok(el) => Ok((views::read(&el), false)),
+        Err(_) => Ok((views::Views::default(), true)),
+    }
 }
 
 fn map_odf(e: craft_odf::Error) -> IoError {

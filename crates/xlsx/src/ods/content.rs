@@ -9,12 +9,17 @@ use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{Cell, Sheet, Workbook};
 
 use super::MAX_LINES;
+use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
+use super::formula;
 use super::styles::CellStyles;
+use super::views::{TableView, Views};
 use super::xml::{Capture, attr, count};
 use crate::read::SheetNames;
 use crate::{IoError, ReadReport};
 use gridcraft_model::LineInfo;
+use gridcraft_model::sheet::SplitPane;
+use gridcraft_model::{Color, DefinedName, SheetProtection, Visibility};
 use std::collections::BTreeMap;
 
 /// Most sheets in one document.
@@ -62,10 +67,12 @@ pub(super) struct Reader<'a> {
     sheet: Option<SheetState>,
     /// The open `table:table-row-group`s, outermost first: whether each one is shown.
     row_groups: Vec<bool>,
+    /// The view settings of `settings.xml`.
+    views: Views,
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn new(finals: &'a [String], sheets: &'a super::SheetMap, styles: CellStyles) -> Reader<'a> {
+    pub(super) fn new(finals: &'a [String], sheets: &'a super::SheetMap, styles: CellStyles, views: Views) -> Reader<'a> {
         let mut wb = Workbook::new();
         wb.sheets.clear();
         Reader {
@@ -80,6 +87,7 @@ impl<'a> Reader<'a> {
             capture: None,
             sheet: None,
             row_groups: Vec::new(),
+            views,
         }
     }
 
@@ -93,7 +101,7 @@ impl<'a> Reader<'a> {
         let in_spreadsheet = parent == Some("office:spreadsheet");
         match self.keep(name) {
             Some(keep) => self.capture = Some((keep, Capture::new(name, attrs)?)),
-            None if name == "table:table" && in_spreadsheet => self.open_sheet()?,
+            None if name == "table:table" && in_spreadsheet => self.open_sheet(attrs)?,
             None if name == "table:table-row-group" => self.row_groups.push(!attrs.iter().any(|(k, v)| k == "table:display" && v == "false")),
             None => {}
         }
@@ -114,13 +122,29 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn open_sheet(&mut self) -> Result<(), IoError> {
+    fn open_sheet(&mut self, attrs: &[(String, String)]) -> Result<(), IoError> {
         let index = self.wb.sheets.len();
         if index >= MAX_SHEETS {
             return Err(IoError::TooLarge(format!("more than {MAX_SHEETS} sheets")));
         }
         let name = self.finals.get(index).cloned().unwrap_or_default();
-        self.sheet = Some(SheetState { sheet: Sheet::new(name), row: 0, col: 0 });
+        let attr_of = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let mut sheet = Sheet::new(name);
+        let props = self.styles.sheet_props(attr_of("table:style-name"));
+        sheet.tab_color = props.tab_color.map(Color::Rgb);
+        sheet.right_to_left = props.right_to_left;
+        if props.hidden {
+            sheet.visibility = Visibility::Hidden;
+        }
+        if attr_of("table:protected") == Some("true") {
+            // The password is not read (an ODS key is a digest of another kind): the sheet is
+            // protected with the options Excel shows by default, and no password.
+            sheet.protection = Some(SheetProtection { select_locked: true, select_unlocked: true, ..Default::default() });
+        }
+        if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
+            apply_view(&mut sheet, view);
+        }
+        self.sheet = Some(SheetState { sheet, row: 0, col: 0 });
         Ok(())
     }
 
@@ -159,11 +183,43 @@ impl<'a> Reader<'a> {
         match keep {
             Keep::Row => self.row(&el),
             Keep::Column => self.column(&el),
-            Keep::Named | Keep::Database | Keep::Validations | Keep::Conditional => {
+            Keep::Named => self.names(&el),
+            Keep::Database | Keep::Validations | Keep::Conditional => {
                 self.counts.unread_blocks += 1;
                 Ok(())
             }
         }
+    }
+
+    /// The named expressions of a `table:named-expressions` element: names of the workbook, or of
+    /// the sheet when they sit in one. A name whose formula cannot be read is counted.
+    fn names(&mut self, el: &El) -> Result<(), IoError> {
+        let scope = self.sheet.as_ref().map(|_| self.wb.sheets.len());
+        for child in el.elements() {
+            let (name, source) = match child.name.as_str() {
+                "table:named-range" => (attr(child, "table:name")?, attr(child, "table:cell-range-address")?.map(|a| format!("of:=[{a}]"))),
+                "table:named-expression" => (attr(child, "table:name")?, attr(child, "table:expression")?.map(str::to_string)),
+                _ => {
+                    self.counts.unread_blocks += 1;
+                    continue;
+                }
+            };
+            let (Some(name), Some(source)) = (name, source) else {
+                self.counts.unread_blocks += 1;
+                continue;
+            };
+            match formula::translate(&source, self.sheets) {
+                Ok(expr) => self.wb.names.push(DefinedName {
+                    name: name.to_string(),
+                    scope,
+                    formula: gridcraft_formula::print(&expr),
+                    comment: String::new(),
+                    hidden: false,
+                }),
+                Err(_) => self.counts.unread_blocks += 1,
+            }
+        }
+        Ok(())
     }
 
     /// One `table:table-column` element: its width and visibility for each column it repeats for.
@@ -270,6 +326,26 @@ fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &m
         }
         state.sheet.set_cell(CellRef::new(row, piece.col), cell);
     }
+    if piece.note.is_some() || piece.link.is_some() {
+        budget.cells += 1;
+        if budget.cells > super::MAX_CELLS {
+            return Err(IoError::TooLarge(format!("more than {} cells with content", super::MAX_CELLS)));
+        }
+        budget.placed_text = budget.placed_text.saturating_add(extra_text(piece.note.as_ref(), piece.link.as_ref()));
+        if budget.placed_text > super::MAX_TEXT {
+            return Err(IoError::TooLarge(format!("the spreadsheet's text is longer than {} bytes", super::MAX_TEXT)));
+        }
+        let at = CellRef::new(row, piece.col);
+        if let Some(note) = &piece.note {
+            // Each copy of a repeated cell gets its own thread identity.
+            let mut note = note.clone();
+            note.uid = Default::default();
+            state.sheet.comments.insert(at, note);
+        }
+        if let Some(link) = &piece.link {
+            state.sheet.hyperlinks.insert(at, link.clone());
+        }
+    }
     Ok(())
 }
 
@@ -366,6 +442,12 @@ impl Reader<'_> {
         if c.unread_blocks > 0 {
             self.report.warn(format!("{} named expressions, database ranges, validations or conditional formats were not read.", c.unread_blocks));
         }
+        if c.links_unread > 0 {
+            self.report.warn(format!("{} hyperlinks were not read: a second link in a cell, or a location GridCraft cannot read.", c.links_unread));
+        }
+        if let Some(i) = self.views.active_sheet.filter(|i| *i < self.wb.sheets.len()) {
+            self.wb.set_active_sheet(i);
+        }
         (self.wb, self.report)
     }
 }
@@ -395,11 +477,37 @@ fn xml_error(e: impl std::fmt::Display) -> IoError {
 }
 
 /// The bytes of text a placed cell holds: its value and its formula.
-fn stored_text(cell: &Cell) -> u64 {
+pub(super) fn stored_text(cell: &Cell) -> u64 {
     let value = match &cell.value {
         Value::Text(t) => t.len(),
         _ => 0,
     };
     let formula = cell.formula.as_deref().map_or(0, |f| f.text.len());
     (value as u64).saturating_add(formula as u64)
+}
+
+/// Applies a sheet's saved view: its frozen or split panes, its zoom and its gridlines. A freeze
+/// wins over a split; a position outside the grid is left out.
+fn apply_view(sheet: &mut Sheet, view: &TableView) {
+    if view.horizontal.mode == 2 || view.vertical.mode == 2 {
+        let rows = if view.vertical.mode == 2 { view.vertical.position } else { 0 };
+        let cols = if view.horizontal.mode == 2 { view.horizontal.position } else { 0 };
+        if (0..i64::from(MAX_ROWS)).contains(&rows) && (0..i64::from(MAX_COLS)).contains(&cols) {
+            sheet.freeze = Some((rows as u32, cols as u32));
+        }
+    } else if view.horizontal.mode == 1 || view.vertical.mode == 1 {
+        // A split is in twips, as the split panes of XLSX are in twentieths of a point.
+        sheet.split_pane = Some(SplitPane {
+            x: (view.horizontal.mode == 1).then(|| view.horizontal.position.max(0) as f64),
+            y: (view.vertical.mode == 1).then(|| view.vertical.position.max(0) as f64),
+            top_left: None,
+            active_pane: None,
+        });
+    }
+    if let Some(zoom) = view.zoom.and_then(|z| u16::try_from(z).ok()).filter(|z| (10..=400).contains(z)) {
+        sheet.zoom = zoom;
+    }
+    if let Some(grid) = view.grid {
+        sheet.show_gridlines = grid;
+    }
 }

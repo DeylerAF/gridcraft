@@ -6,8 +6,9 @@ use std::sync::Arc;
 use craft_xml::El;
 use gridcraft_core::{CellError, MAX_COLS, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Cell, Formula, NumFmt, StyleId, StyleTable};
+use gridcraft_model::{Cell, Comment, Formula, Hyperlink, NumFmt, StyleId, StyleTable};
 
+use super::content::stored_text;
 use super::formula::{self, Refused};
 use super::styles::CellStyles;
 use super::xml::{attr, count, displayed_text};
@@ -27,6 +28,8 @@ pub(super) struct Counts {
     pub(super) unread_blocks: u64,
     /// Row or column sizes past the line limit, not kept.
     pub(super) lines_left_out: bool,
+    /// Hyperlinks not kept: a second link in a cell, or a location GridCraft cannot read.
+    pub(super) links_unread: u64,
 }
 
 /// What the read has taken in and stored so far, against the limits.
@@ -60,13 +63,19 @@ pub(super) struct Piece {
     /// The size of a matrix formula this cell holds, in columns and rows.
     pub(super) matrix: Option<(u32, u32)>,
     pub(super) cell: Option<Cell>,
+    /// The note of the cell, when it has one.
+    pub(super) note: Option<Comment>,
+    /// The hyperlink of the cell, when it has one.
+    pub(super) link: Option<Hyperlink>,
 }
 
-/// The pieces of a row, repeated columns included. A cell with content, or a merge, past the
-/// last column cannot be kept and is an error. Blank cells past the edge are left out.
+/// The pieces of a row, repeated columns included. A cell with content, a merge, a note or a link
+/// past the last column cannot be kept: content and merges are an error, blank padding is left out.
+/// The row's text is limited before its copies are made, so a repeated cell cannot multiply it.
 pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoError> {
     let mut out = Vec::new();
     let mut col: u32 = 0;
+    let mut row_text: u64 = 0;
     for el in row.elements() {
         let covered = el.name == "table:covered-table-cell";
         if !covered && el.name != "table:table-cell" {
@@ -78,23 +87,106 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         let template = read_cell(el, covered, cx)?;
         let matrix = matrix_size(el)?;
         let merged = !covered && (cols_span > 1 || rows_span > 1);
-        if template.is_some() || merged {
+        let note = if covered { None } else { annotation(el)? };
+        let link = if covered { None } else { hyperlink(el, cx) };
+        if template.is_some() || merged || note.is_some() || link.is_some() {
+            let per_copy = template.as_ref().map_or(0, stored_text).saturating_add(extra_text(note.as_ref(), link.as_ref()));
             for k in 0..repeat {
                 let at = col.saturating_add(k);
                 let last = at.saturating_add(cols_span.max(1) - 1);
                 if at >= MAX_COLS || (merged && last >= MAX_COLS) {
-                    return Err(IoError::TooLarge(format!("cell content or a merge past column {MAX_COLS}")));
+                    if template.is_some() || merged {
+                        return Err(IoError::TooLarge(format!("cell content or a merge past column {MAX_COLS}")));
+                    }
+                    break;
+                }
+                row_text = row_text.saturating_add(per_copy);
+                if row_text > MAX_TEXT {
+                    return Err(IoError::TooLarge(format!("the spreadsheet's text is longer than {MAX_TEXT} bytes")));
                 }
                 let cell = template.as_ref().map(|t| shift_cell(t, 0, k));
                 let (cols_span, rows_span) = if merged { (cols_span, rows_span) } else { (1, 1) };
                 // A matrix formula is set in its anchor cell only; the copies are not matrices.
                 let matrix = if k == 0 { matrix } else { None };
-                out.push(Piece { col: at, cols_span, rows_span, matrix, cell });
+                out.push(Piece { col: at, cols_span, rows_span, matrix, cell, note: note.clone(), link: link.clone() });
             }
         }
         col = col.saturating_add(repeat);
     }
     Ok(out)
+}
+
+/// The text a note and a hyperlink add to the spreadsheet, in bytes.
+pub(super) fn extra_text(note: Option<&Comment>, link: Option<&Hyperlink>) -> u64 {
+    let note = note.map_or(0, |c| c.text.len().saturating_add(c.author.len()));
+    let link = link.map_or(0, |h| h.target.len());
+    (note as u64).saturating_add(link as u64)
+}
+
+/// The note of a cell: its `office:annotation`. Its paragraphs are joined by new lines, and its
+/// author is the `dc:creator`. `office:display` says whether the note is shown.
+fn annotation(el: &El) -> Result<Option<Comment>, IoError> {
+    let Some(ann) = el.elements().find(|e| e.name == "office:annotation") else { return Ok(None) };
+    let mut text = String::new();
+    for (i, p) in ann.elements().filter(|e| e.name == "text:p").enumerate() {
+        let (paragraph, _) = displayed_text(p, MAX_CELL_TEXT)?;
+        if i > 0 {
+            text.push('\n');
+        }
+        text.push_str(&paragraph);
+        if text.len() > MAX_CELL_TEXT {
+            return Err(IoError::TooLarge(format!("a note is longer than {MAX_CELL_TEXT} bytes")));
+        }
+    }
+    let author = ann.elements().find(|e| e.name == "dc:creator").map(|e| e.deep_text()).unwrap_or_default();
+    Ok(Some(Comment {
+        uid: Default::default(),
+        author,
+        text,
+        replies: vec![],
+        other_threads: vec![],
+        threaded: false,
+        resolved: false,
+        visible: attr(ann, "office:display")? == Some("true"),
+        dates: vec![],
+        note_box: None,
+        preserved_note_text: None,
+    }))
+}
+
+/// The `xlink:href` of each `text:a` in a cell's text, in document order. A note's own links are
+/// not the cell's.
+fn links(el: &El) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&El> = vec![el];
+    while let Some(e) = stack.pop() {
+        if let Some(href) = (e.name == "text:a").then(|| e.attr("xlink:href")).flatten() {
+            out.push(href);
+        }
+        let mut children: Vec<&El> = e.elements().filter(|c| c.name != "office:annotation").collect();
+        children.reverse();
+        stack.extend(children);
+    }
+    out
+}
+
+/// The hyperlink of a cell: its first link. A location (`#Sheet2.A1`) becomes the engine's form
+/// (`Sheet2!A1`); a link to another file or to the web is external. Further links, and a location
+/// that cannot be read, are counted.
+fn hyperlink(el: &El, cx: &mut RowCx<'_>) -> Option<Hyperlink> {
+    let hrefs = links(el);
+    cx.counts.links_unread = cx.counts.links_unread.saturating_add(hrefs.len().saturating_sub(1) as u64);
+    let href = *hrefs.first()?;
+    if let Some(location) = href.strip_prefix('#') {
+        return match formula::translate(&format!("of:=[{location}]"), cx.map) {
+            Ok(expr) => Some(Hyperlink { target: gridcraft_formula::print(&expr), tooltip: None, external: false, auto_pasted: false }),
+            Err(_) => {
+                cx.counts.links_unread = cx.counts.links_unread.saturating_add(1);
+                None
+            }
+        };
+    }
+    Some(Hyperlink { target: href.to_string(), tooltip: None, external: true, auto_pasted: false })
 }
 
 /// A copy of a cell `rows` rows down and `cols` columns right: a formula moves with it.

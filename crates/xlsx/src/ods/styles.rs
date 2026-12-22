@@ -102,12 +102,33 @@ impl CellStyles {
         (size, size.is_some() && !optimal)
     }
 
+    /// The tab colour, direction and visibility of a sheet, from its table style.
+    pub(super) fn sheet_props(&self, name: Option<&str>) -> SheetProps {
+        let Some(name) = name else { return SheetProps::default() };
+        let props = self.styles.resolve("table", Some(name));
+        SheetProps {
+            tab_color: props.get(TABLE_PROPS, "table:tab-color").and_then(units::rgb),
+            right_to_left: matches!(props.get(TABLE_PROPS, "style:writing-mode"), Some("rl-tb" | "rl")),
+            hidden: props.get(TABLE_PROPS, "table:display") == Some("false"),
+        }
+    }
+
     /// The number format of the first style in the chain of `name` that states a data style.
     fn data_format(&self, name: &str) -> Option<String> {
         let data = self.styles.chain(CELL, name).into_iter().find_map(|s| s.data_style.clone())?;
         self.styles.data_styles().format_code(&data)
     }
 }
+
+/// What a sheet's table style states.
+#[derive(Debug, Default)]
+pub(super) struct SheetProps {
+    pub(super) tab_color: Option<u32>,
+    pub(super) right_to_left: bool,
+    pub(super) hidden: bool,
+}
+
+const TABLE_PROPS: &str = "style:table-properties";
 
 /// A length in pixels at 96 dpi, from a length with a unit (`0.45cm`, `12pt`). Negative and
 /// unreadable lengths are none.
