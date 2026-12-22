@@ -222,7 +222,12 @@ pub fn link_pivot_slicers(cx: &mut Ctx<'_>, wb: &mut Workbook, caches: &mut Cach
             match pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field)) {
                 Some(i) => {
                     pt.filters[i].selected = selected.clone();
-                    pt.filters[i].slicer = true;
+                    // On an axis the filter is the field's hidden items, which the slicer owns. A report filter
+                    // keeps its flag: a slicer filter is written as hidden items, never as a page field.
+                    let on_axis = pt.rows.iter().chain(pt.columns.iter()).any(|a| a.source_col.eq_ignore_ascii_case(&field));
+                    if on_axis {
+                        pt.filters[i].slicer = true;
+                    }
                 }
                 None if selected.is_some() => pt.filters.push(PivotFilter { source_col: field.clone(), selected: selected.clone(), slicer: true }),
                 None => {}

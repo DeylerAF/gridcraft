@@ -235,3 +235,26 @@ fn slicer_joined_to_two_pivot_tables_keeps_the_first_and_warns() {
     assert_eq!(back.sheets[1].slicers.len(), 1);
     assert_eq!(back.sheets[1].slicers[0].pivot, Some(back.sheets[1].pivots[0].id));
 }
+
+#[test]
+fn page_field_with_a_slicer_stays_a_page_field_across_saves() {
+    // Kind is in no area and is a report filter; the slicer on it shows the filter's item a.
+    let filter = vec![PivotFilter { source_col: "Kind".into(), selected: only(&["a"]), slicer: false }];
+    let wb = book(vec![slicer(2, Some(1), "Kind", only(&["a"]), 4)], filter.clone());
+    let first = write_xlsx(&wb).unwrap();
+    assert!(part_starting(&unzip(&first), "xl/pivottables/pivottable").contains("<pageFields"));
+
+    let (back, report) = read_xlsx(&first).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(back.sheets[1].pivots[0].filters, filter, "a report filter is not made a slicer's filter");
+    assert_eq!(back.sheets[1].slicers[0].selected, only(&["a"]));
+
+    // Saved again after the read, it is still a page field, and it reads back the same.
+    let second = write_xlsx(&back).unwrap();
+    let table = part_starting(&unzip(&second), "xl/pivottables/pivottable");
+    assert!(table.contains("<pageFields"), "{table}");
+    let (back2, report2) = read_xlsx(&second).unwrap();
+    assert!(report2.warnings.is_empty(), "{:?}", report2.warnings);
+    assert_eq!(back2.sheets[1].pivots[0].filters, filter);
+    assert_eq!(back2.sheets[1].slicers[0].selected, only(&["a"]));
+}
