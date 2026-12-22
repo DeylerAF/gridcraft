@@ -26,6 +26,7 @@ mod locale_numfmt;
 mod malformed;
 mod multilevel_category_roundtrip;
 mod note_box;
+mod ods_formula_tests;
 mod ods_tests;
 mod package_check;
 mod page_order;
