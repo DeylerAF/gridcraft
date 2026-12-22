@@ -138,9 +138,11 @@ pub struct Theme {
     /// The body font's per-script typefaces, as (script, typeface) in file order.
     #[serde(default)]
     pub minor_font_scripts: Vec<(String, String)>,
-    /// The file's own format scheme (`<a:fmtScheme>` as XML, with the `a:` prefix): the fill, line
-    /// and effect styles that shapes refer to by index (`fillRef`, `lnRef`, `effectRef`). A save
-    /// writes it back, so untouched shapes keep their styles; empty when the file had none.
+    /// The file's own format scheme (`<a:fmtScheme>` as XML, with the `a:` prefix and the namespace
+    /// declarations its prefixes need): the fill, line and effect styles that shapes refer to by
+    /// index (`fillRef`, `lnRef`, `effectRef`). A save writes it back, so untouched shapes keep their
+    /// styles; empty when the file had none. A picture fill is saved as a colour fill in its place,
+    /// because the picture is not kept.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub format_scheme: String,
 }
