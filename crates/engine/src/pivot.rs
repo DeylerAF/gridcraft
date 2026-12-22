@@ -257,7 +257,6 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
     Ok(Source { sheet: si, range: r, headers, formats, numeric, dates, rows, record_rows })
 }
 
-/// Computes a PivotTable report from the workbook.
 /// `count` ids that no PivotTable of the workbook has, above every one in use and above the next
 /// object id, as a new PivotTable's is. `None` when the id space runs out. A copied sheet's
 /// PivotTables take these ids: a slicer finds its PivotTable by id, so the copy's slicers must not
@@ -274,6 +273,7 @@ pub(crate) fn fresh_pivot_ids(wb: &Workbook, count: usize) -> Option<Vec<u32>> {
     Some(ids)
 }
 
+/// Computes a PivotTable report from the workbook.
 pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Output, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     compute_from(wb, pt, &src, None)

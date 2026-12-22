@@ -32,6 +32,9 @@ struct CacheIn {
     fields: Vec<FieldIn>,
     /// Set when the PivotTables on this cache are kept as they are, not modelled.
     kept: Option<KeptSource>,
+    /// The id the workbook's slicer caches name this cache by (`x14:pivotCacheDefinition`). Excel
+    /// numbers it apart from the workbook's `cacheId`.
+    slicer_id: Option<u32>,
 }
 
 /// Where the data of a PivotTable GridCraft keeps unchanged (doesn't model) comes from.
@@ -98,10 +101,14 @@ impl CachesIn {
         CachesIn { by_id, parsed: HashMap::new(), next_id: 1, connections: HashMap::new() }
     }
 
-    /// The name and the shared item captions of a database field of the cache with id `cache_id`, for a
-    /// PivotTable slicer, which names its items by index. `None` when no such cache or field is read.
+    /// The name and the shared item captions of a database field of the cache a PivotTable slicer
+    /// names with `cache_id`, for the slicer, which names its items by index. That is the cache's own
+    /// id for slicers; a cache without one is found by the workbook's `cacheId`. `None` when no such
+    /// cache or field is read. The PivotTables are read by now, and their caches with them.
     pub fn field_items(&mut self, cx: &mut Ctx<'_>, cache_id: u32, field: &str) -> Option<(String, Vec<String>)> {
-        let part = self.by_id.get(&cache_id)?.clone();
+        let own = |c: &Option<CacheIn>| c.as_ref().and_then(|c| c.slicer_id);
+        let named = self.parsed.iter().filter(|(_, c)| own(c) == Some(cache_id)).map(|(part, _)| part).min().cloned();
+        let part = named.or_else(|| self.by_id.get(&cache_id).filter(|part| self.parsed.get(*part).and_then(own).is_none()).cloned())?;
         let cache = match self.parsed.get(&part) {
             Some(c) => c.clone(),
             None => {
@@ -180,7 +187,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             return None;
         };
         let kept = if model { KeptSource::DataModel } else { KeptSource::Connection };
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(kept) });
+        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(kept), slicer_id: None });
     }
     if ty != "worksheet" {
         cx.warn(format!("PivotTables with a data source of type \"{ty}\" are not supported; kept as plain cells"));
@@ -194,7 +201,7 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
             cx.warn("a PivotTable's source is in another workbook that its cache doesn't name; kept as plain cells");
             return None;
         }
-        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(KeptSource::OtherWorkbook) });
+        return Some(CacheIn { source: String::new(), fields: vec![], kept: Some(KeptSource::OtherWorkbook), slicer_id: None });
     }
     let source = match ws {
         Some(w) if w.attr("name").is_some_and(|n| !n.trim().is_empty()) => w.attr("name").unwrap_or("").trim().to_string(),
@@ -246,7 +253,11 @@ fn read_cache(cx: &mut Ctx<'_>, part: &str, sheet_name: &str, connections: &Hash
         cx.warn("a PivotTable's cache has no fields; kept as plain cells");
         return None;
     }
-    Some(CacheIn { source, fields, kept: None })
+    let slicer_id = x
+        .child("extLst")
+        .and_then(|list| list.kids("ext").find_map(|e| e.child("pivotCacheDefinition")))
+        .and_then(|definition| definition.attr_u32("pivotCacheId"));
+    Some(CacheIn { source, fields, kept: None, slicer_id })
 }
 
 /// Reads the PivotTables related to a worksheet part. Those whose source is in another workbook,

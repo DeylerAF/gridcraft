@@ -288,6 +288,32 @@ fn slicer_cache_written_the_way_excel_writes_it_is_read() {
     assert_eq!(s.selected, only(&["East"]));
 }
 
+/// Excel numbers a cache for its slicers apart from the workbook's `cacheId`: the slicer names it by
+/// the id in the cache's own extension.
+#[test]
+fn slicer_finds_its_cache_by_the_caches_own_id() {
+    let bytes = write_xlsx(&book(vec![slicer(2, Some(1), "Region", only(&["East"]), 4)], region_east())).unwrap();
+    let id = pivot_cache_id(&bytes);
+    let mut parts = unzip(&bytes);
+    let mut renamed = 0;
+    for (name, data) in parts.iter_mut() {
+        if name.starts_with("xl/slicerCaches/") || name.starts_with("xl/pivotCache/pivotCacheDefinition") {
+            let xml = String::from_utf8(data.clone()).unwrap();
+            let other = xml.replace(&format!("pivotCacheId=\"{id}\""), "pivotCacheId=\"1438274654\"");
+            renamed += usize::from(other != xml);
+            *data = other.into_bytes();
+        }
+    }
+    assert_eq!(renamed, 2, "the slicer's cache and the pivot cache");
+    let pairs: Vec<(String, Vec<u8>)> = parts.into_iter().collect();
+    let refs: Vec<(&str, &[u8])> = pairs.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect();
+    let (back, report) = read_xlsx(&make_zip(&refs)).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let s = &back.sheets[1].slicers[0];
+    assert_eq!((s.pivot, s.column.as_str()), (Some(back.sheets[1].pivots[0].id), "Region"));
+    assert_eq!(s.selected, only(&["East"]));
+}
+
 #[test]
 fn slicer_joined_to_two_pivot_tables_keeps_the_first_and_warns() {
     let id = pivot_cache_id(&write_xlsx(&book(vec![slicer(2, Some(1), "Region", only(&["East"]), 4)], region_east())).unwrap());
