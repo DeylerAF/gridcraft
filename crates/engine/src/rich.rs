@@ -76,7 +76,13 @@ pub(crate) fn drop_runs(sh: &mut gridcraft_model::Sheet, c: gridcraft_core::Cell
 /// in Excel: each run's font is changed as the cell's own font is, and the run's other properties
 /// stay. `old` and `new` are the cell's style before and after. A run that comes out equal to the
 /// cell's new font has none.
-pub(crate) fn restyle_cell_runs(sh: &mut gridcraft_model::Sheet, c: gridcraft_core::CellRef, old: &gridcraft_model::Style, new: &gridcraft_model::Style, f: &dyn Fn(&mut gridcraft_model::Style)) {
+pub(crate) fn restyle_cell_runs(
+    sh: &mut gridcraft_model::Sheet,
+    c: gridcraft_core::CellRef,
+    old: &gridcraft_model::Style,
+    new: &gridcraft_model::Style,
+    f: &dyn Fn(&mut gridcraft_model::Style),
+) {
     let Some(cell) = sh.cell(c).cloned() else {
         return;
     };
@@ -110,11 +116,8 @@ mod tests {
     /// `text` with its bold characters (`bold` gives a font to each char in the range).
     fn cell_with(text: &str, bold_chars: std::ops::Range<usize>) -> Cell {
         let mut cell = Cell::value(Value::text(text));
-        let runs: Vec<RichRun> = text
-            .chars()
-            .enumerate()
-            .map(|(i, ch)| RichRun { text: ch.to_string(), font: bold_chars.contains(&i).then(bold) })
-            .collect();
+        let runs: Vec<RichRun> =
+            text.chars().enumerate().map(|(i, ch)| RichRun { text: ch.to_string(), font: bold_chars.contains(&i).then(bold) }).collect();
         cell.rich = RichText::from_runs(runs);
         cell
     }

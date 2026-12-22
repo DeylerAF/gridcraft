@@ -59,12 +59,22 @@ impl Change {
     /// The change the parameters of `cell.formatText` ask for.
     pub(crate) fn from_params(p: &Json) -> Result<Change> {
         let flag = |k: &str| p.get(k).and_then(Json::as_bool);
-        let mut change = Change { clear: flag("clear").unwrap_or(false), bold: flag("bold"), italic: flag("italic"), underline: flag("underline"), strike: flag("strike"), ..Change::default() };
+        let mut change = Change {
+            clear: flag("clear").unwrap_or(false),
+            bold: flag("bold"),
+            italic: flag("italic"),
+            underline: flag("underline"),
+            strike: flag("strike"),
+            ..Change::default()
+        };
         if let Some(text) = p.get("color") {
             change.color = Some(parse_color(text.as_str().ok_or_else(|| bad("cell.formatText", "`color` is text: RRGGBB or auto"))?)?);
         }
         if let Some(size) = p.get("size") {
-            let n = size.as_f64().filter(|n| n.is_finite() && *n >= 1.0).ok_or_else(|| bad("cell.formatText", "`size` is a number of points, 1 or more"))?;
+            let n = size
+                .as_f64()
+                .filter(|n| n.is_finite() && *n >= 1.0)
+                .ok_or_else(|| bad("cell.formatText", "`size` is a number of points, 1 or more"))?;
             change.size = Some(n.min(MAX_SIZE) as f32);
         }
         if let Some(name) = p.get("name") {
@@ -100,7 +110,13 @@ fn parse_color(text: &str) -> Result<Color> {
 /// whose font comes out equal to `base` has none; neighbours with equal fonts are one run. `None`
 /// when no character keeps a font of its own. Refuses a cell that holds no text (a number, nothing,
 /// a formula or Python code) and a range outside the text.
-pub(crate) fn formatted_runs(cell: &Cell, base: &Font, start: usize, end: usize, change: &Change) -> std::result::Result<Option<Arc<RichText>>, String> {
+pub(crate) fn formatted_runs(
+    cell: &Cell,
+    base: &Font,
+    start: usize,
+    end: usize,
+    change: &Change,
+) -> std::result::Result<Option<Arc<RichText>>, String> {
     if cell.formula.is_some() || cell.py.is_some() {
         return Err("Formats of parts of a text can only be set on a text cell, not on a formula or Python cell.".into());
     }
@@ -125,11 +141,7 @@ pub(crate) fn formatted_runs(cell: &Cell, base: &Font, start: usize, end: usize,
             Some(f)
         };
     }
-    let runs = chars
-        .iter()
-        .zip(fonts)
-        .map(|(ch, font)| RichRun { text: ch.to_string(), font: font.filter(|f| f != base) })
-        .collect();
+    let runs = chars.iter().zip(fonts).map(|(ch, font)| RichRun { text: ch.to_string(), font: font.filter(|f| f != base) }).collect();
     Ok(RichText::from_runs(runs))
 }
 
@@ -140,7 +152,9 @@ pub(super) fn format_text(s: &mut Session, p: &Json) -> Result<Json> {
         Some(c) => c,
         None => s.doc()?.selection.active,
     };
-    let index = |k: &str| p.get(k).and_then(Json::as_u64).map(|n| n as usize).ok_or_else(|| bad("cell.formatText", &format!("missing `{k}`, the character number")));
+    let index = |k: &str| {
+        p.get(k).and_then(Json::as_u64).map(|n| n as usize).ok_or_else(|| bad("cell.formatText", &format!("missing `{k}`, the character number")))
+    };
     let (start, end) = (index("start")?, index("end")?);
     let change = Change::from_params(p)?;
     let d = s.doc()?;
@@ -180,7 +194,8 @@ mod tests {
     /// The bold flag of each character, as `B` and `.`, for a cell after a change.
     fn bold_map(cell: &Cell) -> String {
         let text = cell.value.as_text().unwrap_or_default();
-        let fonts: Vec<Option<Font>> = cell.rich_runs().map(|runs| runs.iter().flat_map(|r| r.text.chars().map(move |_| r.font.clone())).collect()).unwrap_or_default();
+        let fonts: Vec<Option<Font>> =
+            cell.rich_runs().map(|runs| runs.iter().flat_map(|r| r.text.chars().map(move |_| r.font.clone())).collect()).unwrap_or_default();
         text.chars().enumerate().map(|(i, _)| if fonts.get(i).cloned().flatten().is_some_and(|f| f.bold) { 'B' } else { '.' }).collect()
     }
 

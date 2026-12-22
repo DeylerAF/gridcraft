@@ -9065,7 +9065,6 @@ fn a_script_cannot_switch_windows() {
 
 mod chart_data;
 mod controls;
-mod rich_text;
 mod equation;
 mod json_golden;
 mod macros;
@@ -9077,6 +9076,7 @@ mod objects;
 mod python_cells;
 mod python_commands;
 mod python_files;
+mod rich_text;
 
 #[test]
 fn text_to_columns_keeps_a_mid_field_quote() {

@@ -303,13 +303,15 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         value: Value::number(n.as_f64().unwrap_or(0.0)),
                         formula: None,
                         style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
-                        py: None, rich: None,
+                        py: None,
+                        rich: None,
                     }),
                     Json::Bool(b) => Some(Cell {
                         value: Value::Bool(*b),
                         formula: None,
                         style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
-                        py: None, rich: None,
+                        py: None,
+                        rich: None,
                     }),
                     // Text as given: no date or number reading, and a leading `'` is part of the
                     // text rather than the marker that makes it text. A formula is still a
@@ -326,7 +328,13 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                             if text.contains('\n') && !cx.wb.styles.get(style).align.wrap {
                                 style = cx.wb.styles.derive(style, |s| s.align.wrap = true);
                             }
-                            Some(Cell { value: gridcraft_core::cap_value(Value::Text(text.as_str().into())), formula: None, style, py: None, rich: None })
+                            Some(Cell {
+                                value: gridcraft_core::cap_value(Value::Text(text.as_str().into())),
+                                formula: None,
+                                style,
+                                py: None,
+                                rich: None,
+                            })
                         }
                     }
                     _ => input_to_cell(&input, sheet, at, &mut cx.wb)?,
