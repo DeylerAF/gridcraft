@@ -1,7 +1,7 @@
 use super::sort::sort_key;
 use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
-    data_target, edit, json,
+    data_target, edit, json, str_param,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -152,9 +152,15 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Applies, updates, or clears an AutoFilter criterion on a column.
+///
+/// With `table`, the filter of that table: a sheet can have several tables with their own filters, and
+/// only one of them can be the sheet's AutoFilter.
 pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
+    if let Some(table) = str_param(p, "table") {
+        return filter_table_by(s, p, sheet, table);
+    }
     let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
     let af = match &sh.autofilter {
         Some(a) => a.clone(),
@@ -173,7 +179,57 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("data.filterBy", "column outside the filter range"));
     }
     let off = col - af.range.start.col;
-    let crit = if bool_param(p, "clear").unwrap_or(false) {
+    let crit = criterion_param(p);
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        if let Some(a) = sh.autofilter.as_mut() {
+            a.criteria.retain(|(o, _)| *o != off);
+            if let Some(c) = crit.clone() {
+                a.criteria.push((off, c));
+            }
+        }
+        apply_filter(&mut cx.wb, sheet);
+        cx.structural = true;
+        Ok(Json::Null)
+    })?;
+    hidden_rows(s, sheet)
+}
+
+/// `data.filterBy` on the filter of the table `name`, wherever that filter is kept.
+fn filter_table_by(s: &mut Session, p: &Json, sheet: usize, name: &str) -> Result<Json> {
+    let (table, column) = {
+        let sh = s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+        let t = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(name));
+        let t = t.ok_or_else(|| EngineError::Other(format!("There's no table named {name} on this sheet.")))?;
+        if !t.header_row {
+            return Err(bad("data.filterBy", "a table without its header row has no filter"));
+        }
+        let col = match col_param(p.get("column"), t.range.start.col) {
+            Some(c) => c,
+            None if p.get("column").is_some_and(|v| v.as_u64().is_some()) => return Err(bad("data.filterBy", "column outside the filter range")),
+            None => return Err(bad("data.filterBy", "missing `column`")),
+        };
+        let column = col.checked_sub(t.range.start.col).and_then(|i| t.columns.get(i as usize));
+        let column = column.ok_or_else(|| bad("data.filterBy", "column outside the filter range"))?;
+        (t.name.clone(), column.name.clone())
+    };
+    let crit = criterion_param(p);
+    edit(s, |cx| {
+        set_table_criterion(&mut cx.wb, sheet, &table, &column, crit.clone());
+        cx.structural = true;
+        Ok(Json::Null)
+    })?;
+    hidden_rows(s, sheet)
+}
+
+fn hidden_rows(s: &Session, sheet: usize) -> Result<Json> {
+    let hidden = s.doc()?.wb.sheet(sheet).map(|sh| sh.rows.values().filter(|r| r.hidden).count()).unwrap_or(0);
+    Ok(json!({"hiddenRows": hidden}))
+}
+
+/// The criterion that the parameters of `data.filterBy` ask for; `None` takes the column's away.
+fn criterion_param(p: &Json) -> Option<FilterCriterion> {
+    if bool_param(p, "clear").unwrap_or(false) {
         None
     } else if let Some(vals) = p.get("values").and_then(Json::as_array) {
         let mut values: Vec<String> = vals.iter().map(crate::cmd::edit::json_to_input).collect();
@@ -202,21 +258,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         })
     } else {
         bool_param(p, "aboveAverage").map(FilterCriterion::AboveAverage)
-    };
-    edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        if let Some(a) = sh.autofilter.as_mut() {
-            a.criteria.retain(|(o, _)| *o != off);
-            if let Some(c) = crit.clone() {
-                a.criteria.push((off, c));
-            }
-        }
-        apply_filter(&mut cx.wb, sheet);
-        cx.structural = true;
-        Ok(Json::Null)
-    })?;
-    let hidden = s.doc()?.wb.sheet(sheet).map(|sh| sh.rows.values().filter(|r| r.hidden).count()).unwrap_or(0);
-    Ok(json!({"hiddenRows": hidden}))
+    }
 }
 
 /// Character-wise Unicode lowercase key matching `gridcraft_core::compare_text`'s final tie-breaker
@@ -766,8 +808,20 @@ pub(crate) fn set_table_criterion(wb: &mut Workbook, sheet: usize, table: &str, 
         return;
     }
     set(&mut t.filter, at);
-    let (criteria, other) = (t.filter.clone(), af.clone());
+    apply_own_filter(wb, sheet, table);
+}
+
+/// Hides the rows of `table` that the filter the table keeps itself leaves out, and shows its others.
+fn apply_own_filter(wb: &mut Workbook, sheet: usize, table: &str) {
+    let Some(sh) = wb.sheet(sheet) else { return };
+    let Some(t) = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table)) else { return };
+    let Some(range) = table_filter_range(t) else { return };
+    let (criteria, other) = (t.filter.clone(), sh.autofilter.clone());
+    if criteria.is_empty() && other.as_ref().is_some_and(|af| af.range.start.row == range.start.row && af.range.intersects(&range)) {
+        return;
+    }
     apply_criteria_range(wb, sheet, range, &criteria);
+    let Some(other) = other else { return };
     // The rows both have stay hidden when the AutoFilter leaves them out.
     let failing: Vec<u32> = wb.sheet(sheet).map_or_else(Vec::new, |sh| {
         let prepared = PreparedFilter::new(sh, other.range, &other.criteria);
@@ -798,10 +852,46 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
     }
 }
 
-/// Clears all active AutoFilter criteria on the active worksheet.
-pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
+/// The table a command about filters is about: the one named, or the one the active cell is in when it
+/// keeps a filter of its own.
+fn own_filter_table(s: &Session, p: &Json, sheet: usize) -> Result<Option<String>> {
+    let d = s.doc()?;
+    let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+    if let Some(name) = str_param(p, "table") {
+        let found = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(name));
+        return found.map(|t| Some(t.name.clone())).ok_or_else(|| EngineError::Other(format!("There's no table named {name} on this sheet.")));
+    }
+    Ok(sh.table_at(d.selection.active).filter(|t| !t.filter.is_empty()).map(|t| t.name.clone()))
+}
+
+/// Clears the criteria of the filter in use: the one of the table named or of the table the active cell is in,
+/// or else the sheet's AutoFilter.
+pub(super) fn clear_filter(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
+    if let Some(table) = own_filter_table(s, p, sheet)? {
+        return edit(s, |cx| {
+            let Some(t) = cx.wb.sheet(sheet).and_then(|sh| sh.tables.iter().find(|t| t.name == table)) else { return Ok(Json::Null) };
+            let filtered: Vec<String> = match filter_at(cx.wb.sheet(sheet), t.range.start) {
+                Some(f) => {
+                    let of = |criteria: &[(u32, FilterCriterion)], from: u32| -> Vec<u32> {
+                        criteria.iter().map(|(o, _)| from.saturating_add(*o)).collect()
+                    };
+                    let mut cols = of(&f.criteria, f.range.start.col);
+                    cols.extend(of(&t.filter, t.range.start.col));
+                    cols.sort_unstable();
+                    cols.dedup();
+                    cols.iter().filter_map(|c| t.columns.get(c.checked_sub(t.range.start.col)? as usize)).map(|c| c.name.clone()).collect()
+                }
+                None => vec![],
+            };
+            for column in filtered {
+                set_table_criterion(&mut cx.wb, sheet, &table, &column, None);
+            }
+            cx.structural = true;
+            Ok(Json::Null)
+        });
+    }
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         if let Some(a) = sh.autofilter.as_mut() {
@@ -813,12 +903,17 @@ pub(super) fn clear_filter(s: &mut Session, _: &Json) -> Result<Json> {
     })
 }
 
-/// Re-evaluates existing AutoFilter criteria against current cell values.
-pub(super) fn reapply(s: &mut Session, _: &Json) -> Result<Json> {
+/// Re-evaluates existing AutoFilter criteria against current cell values: the sheet's, and those of the
+/// table named or of the table the active cell is in when it keeps its own.
+pub(super) fn reapply(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
+    let own = own_filter_table(s, p, sheet)?;
     edit(s, |cx| {
         apply_filter(&mut cx.wb, sheet);
+        if let Some(table) = &own {
+            apply_own_filter(&mut cx.wb, sheet, table);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })
@@ -870,6 +965,53 @@ fn escape_reserved_blanks_label(trimmed: &str) -> String {
     if inner.eq_ignore_ascii_case("(Blanks)") { format!("'{trimmed}'") } else { trimmed.to_string() }
 }
 
+/// The filter whose button a heading cell carries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeadFilter {
+    /// The heading row and the rows under it.
+    pub range: RangeRef,
+    /// The table it belongs to; `None` for a filter of the sheet's own cells. What `data.filterBy` takes as `table`.
+    pub table: Option<String>,
+    /// The criteria in force, by column offset in `range`.
+    pub criteria: Vec<(u32, FilterCriterion)>,
+}
+
+impl HeadFilter {
+    /// What the column `col` of the sheet is filtered by.
+    pub fn criterion(&self, col: u32) -> Option<&FilterCriterion> {
+        let off = col.checked_sub(self.range.start.col)?;
+        self.criteria.iter().find(|(o, _)| *o == off).map(|(_, c)| c)
+    }
+}
+
+/// The filter whose button is on the heading cell `head`: the sheet's AutoFilter, or the one a table keeps itself while
+/// the AutoFilter is about other rows.
+pub fn filter_at(sh: Option<&Sheet>, head: CellRef) -> Option<HeadFilter> {
+    let sh = sh?;
+    let table = sh.tables.iter().find(|t| t.header_row && t.range.start.row == head.row && t.range.contains(head));
+    if let Some(af) = sh.autofilter.as_ref().filter(|af| af.range.start.row == head.row && af.range.contains(head)) {
+        return Some(HeadFilter { range: af.range, table: table.map(|t| t.name.clone()), criteria: af.criteria.clone() });
+    }
+    let t = table?;
+    Some(HeadFilter { range: table_filter_range(t)?, table: Some(t.name.clone()), criteria: t.filter.clone() })
+}
+
+/// The checklist of the filter button on the heading cell `head`, as [`filter_choices`] gives that of the sheet's AutoFilter.
+pub fn filter_choices_at(wb: &Workbook, sheet: usize, head: CellRef) -> Vec<FilterChoice> {
+    match filter_at(wb.sheet(sheet), head) {
+        Some(f) => range_filter_choices(wb, sheet, f.range, &f.criteria, head.col, true),
+        None => vec![],
+    }
+}
+
+/// [`filter_choices_selection`] for the filter button on the heading cell `head`.
+pub fn filter_choices_selection_at(wb: &Workbook, sheet: usize, head: CellRef, choices: &[FilterChoice]) -> Vec<FilterChoice> {
+    match filter_at(wb.sheet(sheet), head) {
+        Some(f) => edited_selection(range_filter_choices(wb, sheet, f.range, &f.criteria, head.col, false), choices),
+        None => vec![],
+    }
+}
+
 /// Distinct checklist entries from rows matching the other columns' criteria.
 /// The current criterion only determines checkboxes, so its unchecked alternatives stay available.
 pub fn filter_choices(wb: &Workbook, sheet: usize, col: u32) -> Vec<FilterChoice> {
@@ -878,11 +1020,15 @@ pub fn filter_choices(wb: &Workbook, sheet: usize, col: u32) -> Vec<FilterChoice
 
 /// Applies edited eligible checklist choices to the whole column's checkbox state, retaining choices hidden by other filters.
 pub fn filter_choices_selection(wb: &Workbook, sheet: usize, col: u32, choices: &[FilterChoice]) -> Vec<FilterChoice> {
+    edited_selection(column_filter_choices(wb, sheet, col, false), choices)
+}
+
+/// `selection`, the whole column's checkbox state, with the state of the `choices` that were shown.
+fn edited_selection(mut selection: Vec<FilterChoice>, choices: &[FilterChoice]) -> Vec<FilterChoice> {
     let mut edited: std::collections::BTreeMap<Option<String>, bool> = std::collections::BTreeMap::new();
     for c in choices {
         *edited.entry(c.identity.clone()).or_insert(false) |= c.checked;
     }
-    let mut selection = column_filter_choices(wb, sheet, col, false);
     for c in &mut selection {
         if let Some(&checked) = edited.get(&c.identity) {
             c.checked = checked;
@@ -907,24 +1053,34 @@ pub fn filter_selection(wb: &Workbook, sheet: usize, col: u32, choices: &[(Strin
 }
 
 fn column_filter_choices(wb: &Workbook, sheet: usize, col: u32, eligible_only: bool) -> Vec<FilterChoice> {
+    let Some(af) = wb.sheet(sheet).and_then(|sh| sh.autofilter.as_ref()) else { return vec![] };
+    range_filter_choices(wb, sheet, af.range, &af.criteria, col, eligible_only)
+}
+
+/// The checklist of the column `col` of a filter over `range` with `criteria`.
+fn range_filter_choices(
+    wb: &Workbook,
+    sheet: usize,
+    range: RangeRef,
+    criteria: &[(u32, FilterCriterion)],
+    col: u32,
+    eligible_only: bool,
+) -> Vec<FilterChoice> {
     let Some(sh) = wb.sheet(sheet) else { return vec![] };
-    let Some(af) = &sh.autofilter else { return vec![] };
-    if col < af.range.start.col || col > af.range.end.col {
+    if col < range.start.col || col > range.end.col {
         return vec![];
     }
-    let off = col - af.range.start.col;
-    let selected = af.criteria.iter().enumerate().find(|(_, (o, _))| *o == off);
+    let off = col - range.start.col;
+    let selected = criteria.iter().enumerate().find(|(_, (o, _))| *o == off);
     let selected_identities = match selected {
         Some((_, (_, FilterCriterion::Values { identities, .. }))) if !identities.is_empty() => Some(identities.as_slice()),
         _ => None,
     };
-    let prepared = PreparedFilter::new(sh, af.range, &af.criteria);
+    let prepared = PreparedFilter::new(sh, range, criteria);
     type ChoiceBucket = ((u8, i64, String), FilterChoice, (String, &'static str));
     let mut seen: std::collections::BTreeMap<Option<String>, ChoiceBucket> = std::collections::BTreeMap::new();
     // Imported end rows cannot add choices beyond the grid either.
-    for row in
-        af.range.start.row.saturating_add(1)..=af.range.end.row.min(af.range.start.row.saturating_add(1_000_000)).min(gridcraft_core::MAX_ROWS - 1)
-    {
+    for row in range.start.row.saturating_add(1)..=range.end.row.min(range.start.row.saturating_add(1_000_000)).min(gridcraft_core::MAX_ROWS - 1) {
         if eligible_only && !prepared.row_matches_other_columns(wb, sh, row, off) {
             continue;
         }

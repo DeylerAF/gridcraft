@@ -24,7 +24,8 @@ mod tools;
 mod validation;
 
 pub use filter::{
-    FilterChoice, filter_by_cell_params, filter_choices, filter_choices_params, filter_choices_selection, filter_selection, filter_values,
+    FilterChoice, HeadFilter, filter_at, filter_by_cell_params, filter_choices, filter_choices_at, filter_choices_params, filter_choices_selection,
+    filter_choices_selection_at, filter_selection, filter_values,
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 pub(crate) use filter::{grow_autofilter, migrate_loaded_autofilters, set_table_criterion, slicer_identity_token, slicer_tile_text};
@@ -70,12 +71,28 @@ pub fn specs() -> Vec<CommandSpec> {
             "Filter Column",
             [],
             None,
-            "{column: \"B\" (or 0-based offset), values?: [..], blanks?: bool, custom?: {op: \">\", value: \"10\", op2?, value2?, and?}, top?: {count, bottom?, percent?}, aboveAverage?: bool, clear?: bool}",
+            "{column: \"B\" (or 0-based offset), table?: name (its own filter), values?: [..], blanks?: bool, custom?: {op: \">\", value: \"10\", op2?, value2?, and?}, top?: {count, bottom?, percent?}, aboveAverage?: bool, clear?: bool}",
             has_doc,
             filter_by
         ),
-        cmd!("data.clearFilter", "Clear", ["Data", "Sort & Filter"], None, "{}", has_doc, clear_filter),
-        cmd!("data.reapply", "Reapply", ["Data", "Sort & Filter"], None, "{}", has_doc, reapply),
+        cmd!(
+            "data.clearFilter",
+            "Clear",
+            ["Data", "Sort & Filter"],
+            None,
+            "{table?: name (default: the active cell's, or the sheet's)}",
+            has_doc,
+            clear_filter
+        ),
+        cmd!(
+            "data.reapply",
+            "Reapply",
+            ["Data", "Sort & Filter"],
+            None,
+            "{table?: name (default: the active cell's, and the sheet's)}",
+            has_doc,
+            reapply
+        ),
         cmd!(
             "data.removeDuplicates",
             "Remove Duplicates",

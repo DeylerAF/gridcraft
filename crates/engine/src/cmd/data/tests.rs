@@ -963,3 +963,78 @@ fn list_search_source_matches_list_items_within_budget() {
     // The spilled SEQUENCE is read cell by cell like stored values.
     assert_eq!(list_search_source(&wb, 0, CellRef::new(0, 2), &rules[1], 100).items, ["1", "2", "3", "4"]);
 }
+
+/// Two tables on a sheet: the filter buttons of both work, though only one filter can be the sheet's AutoFilter.
+fn two_tables() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Item", "Qty"], ["Pen", 1], ["Ink", 2], ["Pen", 3], ["", 4]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B5", "name": "Left"})).unwrap();
+    s.execute("range.setValues", json!({"range": "D11", "values": [["Who", "Age"], ["Ann", 30], ["Bob", 40], ["Cid", 50]]})).unwrap();
+    s.execute("insert.table", json!({"range": "D11:E14", "name": "Right"})).unwrap();
+    s
+}
+
+fn hidden_rows_of(s: &Session) -> Vec<u32> {
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    sh.rows.iter().filter(|(_, r)| r.hidden).map(|(row, _)| row + 1).collect()
+}
+
+fn labels(choices: &[FilterChoice]) -> Vec<(&str, bool)> {
+    choices.iter().map(|c| (c.label.as_str(), c.checked)).collect()
+}
+
+#[test]
+fn each_table_is_filtered_by_its_own_button() {
+    let mut s = two_tables();
+    let head = |a: &str| CellRef::parse(a).unwrap();
+    s.execute("data.filterBy", json!({"table": "Left", "column": "A", "values": ["Pen"]})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3, 5], "the filter made for the first table");
+    s.execute("data.filterBy", json!({"table": "right", "column": "E", "custom": {"op": ">=", "value": "40"}})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3, 5, 12], "the second table filters by itself, and the first one's rows stay hidden");
+    {
+        let wb = &s.doc().unwrap().wb;
+        let left = filter_at(wb.active(), head("B1")).unwrap();
+        assert_eq!((left.table.as_deref(), left.range.a1().as_str()), (Some("Left"), "A1:B5"));
+        assert!(left.criterion(0).is_some() && left.criterion(1).is_none());
+        let right = filter_at(wb.active(), head("D11")).unwrap();
+        assert_eq!((right.table.as_deref(), right.range.a1().as_str()), (Some("Right"), "D11:E14"));
+        assert!(matches!(right.criterion(4), Some(FilterCriterion::Custom { .. })) && right.criterion(3).is_none());
+        assert!(filter_at(wb.active(), head("D12")).is_none(), "only a heading cell has a button");
+        assert!(filter_at(wb.active(), head("C1")).is_none());
+        assert_eq!(labels(&filter_choices_at(wb, 0, head("A1"))), [("Ink", false), ("Pen", true), ("(Blanks)", false)]);
+        assert_eq!(labels(&filter_choices_at(wb, 0, head("D11"))), [("Bob", true), ("Cid", true)], "the rows its other column leaves");
+        let all = filter_choices_selection_at(wb, 0, head("D11"), &filter_choices_at(wb, 0, head("D11")));
+        assert_eq!(all.len(), 3, "with the ones that are not shown");
+    }
+    s.execute("data.filterBy", json!({"table": "Right", "column": 0, "values": ["Bob"]})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3, 5, 12, 14]);
+    // Clearing acts where the active cell is, or on the table named.
+    s.execute("selection.set", json!({"cell": "D13"})).unwrap();
+    s.execute("data.clearFilter", json!({})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3, 5], "the second table shows all its rows, the first stays filtered");
+    s.execute("data.clearFilter", json!({"table": "Left"})).unwrap();
+    assert_eq!(hidden_rows_of(&s), Vec::<u32>::new());
+    for bad in
+        [json!({"table": "None", "column": "A", "clear": true}), json!({"table": "Right", "column": "A", "clear": true}), json!({"table": "Right"})]
+    {
+        assert!(s.execute("data.filterBy", bad.clone()).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_tables_own_filter_is_reapplied_and_kept_in_the_file() {
+    let mut s = two_tables();
+    s.execute("data.filterBy", json!({"table": "Left", "column": "B", "custom": {"op": ">", "value": "2"}})).unwrap();
+    s.execute("data.filterBy", json!({"table": "Right", "column": "E", "custom": {"op": ">", "value": "35"}})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [2, 3, 12]);
+    s.execute("cell.set", json!({"cell": "E13", "input": "20"})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [2, 3, 12], "a new value waits for Reapply");
+    s.execute("selection.set", json!({"cell": "E13"})).unwrap();
+    s.execute("data.reapply", json!({})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [2, 3, 12, 13]);
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "x.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("x.xlsx", &bytes).unwrap();
+    let right = filter_at(back.active(), CellRef::parse("E11").unwrap()).unwrap();
+    assert!(right.criterion(4).is_some(), "the second table's filter is in the file");
+}
