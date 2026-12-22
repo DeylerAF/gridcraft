@@ -79,6 +79,7 @@ fn every_kind_is_found_moved_and_deleted_by_kind_and_id() {
 fn selection_pane_lists_and_stacks_slicers() {
     let mut s = s();
     let objs = every_kind(&mut s);
+    add_kept(&mut s, "R2");
     let second = id_of(&s.execute("insert.slicer", json!({"column": "Qty", "at": "P2"})).unwrap(), "slicer");
     let list = s.execute("arrange.selectionPane", json!({})).unwrap();
     let items = list.as_array().unwrap();
@@ -303,6 +304,8 @@ fn a_chart_source_on_a_sheet_named_ref_error_is_kept() {
 fn a_copied_sheet_gives_its_objects_fresh_ids() {
     let mut s = s();
     let objs = every_kind(&mut s);
+    add_kept(&mut s, "R2");
+    let count = objs.len() + 1;
     s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
     let wb = &s.doc().unwrap().wb;
     let ids_of = |sh: &Sheet| -> Vec<u32> {
@@ -313,16 +316,17 @@ fn a_copied_sheet_gives_its_objects_fresh_ids() {
             .chain(sh.shapes.iter().map(|c| c.id))
             .chain(sh.slicers.iter().map(|c| c.id))
             .chain(sh.controls.iter().map(|c| c.id))
+            .chain(sh.kept_objects.iter().map(|c| c.id))
             .collect()
     };
     let mut ids: Vec<u32> = wb.sheets.iter().flat_map(|sh| ids_of(sh)).collect();
-    assert_eq!(ids.len(), 2 * objs.len());
+    assert_eq!(ids.len(), 2 * count);
     ids.sort_unstable();
     ids.dedup();
-    assert_eq!(ids.len(), 2 * objs.len(), "every object id stays unique across the workbook");
+    assert_eq!(ids.len(), 2 * count, "every object id stays unique across the workbook");
     let copy = sheet(&s, 1);
     let mut kinds: Vec<&str> = ids_of(copy).into_iter().filter_map(|id| copy.object_ref(id)).map(|o| o.kind.name()).collect();
-    let mut want: Vec<&str> = objs.iter().map(|o| o.kind.name()).collect();
+    let mut want: Vec<&str> = objs.iter().map(|o| o.kind.name()).chain(["kept"]).collect();
     kinds.sort_unstable();
     want.sort_unstable();
     assert_eq!(kinds, want, "the copies keep their kinds");
@@ -545,4 +549,43 @@ fn align_refuses_ids_that_are_not_an_array() {
     s.execute("arrange.align", json!({"kind": "shape", "align": "left"})).unwrap();
     s.execute("arrange.group", json!({"kind": "shape"})).unwrap();
     assert_eq!((anchor_of(&s, shape), anchor_of(&s, equation)), before, "nothing moved");
+}
+
+/// A kept object at `cell`, as a file's group is kept: the commands act on its anchor, and its
+/// pieces and parts are the file's own (the xlsx tests check those).
+fn add_kept(s: &mut Session, cell: &str) -> u32 {
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let id = wb.next_object_id();
+    wb.sheet_mut(0).unwrap().kept_objects.push(gridcraft_model::KeptObject {
+        id,
+        anchor: Anchor { cell: at(cell), dx: 0.0, dy: 0.0, width: 80.0, height: 60.0, mode: AnchorMode::MoveAndSize },
+        kind: gridcraft_model::KeptKind::Group,
+        name: "Group 9".into(),
+        alt: String::new(),
+        drawing: vec![],
+    });
+    id
+}
+
+#[test]
+fn kept_objects_are_found_listed_moved_and_deleted_like_the_others() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let kept = add_kept(&mut s, "R2");
+    let obj = ObjRef::new(ObjKind::Kept, kept);
+    assert_eq!(sheet(&s, 0).object_ref(kept), Some(obj), "the id finds its kind");
+    assert_eq!(ObjKind::parse("kept"), Some(ObjKind::Kept));
+    let list = s.execute("arrange.selectionPane", json!({})).unwrap();
+    assert!(list.as_array().unwrap().iter().any(|o| o["kind"] == "kept" && o["id"] == kept), "{list}");
+    // A row inserted above moves it with its cells, like the others.
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(cell_of(&s, obj), "R3", "a row inserted above moves the kept object down");
+    s.execute("object.move", json!({"kind": "kept", "id": kept, "at": "M20", "width": 50, "height": 30})).unwrap();
+    let a = sheet(&s, 0).object_anchor(obj).unwrap();
+    assert_eq!((a.cell, a.width, a.height), (at("M20"), 50.0, 30.0));
+    s.execute("object.delete", json!({"kind": "kept", "id": kept})).unwrap();
+    assert!(!sheet(&s, 0).has_object(obj), "the deleted object is gone");
+    assert!(sheet(&s, 0).has_object(objs[0]), "the other objects stay");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(sheet(&s, 0).has_object(obj), "undo brings it back");
 }
