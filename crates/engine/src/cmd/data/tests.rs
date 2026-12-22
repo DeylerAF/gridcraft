@@ -1087,6 +1087,16 @@ fn a_date_list_checks_dates_of_either_date_system_and_passes_only_dates() {
 }
 
 #[test]
+fn a_list_of_values_and_dates_passes_a_row_that_matches_either() {
+    // Row 6 holds the number 5 (text "5" in General format); row 4 is the 2023 date.
+    for sys in [DateSystem::D1900, DateSystem::D1904] {
+        let mut s = dated_session(sys);
+        s.execute("data.filterBy", json!({"column": "A", "values": ["5"], "dates": ["2023"]})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [2, 3, 5, 7], "{sys:?}");
+    }
+}
+
+#[test]
 fn a_day_item_takes_a_date_with_a_time_of_day() {
     let sys = DateSystem::D1900;
     let mut s = Session::new();
