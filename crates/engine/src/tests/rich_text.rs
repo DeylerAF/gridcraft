@@ -195,3 +195,26 @@ fn a_run_span_states_only_the_formats_that_differ_from_the_cell() {
     assert!(html.contains("font-style:italic;"), "{html}");
     assert!(html.contains("x<span style=\"font-weight:bold;\">y</span>"), "{html}");
 }
+
+#[test]
+fn a_copy_fill_keeps_the_runs_and_the_values_and_formats_fills_drop_them() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    let bold_ab_cd = vec![("ab".to_string(), false), ("cd".to_string(), true)];
+    s.execute("edit.autoFill", json!({"source": "A1", "target": "A1:B1", "mode": "copy"})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "B1").expect("copy fill keeps the runs")), bold_ab_cd);
+    s.execute("edit.autoFill", json!({"source": "A1", "target": "A1:C1", "mode": "values"})).unwrap();
+    assert_eq!(v(&s, "C1"), Value::text("abcd"));
+    assert_eq!(runs_on(&s, 0, "C1"), None, "a values fill drops the runs");
+    assert_eq!(runs_on(&s, 0, "B1"), None, "and the copy it writes over");
+    put_rich(&mut s, "D1", &[("xy", true)]);
+    s.execute("edit.autoFill", json!({"source": "A1", "target": "A1:D1", "mode": "formats"})).unwrap();
+    assert_eq!(runs_on(&s, 0, "D1"), None, "a formats fill drops the target's runs");
+    assert_eq!(v(&s, "D1"), Value::text("xy"), "its text is kept");
+    // Each undo takes back one fill: the values fill first, which brings the copy's runs back.
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "B1").expect("the copy's runs are back")), bold_ab_cd);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(runs_on(&s, 0, "B1"), None, "the copy fill is undone too");
+}
