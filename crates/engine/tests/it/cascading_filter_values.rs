@@ -427,3 +427,23 @@ fn large_values_criteria_preserve_unicode_case_and_blank_matching() {
     expected.extend([("blank row".into(), true), ("unicode case folded".into(), true), ("unicode exact".into(), true)]);
     assert_eq!(choices, expected);
 }
+
+/// The slicer of a table beside the AutoFilter's cells: its criterion is saved with the table, and the rows the
+/// AutoFilter hides stay hidden when the table is on its left.
+#[test]
+fn slicers_beside_an_autofilter_keep_both_filters() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region"], ["East"], ["West"], ["East"]]})).unwrap();
+    s.execute("range.setValues", json!({"range": "F1", "values": [["Name"], ["one"], ["two"], ["three"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A4", "name": "Left", "header": true})).unwrap();
+    s.execute("selection.set", json!({"cell": "F1"})).unwrap();
+    s.execute("data.filter", json!({"range": "F1:F4"})).unwrap();
+    s.execute("data.filterBy", json!({"column": "F", "values": ["one", "two"]})).unwrap();
+    let id = s.execute("insert.slicer", json!({"table": "Left", "column": "Region"})).unwrap()["slicer"].as_u64().unwrap();
+    s.execute("slicer.toggle", json!({"slicer": id, "value": "East"})).unwrap();
+    let hidden = |s: &Session| (1..4).filter(|&row| s.doc().unwrap().wb.active().unwrap().is_row_hidden(row)).collect::<Vec<u32>>();
+    assert_eq!(hidden(&s), [2, 3]);
+    s.execute("slicer.clear", json!({"slicer": id})).unwrap();
+    assert_eq!(hidden(&s), [3]);
+}

@@ -147,6 +147,8 @@ pub struct Out {
     pub(crate) names: crate::array_formula::NameCache,
     /// The code of the Python cells written so far, in order: script `i` of the Python part.
     pub python_scripts: Vec<String>,
+    /// Table slicers written so far.
+    pub(crate) slicers: crate::slicers::SlicersOut,
 }
 
 impl Out {
@@ -339,6 +341,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         functions,
         names: Default::default(),
         python_scripts: vec![],
+        slicers: Default::default(),
     };
     crate::document_properties::prepare_write(wb, &mut out)?;
     out.kept.reserve_vml_blocks(wb);
@@ -355,9 +358,11 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     let mut wb_rels = Rels::default();
     let (sheets_xml, kept, mut pivots) = write_sheets(wb, &mut out, active, &mut wb_rels);
 
-    let names = write_defined_names(wb, &kept, &out.chart_names);
+    let mut names = write_defined_names(wb, &kept, &out.chart_names);
+    names.push_str(&crate::slicers::defined_names(&out));
+    let slicer_caches = crate::slicers::write_caches(&mut wb_rels, &mut out);
 
-    let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc);
+    let w = write_workbook_xml(WorkbookHeader { wb, active }, &sheets_xml, &names, &kept, &mut pivots, &mut wb_rels, out.needs_calc, &slicer_caches);
 
     // Workbook-level parts.
     let mut extra_fmts = pivots.number_formats(wb);
@@ -505,6 +510,7 @@ fn write_workbook_xml(
     pivots: &mut crate::pivot::PivotWriter,
     wb_rels: &mut Rels,
     needs_calc: bool,
+    slicer_caches: &str,
 ) -> String {
     let WorkbookHeader { wb, active } = header;
     let mut w = format!("{XML_DECL}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
@@ -541,6 +547,7 @@ fn write_workbook_xml(
     if let Some(syntax) = wb.calc.indirect_reference_syntax {
         exts.push_str(&crate::extlist::reference_syntax_extension(syntax));
     }
+    exts.push_str(slicer_caches);
     w.push_str("<calcPr calcId=\"191029\"");
     match wb.calc.mode {
         CalcMode::Automatic => {}

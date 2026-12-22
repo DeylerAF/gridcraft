@@ -6,7 +6,7 @@
 //! `table.insertSlicer`) selects everything, i.e. applies no filter.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, AutoFilter, FilterCriterion, Slicer, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, FilterCriterion, Slicer, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -76,26 +76,14 @@ pub fn slicer_items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<(String, bo
         .collect()
 }
 
-/// Writes the slicer's current selection into the sheet filter and re-applies it.
+/// Writes the slicer's current selection into the table's filter and re-applies it.
 fn reapply_slicer(wb: &mut Workbook, sheet: usize, id: u32) {
-    let info = wb.sheet(sheet).and_then(|sh| {
-        let sl = sh.slicers.iter().find(|s| s.id == id)?;
-        let t = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(&sl.table))?;
-        let ci = t.column_index(&sl.column)?;
-        Some((t.range, t.range.start.col + ci as u32, sl.selected.clone()))
+    let Some(sl) = wb.sheet(sheet).and_then(|sh| sh.slicers.iter().find(|s| s.id == id)).cloned() else { return };
+    let criterion = sl.selected.map(|values| {
+        let identities = values.iter().map(|v| super::data::slicer_identity_token(v)).collect();
+        FilterCriterion::Values { values, blanks: false, identities }
     });
-    let Some((table_range, abs_col, selected)) = info else { return };
-    {
-        let Some(sh) = wb.sheet_mut(sheet) else { return };
-        let af = sh.autofilter.get_or_insert_with(|| AutoFilter { range: table_range, criteria: vec![] });
-        let off = abs_col.saturating_sub(af.range.start.col);
-        af.criteria.retain(|(o, _)| *o != off);
-        if let Some(values) = selected {
-            let identities = values.iter().map(|v| super::data::slicer_identity_token(v)).collect();
-            af.criteria.push((off, FilterCriterion::Values { values, blanks: false, identities }));
-        }
-    }
-    super::data::apply_filter(wb, sheet);
+    super::data::set_table_criterion(wb, sheet, &sl.table, &sl.column, criterion);
 }
 
 fn insert_slicer(s: &mut Session, p: &Json) -> Result<Json> {
@@ -236,23 +224,81 @@ fn slicer_select_all(s: &mut Session, p: &Json) -> Result<Json> {
 fn slicer_delete(s: &mut Session, p: &Json) -> Result<Json> {
     let (idx, id) = find_slicer(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
-    // Absolute column of the slicer, so its filter criterion can be removed too.
-    let abs_col = s.doc().ok().and_then(|d| {
-        let sh = d.wb.active()?;
-        let sl = sh.slicers.get(idx)?;
-        let t = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(&sl.table))?;
-        let ci = t.column_index(&sl.column)?;
-        Some(t.range.start.col + ci as u32)
-    });
     edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        sh.slicers.retain(|x| x.id != id);
-        if let (Some(abs), Some(af)) = (abs_col, sh.autofilter.as_mut()) {
-            let off = abs.saturating_sub(af.range.start.col);
-            af.criteria.retain(|(o, _)| *o != off);
+        if let Some(sl) = cx.sheet_mut(sheet)?.slicers.get_mut(idx) {
+            sl.selected = None;
         }
-        super::data::apply_filter(&mut cx.wb, sheet);
+        // Its filter goes with it.
+        reapply_slicer(&mut cx.wb, sheet, id);
+        cx.sheet_mut(sheet)?.slicers.retain(|x| x.id != id);
         cx.structural = true;
         Ok(Json::Null)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sheet with two tables, a slicer on each.
+    fn two_tables() -> (Session, u64, u64) {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Region", "N"], ["East", 1], ["West", 2], ["East", 3]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B4"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A11", "values": [["City", "N"], ["Oslo", 1], ["Rome", 2]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A11:B13"})).unwrap();
+        let names: Vec<String> = s.doc().unwrap().wb.sheets[0].tables.iter().map(|t| t.name.clone()).collect();
+        let mut add = |table: &str, column: &str| {
+            s.execute("insert.slicer", json!({"table": table, "column": column})).unwrap().get("slicer").and_then(Json::as_u64).unwrap()
+        };
+        let (a, b) = (add(&names[0], "Region"), add(&names[1], "City"));
+        (s, a, b)
+    }
+
+    fn hidden(s: &Session) -> Vec<u32> {
+        let sheet = &s.doc().unwrap().wb.sheets[0];
+        sheet.rows.iter().filter(|(_, r)| r.hidden).map(|(row, _)| row + 1).collect()
+    }
+
+    #[test]
+    fn slicers_of_two_tables_filter_each_its_own() {
+        let (mut s, a, b) = two_tables();
+        s.execute("slicer.toggle", json!({"slicer": a, "value": "East"})).unwrap();
+        s.execute("slicer.toggle", json!({"slicer": b, "value": "Rome"})).unwrap();
+        assert_eq!(hidden(&s), [3, 12]);
+        s.execute("slicer.clear", json!({"slicer": a})).unwrap();
+        assert_eq!(hidden(&s), [12]);
+        s.execute("slicer.delete", json!({"slicer": b})).unwrap();
+        assert!(hidden(&s).is_empty());
+    }
+
+    #[test]
+    fn a_slicer_follows_its_table_and_its_column() {
+        let (mut s, a, _) = two_tables();
+        let table = s.doc().unwrap().wb.sheets[0].tables[0].name.clone();
+        s.execute("table.rename", json!({"table": table, "name": "Sales"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["Zone"]]})).unwrap();
+        let sl = s.doc().unwrap().wb.sheets[0].slicers[0].clone();
+        assert_eq!((sl.table.as_str(), sl.column.as_str()), ("Sales", "Zone"));
+        s.execute("slicer.toggle", json!({"slicer": a, "value": "West"})).unwrap();
+        assert_eq!(hidden(&s), [2, 4]);
+    }
+
+    #[test]
+    fn a_saved_selection_can_be_taken_off_again() {
+        let (mut s, a, b) = two_tables();
+        s.execute("slicer.toggle", json!({"slicer": a, "value": "East"})).unwrap();
+        s.execute("slicer.toggle", json!({"slicer": b, "value": "Rome"})).unwrap();
+        let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+        let (wb, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert_eq!(wb.sheets[0].slicers.iter().map(|x| x.selected.clone().unwrap()).collect::<Vec<_>>(), [["East"], ["Rome"]]);
+        let ids: Vec<u32> = wb.sheets[0].slicers.iter().map(|x| x.id).collect();
+        s.doc_mut().unwrap().wb = wb.into();
+        assert_eq!(hidden(&s), [3, 12]);
+        for id in ids {
+            s.execute("slicer.clear", json!({"slicer": id})).unwrap();
+        }
+        assert!(hidden(&s).is_empty());
+    }
 }

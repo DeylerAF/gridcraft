@@ -72,8 +72,8 @@ const SHEET: &[Allowed] = &[
 ];
 
 /// Sheet extension elements the sheet reader models (x14 conditional formats, data validations,
-/// sparklines).
-const SHEET_MODELLED: &[&str] = &["conditionalFormattings", "dataValidations", "sparklineGroups"];
+/// sparklines, slicers).
+const SHEET_MODELLED: &[&str] = &["conditionalFormattings", "dataValidations", "sparklineGroups", "slicerList"];
 
 /// Longest attribute value kept (the kept attributes are flags and small numbers).
 const MAX_VALUE: usize = 32;
@@ -221,6 +221,10 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, data_model: Option<&str>, ext_lst:
                 }
                 None => dropped(&mut lost, u),
             }
+            continue;
+        }
+        // Written again from the slicers that were read; a slicer that was not says so itself.
+        if u.eq_ignore_ascii_case(crate::slicers::EXT_WORKBOOK) {
             continue;
         }
         let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) {

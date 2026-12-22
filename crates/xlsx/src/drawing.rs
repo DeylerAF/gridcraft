@@ -210,6 +210,12 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
                     let uri = gd.attr("uri").unwrap_or("");
+                    if uri == crate::slicers::GRAPHIC_URI {
+                        if let Some(name) = gd.child("slicer").and_then(|s| s.attr("name")) {
+                            cx.slicers.frames.push((name.to_string(), anchor));
+                        }
+                        continue;
+                    }
                     if let Some(rid) = gd.child("chart").and_then(|c| c.attr("id")) {
                         let Some(rel) = rels.iter().find(|r| r.id == rid) else {
                             cx.warn(format!("a chart without its chart part was skipped ({part}, object {n})"));
@@ -647,6 +653,8 @@ pub enum Obj<'a> {
     Image(&'a Image, String),
     Chart(&'a gridcraft_model::Chart, String),
     Shape(&'a Shape),
+    /// A slicer and the name its part gives it.
+    Slicer(&'a gridcraft_model::Slicer, &'a str),
 }
 
 /// The drawing part for a sheet's objects (relationship ids already assigned).
@@ -687,6 +695,13 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                     ext.set_attr("cy", e(ch.anchor.height));
                 }
                 items.push(CraftItem::Anchor(anchor));
+            }
+            Obj::Slicer(slicer, name) => {
+                let placement = to_placement(sheet, &slicer.anchor);
+                let xml = crate::slicers::frame(name, id, &xfrm(&slicer.anchor, "xdr:xfrm"), &xfrm(&slicer.anchor, "a:xfrm"));
+                if let Some(object) = parse_craft_fragment(&xml) {
+                    items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
+                }
             }
             Obj::Shape(sh) if sh.kind == ShapeKind::Equation => {
                 let placement = to_placement(sheet, &sh.anchor);

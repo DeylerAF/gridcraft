@@ -20,6 +20,7 @@ mod chart;
 mod cond_format;
 pub(super) mod links;
 mod objects;
+mod shape_format;
 mod table;
 
 pub(super) use chart::update_data_table;
@@ -28,6 +29,7 @@ use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
+use shape_format::shape_format;
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -158,6 +160,15 @@ pub fn specs() -> Vec<CommandSpec> {
             &with(p, "kind", json!("textBox"))
         )),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
+        cmd!(
+            "shape.format",
+            "Format Shape",
+            [],
+            None,
+            "{id: shape id, text?, fill?: hex|none, line?: hex|none, lineWidth?: points, color?: hex (text), fontSize?, bold?, italic?, align?: left|center|right, anchor?: top|middle|bottom}",
+            has_doc,
+            shape_format
+        ),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape|slicer|equation|control, id}", has_doc, delete_object),
         cmd!(
             "object.move",

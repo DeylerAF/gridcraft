@@ -68,6 +68,8 @@ pub struct Ctx<'a> {
     pub chart_parts: Vec<(u32, String)>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
+    /// Table slicers: the caches of the workbook, and what the current sheet has for them.
+    pub(crate) slicers: crate::slicers::SlicersIn,
 }
 
 /// The most worksheets read from one workbook (as the XLS reader allows).
@@ -461,6 +463,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         python: Default::default(),
         chart_parts: vec![],
         cells: 0,
+        slicers: Default::default(),
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
@@ -498,6 +501,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     }
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
+    crate::slicers::read_caches(&mut cx, &wb_rels);
     wb.calc.indirect_reference_syntax = libreoffice_ref_syntax;
     let view_el = selected_workbook_view(&wb_xml);
     let active_tab = view_el.and_then(|v| v.attr_u32("activeTab")).unwrap_or(0) as usize;
@@ -620,6 +624,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
                         sheet.print.title_cols = cols;
                     }
                 }
+                continue;
+            }
+            if text == "#N/A" && cx.slicers.is_cache_name(name) {
                 continue;
             }
             defined.push(DefinedName {

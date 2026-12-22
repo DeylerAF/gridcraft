@@ -738,6 +738,48 @@ pub(crate) fn apply_filter(wb: &mut Workbook, sheet: usize) {
     apply_criteria_range(wb, sheet, af.range, &af.criteria);
 }
 
+/// Sets (or with `None` clears) the criterion of column `column` of table `table`, and hides the rows its filter leaves
+/// out. The criterion goes into the sheet AutoFilter when that one covers the same rows (the table's own, one of cells
+/// to its left, or the one made here when the sheet has none, with the criteria the table was saved with), so both hide
+/// rows as one. While the sheet's AutoFilter is about other rows, it goes into the filter the table keeps itself.
+pub(crate) fn set_table_criterion(wb: &mut Workbook, sheet: usize, table: &str, column: &str, criterion: Option<FilterCriterion>) {
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    let Some(t) = sh.tables.iter_mut().find(|t| t.name.eq_ignore_ascii_case(table)) else { return };
+    let (Some(at), Some(range)) = (t.column_index(column).map(|i| i as u32), table_filter_range(t)) else { return };
+    let set = |criteria: &mut Vec<(u32, FilterCriterion)>, at: u32| {
+        criteria.retain(|(o, _)| *o != at);
+        criteria.extend(criterion.clone().map(|c| (at, c)));
+    };
+    // What the slicer filters is saved with the table only while its filter buttons are on.
+    t.filter_button = true;
+    let af = sh.autofilter.get_or_insert_with(|| AutoFilter { range, criteria: std::mem::take(&mut t.filter) });
+    let col = t.range.start.col.saturating_add(at);
+    if (af.range.start.row, af.range.end.row) == (range.start.row, range.end.row) && col >= af.range.start.col {
+        set(&mut af.criteria, col - af.range.start.col);
+        if col > af.range.end.col {
+            // Beside the AutoFilter's columns: a file keeps it with the table.
+            set(&mut t.filter, at);
+        } else {
+            t.filter.retain(|(o, _)| *o != at);
+        }
+        apply_filter(wb, sheet);
+        return;
+    }
+    set(&mut t.filter, at);
+    let (criteria, other) = (t.filter.clone(), af.clone());
+    apply_criteria_range(wb, sheet, range, &criteria);
+    // The rows both have stay hidden when the AutoFilter leaves them out.
+    let failing: Vec<u32> = wb.sheet(sheet).map_or_else(Vec::new, |sh| {
+        let prepared = PreparedFilter::new(sh, other.range, &other.criteria);
+        let first = prepared.range.start.row.saturating_add(1).max(range.start.row.saturating_add(1));
+        (first..=prepared.range.end.row.min(range.end.row)).filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
+    });
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for row in failing {
+        sh.rows.entry(row).or_default().hidden = true;
+    }
+}
+
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {

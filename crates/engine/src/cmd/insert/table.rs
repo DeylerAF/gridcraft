@@ -306,7 +306,11 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
     }
     edit(s, |cx| {
         let old = cx.wb.sheet(si).and_then(|sh| sh.tables.get(ti)).map(|t| t.name.clone()).unwrap_or_default();
-        if let Some(t) = cx.sheet_mut(si)?.tables.get_mut(ti) {
+        let sh = cx.sheet_mut(si)?;
+        if let Some(t) = sh.tables.get_mut(ti) {
+            for sl in sh.slicers.iter_mut().filter(|sl| sl.table.eq_ignore_ascii_case(&t.name)) {
+                sl.table = name.clone();
+            }
             t.name = name.clone();
         }
         // Every reference to the table follows the rename. A bare name that is also a defined
