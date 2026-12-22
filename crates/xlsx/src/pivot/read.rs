@@ -98,6 +98,22 @@ impl CachesIn {
         CachesIn { by_id, parsed: HashMap::new(), next_id: 1, connections: HashMap::new() }
     }
 
+    /// The name and the shared item captions of a database field of the cache with id `cache_id`, for a
+    /// PivotTable slicer, which names its items by index. `None` when no such cache or field is read.
+    pub fn field_items(&mut self, cx: &mut Ctx<'_>, cache_id: u32, field: &str) -> Option<(String, Vec<String>)> {
+        let part = self.by_id.get(&cache_id)?.clone();
+        let cache = match self.parsed.get(&part) {
+            Some(c) => c.clone(),
+            None => {
+                let c = read_cache(cx, &part, "", &self.connections);
+                self.parsed.insert(part.clone(), c.clone());
+                c
+            }
+        }?;
+        let f = cache.fields.iter().find(|f| f.database && f.name.eq_ignore_ascii_case(field))?;
+        Some((f.name.clone(), f.labels().to_vec()))
+    }
+
     /// Reads the ids of the workbook's data connections (`xl/connections.xml`), which caches on a
     /// connection or the Data Model name by `connectionId`.
     pub fn read_connections(&mut self, cx: &mut Ctx<'_>, wb_rels: &[crate::package::Rel]) {

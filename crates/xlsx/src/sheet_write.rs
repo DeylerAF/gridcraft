@@ -197,7 +197,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     push_fragment_kids(&mut part.root, &rules_frag);
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
-    let slicers = crate::slicers::named(sheet, &wb.names, out);
+    let slicers = crate::slicers::named(wb, sheet, out);
     part.features.drawing = write_sheet_drawing_rel(wb, si, sheet, &slicers, &mut rels, out);
     let (legacy_rid, notes_frag) = write_sheet_notes_frag(sheet, si, &kept, &mut rels, out);
     part.features.legacy_drawing = legacy_rid;
