@@ -3840,7 +3840,7 @@ fn plant_python(t: &mut T, at: &str, cached: Value, result: Value) -> (usize, Ce
     use gridcraft_model::python::{PyCode, PyOutput};
     let output = PyOutput { value: result, type_name: "list".into(), preview: String::new(), convertible: true };
     let py = PyCode { output: Some(output), ..PyCode::new("[5, 6]") };
-    let cell = Cell { value: cached, formula: None, style: gridcraft_model::StyleId::default(), py: Some(std::sync::Arc::new(py)) };
+    let cell = Cell { value: cached, formula: None, style: gridcraft_model::StyleId::default(), py: Some(std::sync::Arc::new(py)), rich: None };
     t.wb.sheet_mut(0).unwrap().cells.set(c(at), cell);
     (0, c(at))
 }

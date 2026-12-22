@@ -184,7 +184,7 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
         for (c, _) in src.cells.iter_range(*a) {
             let Some(to) = c.offset(dr, dc) else { continue };
             let style = src.cell(c).map(|x| x.style).unwrap_or_default();
-            dst.set_cell(to, Cell { value: src.value(c), formula: None, style, py: None });
+            dst.set_cell(to, Cell { value: src.value(c), formula: None, style, py: None, rich: None });
             if let Some(picture) = src.cell_pictures.get(&c) {
                 dst.cell_pictures.insert(to, picture.clone());
             }
@@ -193,7 +193,7 @@ fn slide_together(wb: &gridcraft_model::Workbook, sheet: usize, areas: &[RangeRe
     for c in src.spill.keys().copied() {
         let Some(to) = moved(c) else { continue };
         let style = src.cell(c).map(|x| x.style).unwrap_or_default();
-        dst.set_cell(to, Cell { value: src.value(c), formula: None, style, py: None });
+        dst.set_cell(to, Cell { value: src.value(c), formula: None, style, py: None, rich: None });
         if let Some(picture) = src.cell_pictures.get(&c) {
             dst.cell_pictures.insert(to, picture.clone());
         }
