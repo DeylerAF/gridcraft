@@ -236,7 +236,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     let uri = gd.attr("uri").unwrap_or("");
                     if uri == crate::slicers::GRAPHIC_URI {
                         if let Some(name) = gd.child("slicer").and_then(|s| s.attr("name")) {
-                            cx.slicers.frames.push((name.to_string(), anchor));
+                            cx.slicers.frames.push(crate::slicers::SlicerFrame { name: name.to_string(), anchor, below: cx.next_id });
                         }
                         continue;
                     }
@@ -307,9 +307,6 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     Ok(())
 }
 
-/// Reads a group, SmartArt, OLE object, linked picture or other graphic frame as a kept object,
-/// and records it: the sheet shows its pieces, and its XML and parts are kept for the save (with
-/// `span`, the element as the part wrote it).
 /// The branch of an object's `mc:AlternateContent` that is read: its Choice when that holds a frame,
 /// a picture or an equation (a picture's own image is in the Choice), else its Fallback.
 fn object_branch(alt: &El) -> Option<&El> {
@@ -322,6 +319,9 @@ fn object_branch(alt: &El) -> Option<&El> {
         .or_else(|| alt.child("Fallback"))
 }
 
+/// Reads a group, SmartArt, OLE object, linked picture or other graphic frame as a kept object,
+/// and records it: the sheet shows its pieces, and its XML and parts are kept for the save (with
+/// `span`, the element as the part wrote it).
 fn read_kept(
     cx: &mut Ctx<'_>,
     part: &str,

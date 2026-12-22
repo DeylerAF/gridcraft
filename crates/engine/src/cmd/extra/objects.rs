@@ -1,4 +1,4 @@
-use gridcraft_model::ObjKind;
+use gridcraft_model::{ObjKind, ObjRef};
 
 use super::chart::format_series;
 use super::{
@@ -62,34 +62,12 @@ pub(super) fn arrange(s: &mut Session, p: &Json, forward: bool) -> Result<Json> 
     let extreme = bool_param(p, "toFront").or(bool_param(p, "toBack")).unwrap_or(false);
     let si = s.doc()?.wb.active_sheet();
     crate::cmd::controls::check_objects_unlocked(s, si, kind, &[id])?;
-    fn reorder<T>(v: &mut Vec<T>, i: usize, forward: bool, extreme: bool) {
-        if i >= v.len() {
-            return;
-        }
-        let item = v.remove(i);
-        let j = match (forward, extreme) {
-            (true, true) => v.len(),
-            (false, true) => 0,
-            (true, false) => (i + 1).min(v.len()),
-            (false, false) => i.saturating_sub(1),
-        };
-        v.insert(j, item);
-    }
     edit(s, |cx| {
-        let sh = cx.sheet_mut(si)?;
         // An id that is not an object of this kind is an error, so a stale id, or a shape's id
         // given as an equation, never reorders something else or succeeds silently.
-        let found = match kind {
-            ObjKind::Chart => sh.charts.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.charts, i, forward, extreme)),
-            ObjKind::Image => sh.images.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.images, i, forward, extreme)),
-            ObjKind::Slicer => sh.slicers.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.slicers, i, forward, extreme)),
-            ObjKind::Shape | ObjKind::Equation => {
-                sh.shapes.iter().position(|c| c.id == id && shape_is(kind, c)).map(|i| reorder(&mut sh.shapes, i, forward, extreme))
-            }
-            ObjKind::Control => sh.controls.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.controls, i, forward, extreme)),
-            ObjKind::Kept => sh.kept_objects.iter().position(|c| c.id == id).map(|i| reorder(&mut sh.kept_objects, i, forward, extreme)),
-        };
-        found.ok_or_else(|| bad("arrange", "no such object"))?;
+        if !cx.sheet_mut(si)?.restack(ObjRef::new(kind, id), forward, extreme) {
+            return Err(bad("arrange", "no such object"));
+        }
         Ok(Json::Null)
     })
 }
@@ -98,31 +76,22 @@ pub(super) fn selection_pane(s: &mut Session, _: &Json) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
     let mut v = Vec::new();
-    for c in &sh.shapes {
-        let kind = if c.kind == ShapeKind::Equation { "equation" } else { "shape" };
-        v.push(json!({"kind": kind, "id": c.id, "name": format!("{:?} {}", c.kind, c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
-    }
-    // Kept objects (groups, SmartArt, OLE objects) paint with the shapes; their names are the file's.
-    for c in &sh.kept_objects {
-        let name = if c.name.is_empty() { format!("{:?} {}", c.kind, c.id) } else { c.name.clone() };
-        v.push(json!({"kind": "kept", "id": c.id, "name": name, "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
-    }
-    for c in &sh.images {
-        v.push(json!({"kind": "image", "id": c.id, "name": format!("Picture {}", c.id), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
-    }
-    for c in &sh.charts {
-        v.push(json!({"kind": "chart", "id": c.id, "name": format!("Chart {}", c.id), "title": c.title, "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
-    }
-    // Slicers paint above the other objects.
-    for c in &sh.slicers {
-        let name = if c.caption.is_empty() { &c.column } else { &c.caption };
-        v.push(json!({"kind": "slicer", "id": c.id, "name": name, "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}));
-    }
-    // Form controls paint above everything else.
-    for c in &sh.controls {
-        v.push(
-            json!({"kind": "control", "id": c.id, "name": c.display_name(), "at": c.anchor.cell.a1(), "anchorMode": anchor_mode_name(c.anchor.mode)}),
-        );
+    for (o, i) in sh.stacked() {
+        let Some(anchor) = sh.object_anchor(o) else { continue };
+        let name = match o.kind {
+            ObjKind::Shape | ObjKind::Equation => sh.shapes.get(i).map(|c| format!("{:?} {}", c.kind, c.id)),
+            // A kept object (a group, SmartArt, an OLE object) has the file's name.
+            ObjKind::Kept => sh.kept_objects.get(i).map(|c| if c.name.is_empty() { format!("{:?} {}", c.kind, c.id) } else { c.name.clone() }),
+            ObjKind::Image => Some(format!("Picture {}", o.id)),
+            ObjKind::Chart => Some(format!("Chart {}", o.id)),
+            ObjKind::Slicer => sh.slicers.get(i).map(|c| if c.caption.is_empty() { c.column.clone() } else { c.caption.clone() }),
+            ObjKind::Control => sh.controls.get(i).map(|c| c.display_name().to_string()),
+        };
+        let mut item = json!({"kind": o.kind.name(), "id": o.id, "name": name, "at": anchor.cell.a1(), "anchorMode": anchor_mode_name(anchor.mode)});
+        if let (ObjKind::Chart, Some(chart)) = (o.kind, sh.charts.get(i)) {
+            item["title"] = json!(chart.title);
+        }
+        v.push(item);
     }
     Ok(Json::Array(v))
 }

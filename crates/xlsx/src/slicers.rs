@@ -62,7 +62,15 @@ pub struct SlicersIn {
     /// The current sheet's tables: the id in the file, the name, and the columns' ids and names.
     pub tables: Vec<SheetTable>,
     /// The current sheet's slicer frames, by the name of the slicer.
-    pub frames: Vec<(String, Anchor)>,
+    pub frames: Vec<SlicerFrame>,
+}
+
+/// The place of a slicer in its sheet's drawing.
+pub struct SlicerFrame {
+    pub name: String,
+    pub anchor: Anchor,
+    /// The id the next object of the drawing takes: the slicer lies below that object.
+    pub below: u32,
 }
 
 /// A PivotTable slicer's cache as it was read.
@@ -130,14 +138,16 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
     let tables = std::mem::take(&mut cx.slicers.tables);
     let mut frames = std::mem::take(&mut cx.slicers.frames);
     let mut skipped = 0usize;
+    // Where each slicer lies among the objects of the drawing, which were read before.
+    let mut lies: HashMap<u32, u32> = HashMap::new();
     for rel in rels.iter().filter(|r| r.kind == "slicer" && !r.external) {
         let Ok(Some(x)) = cx.optional_xml(&rel.target) else { continue };
         for el in x.kids("slicer") {
             let cache = el.attr("cache").unwrap_or("").to_lowercase();
             let name = el.attr("name").unwrap_or("");
-            let frame = frames.iter().position(|(n, _)| n.eq_ignore_ascii_case(name)).map(|i| frames.swap_remove(i).1);
+            let frame = frames.iter().position(|f| f.name.eq_ignore_ascii_case(name)).map(|i| frames.remove(i));
             if let Some(pivot) = cx.slicers.pivot_caches.get(&cache).cloned() {
-                let Some(anchor) = frame else {
+                let Some(SlicerFrame { anchor, below, .. }) = frame else {
                     skipped += 1;
                     continue;
                 };
@@ -146,6 +156,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
                     continue;
                 }
                 let id = cx.next_object_id();
+                lies.insert(id, below);
                 sheet.slicers.push(Slicer {
                     id,
                     table: String::new(),
@@ -163,7 +174,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
                 let (_, table, columns) = tables.iter().find(|(id, ..)| id == table)?;
                 Some((table.clone(), columns.iter().find(|(id, _)| id == column)?.1.clone()))
             });
-            let (Some((table, column)), Some(anchor)) = (linked, frame) else {
+            let (Some((table, column)), Some(SlicerFrame { anchor, below, .. })) = (linked, frame) else {
                 skipped += 1;
                 continue;
             };
@@ -173,8 +184,10 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
             }
             let selected = selection(sheet, &table, &column);
             cx.slicers.used.insert(cache);
+            let id = cx.next_object_id();
+            lies.insert(id, below);
             sheet.slicers.push(Slicer {
-                id: cx.next_object_id(),
+                id,
                 table,
                 pivot: None,
                 caption: el.attr("caption").map_or_else(|| column.clone(), decode_xstring),
@@ -187,6 +200,18 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
     }
     if skipped > 0 {
         cx.warn(format!("{skipped} slicer(s) of a PivotTable or of a table on another sheet were skipped"));
+    }
+    stack(sheet, &lies);
+}
+
+/// Puts the slicers of a sheet where the drawing has them among its objects. The others lie in the
+/// order of their ids; a slicer, read after them, has a larger one. `lies` has the id of the first
+/// object above each slicer.
+fn stack(sheet: &mut Sheet, lies: &HashMap<u32, u32>) {
+    let mut order: Vec<u32> = sheet.stacked().into_iter().map(|(o, _)| o.id).collect();
+    if order.iter().any(|id| !lies.contains_key(id) && lies.values().any(|below| below <= id)) {
+        order.sort_by_key(|id| lies.get(id).map_or((*id, 1, *id), |below| (*below, 0, *id)));
+        sheet.set_stacking(order);
     }
 }
 

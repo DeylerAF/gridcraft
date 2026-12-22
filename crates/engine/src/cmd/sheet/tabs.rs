@@ -194,23 +194,21 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             if ids.len() < count {
                 return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
             }
-            let mut ids = ids.into_iter();
-            let mut fresh = || ids.next().unwrap_or(u32::MAX);
-            sh.charts.iter_mut().for_each(|o| o.id = fresh());
-            let mut moved: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            // In the order they lie in, so that the copies lie the same way.
+            let moved: std::collections::HashMap<u32, u32> = sh.stacked().into_iter().map(|(o, _)| o.id).zip(ids).collect();
             let targets = sh
-                .images
+                .charts
                 .iter_mut()
                 .map(|o| &mut o.id)
+                .chain(sh.images.iter_mut().map(|o| &mut o.id))
                 .chain(sh.shapes.iter_mut().map(|o| &mut o.id))
-                .chain(sh.kept_objects.iter_mut().map(|o| &mut o.id));
+                .chain(sh.kept_objects.iter_mut().map(|o| &mut o.id))
+                .chain(sh.slicers.iter_mut().map(|o| &mut o.id))
+                .chain(sh.controls.iter_mut().map(|o| &mut o.id));
             for id in targets {
-                let new = fresh();
-                moved.insert(*id, new);
-                *id = new;
+                *id = moved.get(id).copied().unwrap_or(u32::MAX);
             }
-            sh.slicers.iter_mut().for_each(|o| o.id = fresh());
-            sh.controls.iter_mut().for_each(|o| o.id = fresh());
+            sh.stacking.clear();
             let objects: Vec<gridcraft_model::PreservedObject> = file_objects
                 .into_iter()
                 .filter_map(|mut k| {

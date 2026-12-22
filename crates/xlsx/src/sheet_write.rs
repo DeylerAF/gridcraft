@@ -1,6 +1,6 @@
 //! Writing worksheet parts and the parts they own (tables, comments, drawings, charts).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_xlsx::{
@@ -536,7 +536,8 @@ fn write_sheet_drawing_rel(
     // `objs`, which borrows them.
     let pieces: Vec<Vec<KeptShown>> =
         sheet.kept_objects.iter().map(|k| if kept_kept(sheet, k).is_some() { vec![] } else { sheet.kept_display(k) }).collect();
-    let mut objs: Vec<Obj<'_>> = vec![];
+    // Each with the id of the sheet's object it is or is a piece of.
+    let mut objs: Vec<(u32, Obj<'_>)> = vec![];
     for img in &sheet.images {
         if img.data.is_empty() {
             continue;
@@ -552,9 +553,9 @@ fn write_sheet_drawing_rel(
                 if let Some(own) = &k.picture_rel {
                     rels.insert(own.clone(), rid);
                 }
-                objs.push(Obj::Kept(KeptObj { object: k, anchor: &img.anchor, rels }));
+                objs.push((img.id, Obj::Kept(KeptObj { object: k, anchor: &img.anchor, rels })));
             }
-            None => objs.push(Obj::Image(img, rid)),
+            None => objs.push((img.id, Obj::Image(img, rid))),
         }
     }
     for ch in &sheet.charts {
@@ -581,22 +582,22 @@ fn write_sheet_drawing_rel(
                 }
             }
         };
-        objs.push(Obj::Chart(ch, rid));
+        objs.push((ch.id, Obj::Chart(ch, rid)));
     }
     for sh in &sheet.shapes {
         match crate::passthrough::kept_object(sheet, sh.id, DrawingObject::Shape(Box::new(sh.clone()))) {
             Some(k) => {
                 let rels = crate::passthrough::write_kept_object(k, &mut drels, out);
-                objs.push(Obj::Kept(KeptObj { object: k, anchor: &sh.anchor, rels }));
+                objs.push((sh.id, Obj::Kept(KeptObj { object: k, anchor: &sh.anchor, rels })));
             }
-            None => objs.push(Obj::Shape(sh)),
+            None => objs.push((sh.id, Obj::Shape(sh))),
         }
     }
     for (k, shown) in sheet.kept_objects.iter().zip(&pieces) {
         match kept_kept(sheet, k) {
             Some(p) => {
                 let rels = crate::passthrough::write_kept_object(p, &mut drels, out);
-                objs.push(Obj::Kept(KeptObj { object: p, anchor: &k.anchor, rels }));
+                objs.push((k.id, Obj::Kept(KeptObj { object: p, anchor: &k.anchor, rels })));
             }
             None => {
                 for piece in shown {
@@ -606,18 +607,22 @@ fn write_sheet_drawing_rel(
                             out.default_type(ext, image_content_type(ext));
                             let file = out.image_part(ext, &img.data);
                             let rid = drels.add("image", &format!("../media/{file}"));
-                            objs.push(Obj::Image(img, rid));
+                            objs.push((k.id, Obj::Image(img, rid)));
                         }
                         KeptShown::Image(_) => {}
-                        KeptShown::Shape(sh) => objs.push(Obj::Shape(sh)),
+                        KeptShown::Shape(sh) => objs.push((k.id, Obj::Shape(sh))),
                     }
                 }
             }
         }
     }
     for s in slicers {
-        objs.push(Obj::Slicer(s.slicer, &s.name));
+        objs.push((s.slicer.id, Obj::Slicer(s.slicer, &s.name)));
     }
+    // A drawing lists its objects from back to front.
+    let place: HashMap<u32, usize> = sheet.stacked().into_iter().enumerate().map(|(at, (o, _))| (o.id, at)).collect();
+    objs.sort_by_key(|(id, _)| place.get(id).copied().unwrap_or(usize::MAX));
+    let objs: Vec<Obj<'_>> = objs.into_iter().map(|(_, object)| object).collect();
     out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_drawing(sheet, &wb.theme, &objs).into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());

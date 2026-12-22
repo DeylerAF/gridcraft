@@ -97,6 +97,40 @@ fn selection_pane_lists_and_stacks_slicers() {
     assert_eq!(sheet(&s, 0).slicers.first().map(|c| c.id), Some(second));
 }
 
+/// One step forward or back passes the next object of any kind, a form control stays above them all,
+/// and a copied sheet keeps the order.
+#[test]
+fn arranging_passes_objects_of_every_kind() {
+    let mut s = s();
+    let [chart, image, shape, slicer, equation, control] = every_kind(&mut s);
+    let order = |s: &Session, i: usize| -> Vec<ObjRef> { sheet(s, i).stacked().into_iter().map(|(o, _)| o).collect() };
+    assert_eq!(order(&s, 0), [chart, image, shape, slicer, equation, control], "in the order they were made");
+    let at = |o: ObjRef, extra: serde_json::Value| {
+        let mut p = json!({"kind": o.kind.name(), "id": o.id});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        p
+    };
+    s.execute("arrange.bringForward", at(chart, json!({}))).unwrap();
+    assert_eq!(order(&s, 0), [image, chart, shape, slicer, equation, control]);
+    s.execute("arrange.sendBackward", at(slicer, json!({"toBack": true}))).unwrap();
+    assert_eq!(order(&s, 0), [slicer, image, chart, shape, equation, control]);
+    s.execute("arrange.bringForward", at(image, json!({"toFront": true}))).unwrap();
+    assert_eq!(order(&s, 0), [slicer, chart, shape, equation, image, control], "a form control stays above");
+    let listed = s.execute("arrange.selectionPane", json!({})).unwrap();
+    let ids: Vec<u64> = listed.as_array().unwrap().iter().map(|o| o["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, order(&s, 0).iter().map(|o| u64::from(o.id)).collect::<Vec<_>>());
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+    let kinds = |i: usize, s: &Session| order(s, i).iter().map(|o| o.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(1, &s), kinds(0, &s), "the copy lies the same way");
+    // A saved file lists them in this order, and a slicer between two others stays there.
+    let (back, _) = crate::io::open_bytes("board.xlsx", &crate::io::save_bytes(&s.doc().unwrap().wb, "board.xlsx").unwrap()).unwrap();
+    let read = |i: usize| back.sheet(i).unwrap().stacked().into_iter().map(|(o, _)| o.kind).collect::<Vec<_>>();
+    assert_eq!(read(0), kinds(0, &s));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(order(&s, 0), [slicer, image, chart, shape, equation, control], "one step to undo");
+}
+
 #[test]
 fn hostile_object_params_are_refused() {
     let mut s = s();

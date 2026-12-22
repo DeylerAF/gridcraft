@@ -1,6 +1,6 @@
 //! Worksheets.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -214,6 +214,11 @@ pub struct Sheet {
     /// take clicks first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<FormControl>,
+    /// The floating objects from back to front, by id, where their ids do not say it (see
+    /// [`Sheet::stacked`]): empty while they lie in the order they were made or read in, set when one
+    /// is brought forward or sent back.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stacking: Vec<u32>,
     /// PivotTables whose output lives on this sheet.
     #[serde(default)]
     pub pivots: Vec<PivotTable>,
@@ -298,6 +303,7 @@ impl Sheet {
             images: vec![],
             shapes: vec![],
             kept_objects: vec![],
+            stacking: vec![],
             sparklines: vec![],
             slicers: vec![],
             controls: vec![],
@@ -445,6 +451,61 @@ impl Sheet {
         {
             Arc::make_mut(preserved).objects.retain(|k| k.id != id);
         }
+    }
+
+    /// Every floating object from back to front, the order they are painted and saved in: those that
+    /// [`Sheet::stacking`] lists in its order, then the others by id, because ids grow with each
+    /// object read or made. Form controls lie above all the others. The index is the object's in the
+    /// list of its kind (an equation's in `shapes`).
+    pub fn stacked(&self) -> Vec<(ObjRef, usize)> {
+        let place: HashMap<u32, usize> = self.stacking.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+        let shape = |s: &Shape| if s.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };
+        let mut out: Vec<(ObjRef, usize)> = vec![];
+        out.extend(self.images.iter().enumerate().map(|(i, o)| (ObjRef::new(ObjKind::Image, o.id), i)));
+        out.extend(self.shapes.iter().enumerate().map(|(i, o)| (ObjRef::new(shape(o), o.id), i)));
+        out.extend(self.kept_objects.iter().enumerate().map(|(i, o)| (ObjRef::new(ObjKind::Kept, o.id), i)));
+        out.extend(self.charts.iter().enumerate().map(|(i, o)| (ObjRef::new(ObjKind::Chart, o.id), i)));
+        out.extend(self.slicers.iter().enumerate().map(|(i, o)| (ObjRef::new(ObjKind::Slicer, o.id), i)));
+        out.extend(self.controls.iter().enumerate().map(|(i, o)| (ObjRef::new(ObjKind::Control, o.id), i)));
+        out.sort_by_key(|(o, _)| (o.kind == ObjKind::Control, place.get(&o.id).copied().unwrap_or(usize::MAX), o.id));
+        out
+    }
+
+    /// Brings the object `o` one step forward or sends it one step back among all the objects, whatever
+    /// their kind, or with `extreme` in front of or behind them all. A form control moves among the form
+    /// controls. False when there is no such object.
+    pub fn restack(&mut self, o: ObjRef, forward: bool, extreme: bool) -> bool {
+        if !self.has_object(o) {
+            return false;
+        }
+        let stacked = self.stacked();
+        let (mut controls, mut others): (Vec<ObjRef>, Vec<ObjRef>) = stacked.into_iter().map(|(o, _)| o).partition(|o| o.kind == ObjKind::Control);
+        let tier = if o.kind == ObjKind::Control { &mut controls } else { &mut others };
+        let Some(at) = tier.iter().position(|x| x.id == o.id) else { return false };
+        let object = tier.remove(at);
+        let to = match (forward, extreme) {
+            (true, true) => tier.len(),
+            (false, true) => 0,
+            (true, false) => (at + 1).min(tier.len()),
+            (false, false) => at.saturating_sub(1),
+        };
+        tier.insert(to, object);
+        self.set_stacking(others.into_iter().chain(controls).map(|o| o.id).collect());
+        true
+    }
+
+    /// Sets the order of the floating objects, by id from back to front ([`Sheet::stacking`]), and
+    /// puts the list of each kind in it.
+    pub fn set_stacking(&mut self, order: Vec<u32>) {
+        self.stacking = order;
+        let place: HashMap<u32, usize> = self.stacking.iter().enumerate().map(|(at, id)| (*id, at)).collect();
+        let key = |id: u32| (place.get(&id).copied().unwrap_or(usize::MAX), id);
+        self.images.sort_by_key(|o| key(o.id));
+        self.shapes.sort_by_key(|o| key(o.id));
+        self.kept_objects.sort_by_key(|o| key(o.id));
+        self.charts.sort_by_key(|o| key(o.id));
+        self.slicers.sort_by_key(|o| key(o.id));
+        self.controls.sort_by_key(|o| key(o.id));
     }
 
     /// Every floating object's anchor in a fixed order (charts, images, shapes, slicers, controls,
@@ -827,6 +888,45 @@ fn line_at(pos: f64, default: f64, custom: &BTreeMap<u32, LineInfo>, max: u32) -
 mod tests {
     use super::*;
     use crate::cell::Formula;
+
+    /// Objects lie in the order of their ids, whatever their kinds, until one is moved; a new one
+    /// goes on top, and form controls stay above all the others.
+    #[test]
+    fn objects_lie_in_one_order_across_kinds() {
+        let image = |id| Image { id, anchor: Anchor::default(), data: Arc::new(vec![]), mime: String::new(), alt: String::new() };
+        let slicer = |id| Slicer {
+            id,
+            table: String::new(),
+            pivot: None,
+            column: String::new(),
+            caption: String::new(),
+            anchor: Anchor::default(),
+            selected: None,
+            columns: 1,
+        };
+        let mut s = Sheet::new("S");
+        s.slicers = vec![slicer(1), slicer(4)];
+        s.images = vec![image(2), image(3)];
+        let ids = |s: &Sheet| s.stacked().into_iter().map(|(o, _)| o.id).collect::<Vec<_>>();
+        assert_eq!(ids(&s), [1, 2, 3, 4]);
+        let first = ObjRef::new(ObjKind::Slicer, 1);
+        assert!(s.restack(first, true, false));
+        assert_eq!(ids(&s), [2, 1, 3, 4], "one step forward passes the picture above it");
+        assert!(s.restack(first, true, true));
+        assert_eq!(ids(&s), [2, 3, 4, 1]);
+        assert_eq!(s.slicers.iter().map(|c| c.id).collect::<Vec<_>>(), [4, 1], "the list of its kind follows");
+        assert_eq!(s.stacked().last(), Some(&(first, 1)), "with its place in that list");
+        assert!(s.restack(first, true, false), "in front already");
+        assert_eq!(ids(&s), [2, 3, 4, 1]);
+        s.images.push(image(9));
+        assert_eq!(ids(&s), [2, 3, 4, 1, 9], "a new object goes on top");
+        assert!(s.restack(ObjRef::new(ObjKind::Image, 9), false, true));
+        assert_eq!(ids(&s), [9, 2, 3, 4, 1]);
+        s.slicers.retain(|c| c.id != 4);
+        assert_eq!(ids(&s), [9, 2, 3, 1], "an id that is gone is passed over");
+        assert!(!s.restack(ObjRef::new(ObjKind::Slicer, 4), true, true));
+        assert!(!s.restack(ObjRef::new(ObjKind::Slicer, 2), true, true), "a picture's id is not a slicer's");
+    }
 
     /// `LineIndex::visible` lists exactly the lines a line-by-line size check shows, for hidden
     /// runs at the start, in the middle and up to the end of the axis, custom sizes (zero and
