@@ -171,3 +171,27 @@ fn a_copied_sheet_keeps_the_runs() {
     s.execute("sheet.move", json!({"to": 1, "copy": true})).unwrap();
     assert_eq!(bold_of(&runs_on(&s, 1, "A1").expect("copy has runs")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
 }
+
+#[test]
+fn copy_as_html_and_a_saved_page_wrap_each_formatted_run_in_a_span() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("a<", false), ("b", true)]);
+    let out = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = out["html"].as_str().expect("copy as html");
+    assert!(html.contains("a&lt;<span style=\"font-weight:bold;\">b</span>"), "{html}");
+    let page = crate::io::to_html(&s.doc().expect("doc").wb, 0).expect("page");
+    assert!(page.contains("a&lt;<span style=\"font-weight:bold;\">b</span>"), "{page}");
+}
+
+#[test]
+fn a_run_span_states_only_the_formats_that_differ_from_the_cell() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("x", false), ("y", true)]);
+    s.execute("home.italic", json!({"range": "A1", "on": true})).unwrap();
+    let out = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = out["html"].as_str().expect("copy as html");
+    // The cell is italic now, so its cell carries the italic and the bold run's span
+    // states only its bold.
+    assert!(html.contains("font-style:italic;"), "{html}");
+    assert!(html.contains("x<span style=\"font-weight:bold;\">y</span>"), "{html}");
+}

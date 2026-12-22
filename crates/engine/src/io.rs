@@ -715,6 +715,98 @@ fn esc_within(s: &str, limit: usize) -> Option<String> {
     Some(out)
 }
 
+/// Writes the text of cell `c` into its `<td>`: the shown `text`, escaped, and each run that has a
+/// format of its own in a `<span>` that states only what differs from the cell's font. The runs
+/// are used only when they join to the shown text (see `display::rich_runs`). `breaks` turns line
+/// breaks into `<br>` (the clipboard does, a saved web page does not).
+fn write_cell_text(out: &mut impl std::fmt::Write, wb: &Workbook, sh: &Sheet, c: CellRef, text: &str, breaks: bool) -> std::fmt::Result {
+    let base = wb.styles.get(sh.style_id(c)).font.clone();
+    let runs = crate::display::rich_runs(wb, sh, c, None).filter(|runs| runs.iter().any(|r| r.font.as_ref() != Some(&base)));
+    let Some(runs) = runs else {
+        return write_escaped(out, text, breaks);
+    };
+    for r in &runs {
+        let css = r.font.as_ref().map(|f| run_css(f, &base, wb)).unwrap_or_default();
+        if css.is_empty() {
+            write_escaped(out, &r.text, breaks)?;
+        } else {
+            write!(out, "<span style=\"{css}\">")?;
+            write_escaped(out, &r.text, breaks)?;
+            out.write_str("</span>")?;
+        }
+    }
+    Ok(())
+}
+
+/// The escaped text, with line breaks as `<br>` when `breaks` is set.
+fn write_escaped(out: &mut impl std::fmt::Write, text: &str, breaks: bool) -> std::fmt::Result {
+    if !breaks {
+        return out.write_str(&esc(text));
+    }
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '&' => out.write_str("&amp;")?,
+            '<' => out.write_str("&lt;")?,
+            '>' => out.write_str("&gt;")?,
+            '"' => out.write_str("&quot;")?,
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.write_str("<br>")?;
+            }
+            '\n' => out.write_str("<br>")?,
+            _ => out.write_char(ch)?,
+        }
+    }
+    Ok(())
+}
+
+/// The CSS of one run: only the formats that differ from the cell's own font. The font name keeps
+/// letters, digits, spaces and a few marks, so nothing in it can close the attribute.
+fn run_css(f: &gridcraft_model::Font, base: &gridcraft_model::Font, wb: &Workbook) -> String {
+    use gridcraft_model::{Underline, VertAlign};
+    let mut css = String::new();
+    if f.bold != base.bold {
+        css.push_str(if f.bold { "font-weight:bold;" } else { "font-weight:normal;" });
+    }
+    if f.italic != base.italic {
+        css.push_str(if f.italic { "font-style:italic;" } else { "font-style:normal;" });
+    }
+    if f.underline != base.underline || f.strike != base.strike {
+        let mut deco = Vec::new();
+        if f.underline != Underline::None {
+            deco.push("underline");
+        }
+        if f.strike {
+            deco.push("line-through");
+        }
+        let _ = write!(css, "text-decoration:{};", if deco.is_empty() { "none".to_string() } else { deco.join(" ") });
+    }
+    if f.color != base.color
+        && let Some(h) = f.color.hex(&wb.theme)
+    {
+        let _ = write!(css, "color:{h};");
+    }
+    if f.vert != base.vert {
+        let v = match f.vert {
+            VertAlign::Superscript => "super",
+            VertAlign::Subscript => "sub",
+            VertAlign::Baseline => "baseline",
+        };
+        let _ = write!(css, "vertical-align:{v};");
+    }
+    if f.size != base.size {
+        let _ = write!(css, "font-size:{}pt;", f.size);
+    }
+    let name: String = f.name.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect();
+    if f.name != base.name && !name.is_empty() {
+        let _ = write!(css, "font-family:'{name}';");
+    }
+    css
+}
+
 fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef, dir: CellDir) -> String {
     let st = wb.styles.get(sh.style_id(c));
     let mut css = String::new();
@@ -848,24 +940,7 @@ pub(crate) fn range_html(wb: &Workbook, sheet: usize, r: RangeRef, plain_text: &
             let dir = CellDir::of(sh, c, &text);
             let css = html_cell_css(wb, sh, c, dir);
             write!(out, "<td style=\"border:1px solid #d4d4d4;padding:2px 4px;white-space:pre-wrap;{css}\"{}{span}>", dir.attr()).ok()?;
-            let mut chars = text.chars().peekable();
-            while let Some(ch) = chars.next() {
-                match ch {
-                    '&' => out.write_str("&amp;"),
-                    '<' => out.write_str("&lt;"),
-                    '>' => out.write_str("&gt;"),
-                    '"' => out.write_str("&quot;"),
-                    '\r' => {
-                        if chars.peek() == Some(&'\n') {
-                            chars.next();
-                        }
-                        out.write_str("<br>")
-                    }
-                    '\n' => out.write_str("<br>"),
-                    _ => out.write_char(ch),
-                }
-                .ok()?;
-            }
+            write_cell_text(&mut out, wb, sh, c, &text, true).ok()?;
             out.write_str("</td>").ok()?;
         }
         out.write_str("</tr>").ok()?;
@@ -1005,9 +1080,12 @@ pub fn to_html(wb: &Workbook, sheet: usize) -> Result<String> {
                         format!(" rowspan=\"{rows}\" colspan=\"{cols}\"")
                     })
                     .unwrap_or_default();
-                // The text is escaped only as far as the page still has room for it.
-                let Some(escaped) = esc_within(&text, HTML_EXPORT_MAX_BYTES.saturating_sub(out.len())) else { return Err(html_too_big()) };
-                let _ = write!(out, "<td style=\"{css}\"{}{span}>{escaped}</td>", dir.attr());
+                // The text is built only as far as the page still has room for it.
+                let mut inner = String::new();
+                if write_cell_text(&mut inner, wb, sh, c, &text, false).is_err() || inner.len() > HTML_EXPORT_MAX_BYTES.saturating_sub(out.len()) {
+                    return Err(html_too_big());
+                }
+                let _ = write!(out, "<td style=\"{css}\"{}{span}>{inner}</td>", dir.attr());
                 if out.len() > HTML_EXPORT_MAX_BYTES {
                     return Err(html_too_big());
                 }
