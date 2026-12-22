@@ -9,6 +9,7 @@ use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Formula, NumFmt, StyleId, StyleTable};
 
 use super::formula::{self, Refused};
+use super::styles::CellStyles;
 use super::xml::{attr, count, displayed_text};
 use super::{MAX_CELL_TEXT, MAX_TEXT, SheetMap};
 use crate::IoError;
@@ -24,6 +25,8 @@ pub(super) struct Counts {
     pub(super) unavailable: u64,
     /// Named expressions, database ranges, validations and conditional formats: not read yet.
     pub(super) unread_blocks: u64,
+    /// Row or column sizes past the line limit, not kept.
+    pub(super) lines_left_out: bool,
 }
 
 /// What the read has taken in and stored so far, against the limits.
@@ -35,12 +38,15 @@ pub(super) struct Budget {
     pub(super) text: u64,
     /// The text of the cells placed, every copy of a repeated cell counted.
     pub(super) placed_text: u64,
+    /// Rows and columns whose size, visibility or outline level is stored.
+    pub(super) lines: u64,
 }
 
 /// The borrows a row's cells need.
 pub(super) struct RowCx<'c> {
     pub(super) map: &'c SheetMap,
     pub(super) wb: &'c mut StyleTable,
+    pub(super) styles: &'c mut CellStyles,
     pub(super) counts: &'c mut Counts,
     pub(super) budget: &'c mut Budget,
 }
@@ -145,7 +151,7 @@ fn read_cell(el: &El, covered: bool, cx: &mut RowCx<'_>) -> Result<Option<Cell>,
         text: text.clone(),
         paragraphs,
         formula: formula_text.clone(),
-        style: style_name,
+        style: style_name.clone(),
         covered,
     };
     let formula = match formula_text.as_deref() {
@@ -168,7 +174,8 @@ fn read_cell(el: &El, covered: bool, cx: &mut RowCx<'_>) -> Result<Option<Cell>,
     if matches!(cell.value, Value::Empty) && cell.formula.is_none() {
         return Ok(None);
     }
-    cell.style = number_style(value_type, raw.as_deref(), cx.wb);
+    let base = cx.styles.id(style_name.as_deref(), cx.wb);
+    cell.style = typed_style(base, value_type, raw.as_deref(), cx.wb);
     Ok(Some(cell))
 }
 
@@ -186,8 +193,9 @@ fn fallback_text(text: &str, raw: Option<&str>, formula: bool) -> String {
     }
 }
 
-/// The number format a typed value carries when it has no style of its own.
-fn number_style(value_type: Option<ValueType>, raw: Option<&str>, wb: &mut StyleTable) -> StyleId {
+/// The style of a typed value: its cell style, with the number format of its type when the cell
+/// style states none.
+fn typed_style(base: StyleId, value_type: Option<ValueType>, raw: Option<&str>, wb: &mut StyleTable) -> StyleId {
     let format = match value_type {
         Some(ValueType::Date) => {
             let with_time = raw.and_then(craft_ods::date_serial).is_some_and(|(_, time)| time);
@@ -198,7 +206,10 @@ fn number_style(value_type: Option<ValueType>, raw: Option<&str>, wb: &mut Style
         Some(ValueType::Currency) => Some("#,##0.00"),
         _ => None,
     };
-    format.map_or(StyleId::DEFAULT, |code| wb.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(code)))
+    match format {
+        Some(code) if wb.get(base).num_fmt.is_general() => wb.derive(base, |s| s.num_fmt = NumFmt::new(code)),
+        _ => base,
+    }
 }
 
 /// The formula of a cell as the engine reads it, or `None` (counted) when it is not read. A

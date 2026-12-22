@@ -5,16 +5,20 @@
 mod cell;
 mod content;
 pub(crate) mod formula;
+mod styles;
 mod xml;
 
 use std::io::{Cursor, Read};
 
+use craft_xml::{Canonical, Doctype, El, Options as XmlOptions};
 use gridcraft_model::Workbook;
 
 use crate::package::MAX_ENTRIES;
 use crate::{IoError, ReadReport};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
+/// Rows and columns whose size, visibility or outline level one read keeps, over all sheets.
+const MAX_LINES: u64 = 1_000_000;
 /// Cells with content one read keeps, over all sheets.
 const MAX_CELLS: u64 = 1_000_000;
 /// Merged ranges one read keeps, over all sheets.
@@ -70,7 +74,8 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     }
     let content = package.read("content.xml").map_err(map_odf)?.ok_or_else(|| IoError::Format("the ODS package has no content.xml".into()))?;
 
-    let ods_names = content::sheet_names(&content)?;
+    let scan = content::scan(&content)?;
+    let ods_names = scan.names;
     if ods_names.is_empty() {
         return Err(IoError::Format("ODS contains no worksheets".into()));
     }
@@ -80,7 +85,11 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     let (finals, renamed) = content::final_names(&ods_names);
     let map = SheetMap::new(&ods_names, &finals);
 
-    let mut reader = content::Reader::new(&finals, &map);
+    let styles_xml = match package.read("styles.xml").map_err(map_odf)? {
+        Some(bytes) => Some(parse_part(&bytes)?),
+        None => None,
+    };
+    let mut reader = content::Reader::new(&finals, &map, styles::CellStyles::new(styles_xml.as_ref(), &scan.styles));
     content::read(&content, &mut reader)?;
     let (wb, mut report) = reader.finish();
     if wb.sheets.is_empty() {
@@ -90,6 +99,14 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         report.warn("Some ODS sheet names were shortened or renamed to valid, unique XLSX sheet names.");
     }
     Ok((wb, report))
+}
+
+/// `styles.xml` as a tree.
+fn parse_part(bytes: &[u8]) -> Result<El, IoError> {
+    let canonical = Canonical::new(craft_odf::NAMESPACES);
+    XmlOptions { doctype: Doctype::Reject, ..XmlOptions::canonical(&canonical).strict() }
+        .parse(bytes)
+        .map_err(|e| IoError::Xml(format!("ODS styles: {e}")))
 }
 
 fn map_odf(e: craft_odf::Error) -> IoError {

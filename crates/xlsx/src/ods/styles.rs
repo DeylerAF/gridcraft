@@ -1,0 +1,206 @@
+//! Cell styles of an ODS document. craft-odf resolves each table-cell style (its parents, the
+//! family defaults and the data style); this maps the properties it states to the model's style
+//! table. A chain of parents that repeats stops at the repeat, which craft-odf does itself.
+
+use std::collections::HashMap;
+
+use craft_odf::style::{Properties, Styles};
+use craft_odf::units;
+use craft_xml::El;
+use gridcraft_model::style::Protection;
+use gridcraft_model::{
+    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, Style, StyleId, StyleTable, Underline, VAlign,
+    VertAlign,
+};
+
+const CELL: &str = "table-cell";
+const TEXT: &str = "style:text-properties";
+const PARA: &str = "style:paragraph-properties";
+const CELL_PROPS: &str = "style:table-cell-properties";
+
+/// The cell styles of the document, each mapped once on first use and interned in the table.
+pub(super) struct CellStyles {
+    styles: Styles,
+    cache: HashMap<String, StyleId>,
+}
+
+impl CellStyles {
+    /// The document's styles: `styles.xml` when there is one, and the font declarations and
+    /// automatic styles of `content`, an `office:document-content` holding only those.
+    pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
+        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
+    }
+
+    /// The style of a cell with the cell style `name`; no name is the default style.
+    pub(super) fn id(&mut self, name: Option<&str>, table: &mut StyleTable) -> StyleId {
+        let Some(name) = name else { return StyleId::DEFAULT };
+        if let Some(id) = self.cache.get(name) {
+            return *id;
+        }
+        let id = table.intern(self.map(name));
+        self.cache.insert(name.to_string(), id);
+        id
+    }
+
+    fn map(&self, name: &str) -> Style {
+        let props = self.styles.resolve(CELL, Some(name));
+        let mut style = Style::default();
+        self.font(&props, &mut style.font);
+        fill(&props, &mut style.fill);
+        style.borders = borders(&props);
+        style.align = alignment(&props);
+        style.protection = protection(&props, style.protection);
+        if let Some(code) = self.data_format(name) {
+            style.num_fmt = NumFmt::new(&code);
+        }
+        style
+    }
+
+    fn font(&self, props: &Properties, font: &mut Font) {
+        match props.get(TEXT, "style:font-name").and_then(|n| self.styles.font(n)) {
+            Some(face) if !face.family.is_empty() => font.name = unquote(&face.family).to_string(),
+            _ => {
+                if let Some(family) = props.get(TEXT, "fo:font-family") {
+                    font.name = unquote(family).to_string();
+                }
+            }
+        }
+        if let Some(size) = props.get(TEXT, "fo:font-size").and_then(units::length_pt) {
+            font.size = size as f32;
+        }
+        font.bold = props.get(TEXT, "fo:font-weight").is_some_and(|w| w == "bold" || w.parse::<u32>().is_ok_and(|n| n >= 600));
+        font.italic = props.get(TEXT, "fo:font-style").is_some_and(|s| matches!(s, "italic" | "oblique"));
+        font.underline = match props.get(TEXT, "style:text-underline-style") {
+            Some("solid") => Underline::Single,
+            Some("double") => Underline::Double,
+            _ => Underline::None,
+        };
+        font.strike = props.get(TEXT, "style:text-line-through-style").is_some_and(|s| s != "none");
+        if let Some(c) = props.get(TEXT, "fo:color").and_then(units::rgb) {
+            font.color = Color::Rgb(c);
+        }
+        font.vert = match props.get(TEXT, "style:text-position") {
+            Some(p) if p.starts_with("super") => VertAlign::Superscript,
+            Some(p) if p.starts_with("sub") => VertAlign::Subscript,
+            _ => VertAlign::Baseline,
+        };
+    }
+
+    /// The width in pixels of the column style `name` (a size of none is the default width).
+    pub(super) fn column_width(&self, name: Option<&str>) -> Option<f32> {
+        let props = self.styles.resolve("table-column", Some(name?));
+        props.get("style:table-column-properties", "style:column-width").and_then(length_px)
+    }
+
+    /// The height in pixels of the row style `name`, and whether the user set it (a row whose
+    /// height is optimal follows its content).
+    pub(super) fn row_height(&self, name: Option<&str>) -> (Option<f32>, bool) {
+        let Some(name) = name else { return (None, false) };
+        let props = self.styles.resolve("table-row", Some(name));
+        let size = props.get("style:table-row-properties", "style:row-height").and_then(length_px);
+        let optimal = props.get("style:table-row-properties", "style:use-optimal-row-height") == Some("true");
+        (size, size.is_some() && !optimal)
+    }
+
+    /// The number format of the first style in the chain of `name` that states a data style.
+    fn data_format(&self, name: &str) -> Option<String> {
+        let data = self.styles.chain(CELL, name).into_iter().find_map(|s| s.data_style.clone())?;
+        self.styles.data_styles().format_code(&data)
+    }
+}
+
+/// A length in pixels at 96 dpi, from a length with a unit (`0.45cm`, `12pt`). Negative and
+/// unreadable lengths are none.
+fn length_px(s: &str) -> Option<f32> {
+    units::length_pt(s).filter(|pt| pt.is_finite() && *pt >= 0.0).map(|pt| (pt * 96.0 / 72.0) as f32)
+}
+
+/// A name or a value without its quotes.
+fn unquote(s: &str) -> &str {
+    s.trim().trim_matches(|c| c == '\'' || c == '"')
+}
+
+fn fill(props: &Properties, fill: &mut Fill) {
+    if let Some(c) = props.get(CELL_PROPS, "fo:background-color").and_then(units::rgb) {
+        fill.pattern = PatternType::Solid;
+        fill.fg = Color::Rgb(c);
+    }
+}
+
+/// The four sides and the diagonals. A side's own border wins over the `fo:border` every side
+/// shares.
+fn borders(props: &Properties) -> Borders {
+    let all = props.get(CELL_PROPS, "fo:border");
+    let side = |name: &str| props.get(CELL_PROPS, name).or(all).map_or_else(BorderLine::default, line);
+    Borders {
+        left: side("fo:border-left"),
+        right: side("fo:border-right"),
+        top: side("fo:border-top"),
+        bottom: side("fo:border-bottom"),
+        diag_down: props.get(CELL_PROPS, "style:diagonal-tl-br").map_or_else(BorderLine::default, line),
+        diag_up: props.get(CELL_PROPS, "style:diagonal-bl-tr").map_or_else(BorderLine::default, line),
+    }
+}
+
+/// One border value (`0.74pt solid #000000`): no line, or a style and a colour.
+fn line(value: &str) -> BorderLine {
+    let b = units::border(value);
+    if b.is_none() {
+        return BorderLine::default();
+    }
+    BorderLine { style: line_style(&b.style, b.width), color: b.color.map_or(Color::Auto, Color::Rgb) }
+}
+
+/// The model's line style for an ODF line style and width. A solid line is thin, medium or
+/// thick by its width; a line that states no width is thin.
+fn line_style(style: &str, width: Option<f64>) -> BorderStyle {
+    match style {
+        "double" => BorderStyle::Double,
+        "dotted" => BorderStyle::Dotted,
+        "dashed" => BorderStyle::Dashed,
+        "dash-dot" => BorderStyle::DashDot,
+        "dash-dot-dot" => BorderStyle::DashDotDot,
+        _ => match width.unwrap_or(0.75) {
+            w if w < 1.25 => BorderStyle::Thin,
+            w if w < 2.25 => BorderStyle::Medium,
+            _ => BorderStyle::Thick,
+        },
+    }
+}
+
+fn alignment(props: &Properties) -> Alignment {
+    let h = match props.get(PARA, "fo:text-align") {
+        Some("start" | "left") => HAlign::Left,
+        Some("center") => HAlign::Center,
+        Some("end" | "right") => HAlign::Right,
+        Some("justify") => HAlign::Justify,
+        _ => HAlign::General,
+    };
+    let v = match props.get(CELL_PROPS, "style:vertical-align") {
+        Some("top") => VAlign::Top,
+        Some("middle") => VAlign::Center,
+        _ => VAlign::Bottom,
+    };
+    let rotation = props
+        .get(CELL_PROPS, "style:rotation-angle")
+        .and_then(|r| r.parse::<f64>().ok())
+        .filter(|r| (-90.0..=90.0).contains(r))
+        .map_or(0, |r| r.round() as i16);
+    Alignment {
+        h,
+        v,
+        wrap: props.get(CELL_PROPS, "fo:wrap-option") == Some("wrap"),
+        shrink: props.get(CELL_PROPS, "style:shrink-to-fit") == Some("true"),
+        rotation,
+        ..Alignment::default()
+    }
+}
+
+/// Cell protection, as the file states it. The attribute name is not verified against a
+/// LibreOffice file yet; without it the model's default (locked, not hidden) stands.
+fn protection(props: &Properties, base: Protection) -> Protection {
+    match props.get(CELL_PROPS, "style:cell-protection") {
+        None => base,
+        Some(p) => Protection { locked: p.contains("protected"), hidden: p.contains("hidden") },
+    }
+}
