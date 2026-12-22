@@ -16,6 +16,7 @@ use super::{mime_for, read_shape};
 use crate::IoError;
 use crate::package::Rel;
 use crate::read::Ctx;
+use crate::tables::EMU_PER_PX;
 use crate::xml::El;
 
 /// The most pieces one kept object shows; the rest are not shown (the object is kept whole).
@@ -54,12 +55,24 @@ pub(super) fn kind_of(obj: &El) -> Option<KeptKind> {
     }
 }
 
+/// The branch of an `mc:AlternateContent` that is read: its Choice when the Choice holds an object
+/// the reader shows (the branch Excel shows), else its Fallback.
+pub(super) fn alternate_branch(alt: &El) -> Option<&El> {
+    alt.child("Choice").filter(|c| choice_is_read(c)).or_else(|| alt.child("Fallback"))
+}
+
+/// Whether a Choice holds an object the reader shows: a shape, connector, picture, group or frame.
+fn choice_is_read(choice: &El) -> bool {
+    choice.children.iter().any(|c| matches!(c.name.as_str(), "sp" | "cxnSp" | "pic" | "grpSp" | "graphicFrame"))
+}
+
 /// Reads the kept object `obj` (of kind `kind`) of drawing part `rels` owner, placed at `anchor`
 /// with workbook id `id`. A piece that cannot be read is left out with a warning.
 pub(super) fn read(cx: &mut Ctx<'_>, part: &str, rels: &[Rel], obj: &El, kind: KeptKind, anchor: Anchor, id: u32) -> Result<Read, IoError> {
     let (drawing, extra) = match kind {
         KeptKind::Group => {
             let mut walk = Walk::new(cx, rels.to_vec());
+            walk.box_emu = (f64::from(anchor.width) * EMU_PER_PX, f64::from(anchor.height) * EMU_PER_PX);
             walk.group(obj, 0)?;
             (walk.finish(part), vec![])
         }
@@ -226,11 +239,30 @@ struct Walk<'x, 'c> {
     pictures: HashMap<String, Arc<[u8]>>,
     picture_bytes: usize,
     truncated: bool,
+    /// The object's anchored box in EMU: the box of the outermost group when it has no transform.
+    box_emu: (f64, f64),
+    /// Whether a group without a transform was read (its pieces then sit in its anchored box).
+    untransformed: bool,
+    /// How many children were not shown, and the name of the first one.
+    skipped: usize,
+    skipped_first: Option<String>,
 }
 
 impl<'x, 'c> Walk<'x, 'c> {
     fn new(cx: &'x mut Ctx<'c>, rels: Vec<Rel>) -> Walk<'x, 'c> {
-        Walk { cx, rels, levels: vec![], pieces: vec![], pictures: HashMap::new(), picture_bytes: 0, truncated: false }
+        Walk {
+            cx,
+            rels,
+            levels: vec![],
+            pieces: vec![],
+            pictures: HashMap::new(),
+            picture_bytes: 0,
+            truncated: false,
+            box_emu: (0.0, 0.0),
+            untransformed: false,
+            skipped: 0,
+            skipped_first: None,
+        }
     }
 
     /// A group and its pieces. Its own level is the object's box when it is the outermost group.
@@ -239,7 +271,13 @@ impl<'x, 'c> Walk<'x, 'c> {
             self.truncated = true;
             return Ok(());
         }
-        let Some(level) = grp.child("grpSpPr").and_then(level_of) else { return Ok(()) };
+        let level = match grp.child("grpSpPr").and_then(level_of) {
+            Some(level) => level,
+            None => {
+                self.untransformed = true;
+                self.plain_level()
+            }
+        };
         self.levels.push(level);
         let done = self.children(grp, depth);
         self.levels.pop();
@@ -257,22 +295,51 @@ impl<'x, 'c> Walk<'x, 'c> {
                 "sp" | "cxnSp" => self.shape(child),
                 "pic" => self.picture(child)?,
                 "grpSp" => self.group(child, depth + 1)?,
-                _ => {}
+                "AlternateContent" => {
+                    if let Some(branch) = alternate_branch(child) {
+                        self.children(branch, depth)?;
+                    }
+                }
+                // The group's own properties and extension lists hold no piece.
+                "nvGrpSpPr" | "grpSpPr" | "extLst" => {}
+                _ => self.skip(child),
             }
         }
         Ok(())
     }
 
+    /// Counts a child that is not shown; `finish` warns about them.
+    fn skip(&mut self, child: &El) {
+        self.skipped += 1;
+        self.skipped_first.get_or_insert_with(|| child.name.clone());
+    }
+
+    /// The level of a group with no transform: its child space is the space it sits in, so it adds
+    /// no transform of its own. The outermost group takes the object's anchored box as its box.
+    fn plain_level(&self) -> Level {
+        let (w, h) = if self.levels.is_empty() { self.box_emu } else { (0.0, 0.0) };
+        Level { off: (0.0, 0.0), ext: (w, h), ch_off: (0.0, 0.0), ch_ext: (w, h), rot: 0.0, flip_h: false, flip_v: false }
+    }
+
     fn shape(&mut self, el: &El) {
-        let Some(bx) = el.child("spPr").and_then(box_of) else { return };
-        let Some(shape) = read_shape(el, Anchor::default(), self.cx.shape_outline_theme.as_ref()) else { return };
+        let Some(bx) = el.child("spPr").and_then(box_of) else { return self.skip(el) };
+        let Some(shape) = read_shape(el, Anchor::default(), self.cx.shape_outline_theme.as_ref()) else { return self.skip(el) };
         self.place(bx, KeptBody::Shape(Box::new(shape)));
     }
 
     fn picture(&mut self, el: &El) -> Result<(), IoError> {
-        let Some(bx) = el.child("spPr").and_then(box_of) else { return Ok(()) };
-        let Some(rid) = el.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else { return Ok(()) };
-        let Some(rel) = self.rels.iter().find(|r| r.id == rid && !r.external) else { return Ok(()) };
+        let Some(bx) = el.child("spPr").and_then(box_of) else {
+            self.skip(el);
+            return Ok(());
+        };
+        let Some(rid) = el.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else {
+            self.skip(el);
+            return Ok(());
+        };
+        let Some(rel) = self.rels.iter().find(|r| r.id == rid && !r.external) else {
+            self.skip(el);
+            return Ok(());
+        };
         let target = rel.target.clone();
         let Some(data) = self.image(&target)? else { return Ok(()) };
         let alt = el.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
@@ -318,6 +385,12 @@ impl<'x, 'c> Walk<'x, 'c> {
     fn finish(self, part: &str) -> Vec<KeptPart> {
         if self.truncated {
             self.cx.warn(format!("{part}: a drawing object shows only part of its pieces ({MAX_PIECES} at most)"));
+        }
+        if self.untransformed {
+            self.cx.warn(format!("{part}: a group has no transform (a:xfrm); its pieces are placed as if it had none"));
+        }
+        if let Some(first) = &self.skipped_first {
+            self.cx.warn(format!("{part}: {} piece(s) of a drawing object are not shown, first {first}", self.skipped));
         }
         self.pieces
     }

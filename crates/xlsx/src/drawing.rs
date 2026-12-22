@@ -191,15 +191,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
         let n = n + 1;
         let obj_el = from_craft_el(&craft_a.object);
         let objs: Vec<&El> = match obj_el.name.as_str() {
-            "AlternateContent" => obj_el
-                .child("Choice")
-                .filter(|c| {
-                    c.child("graphicFrame").is_some()
-                        || c.child("sp").and_then(|sp| sp.child("txBody")).and_then(crate::omml::equation_source).is_some()
-                })
-                .or_else(|| obj_el.child("Fallback"))
-                .map(|c| c.children.iter().collect())
-                .unwrap_or_default(),
+            "AlternateContent" => object_branch(&obj_el).map(|c| c.children.iter().collect()).unwrap_or_default(),
             _ => vec![&obj_el],
         };
         // An anchor yields one object only when its span is the object the model reads from it.
@@ -318,6 +310,18 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
 /// Reads a group, SmartArt, OLE object, linked picture or other graphic frame as a kept object,
 /// and records it: the sheet shows its pieces, and its XML and parts are kept for the save (with
 /// `span`, the element as the part wrote it).
+/// The branch of an object's `mc:AlternateContent` that is read: its Choice when that holds a frame,
+/// a picture or an equation (a picture's own image is in the Choice), else its Fallback.
+fn object_branch(alt: &El) -> Option<&El> {
+    alt.child("Choice")
+        .filter(|c| {
+            c.child("graphicFrame").is_some()
+                || c.child("pic").is_some()
+                || c.child("sp").and_then(|sp| sp.child("txBody")).and_then(crate::omml::equation_source).is_some()
+        })
+        .or_else(|| alt.child("Fallback"))
+}
+
 fn read_kept(
     cx: &mut Ctx<'_>,
     part: &str,

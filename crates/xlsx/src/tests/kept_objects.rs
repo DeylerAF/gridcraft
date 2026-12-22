@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io::Read;
 
-use gridcraft_model::{KeptBody, KeptKind, Sheet};
+use gridcraft_model::{Color, Image, KeptBody, KeptKind, ObjKind, ObjRef, Sheet};
 
 use super::drawing_keep::{attr_value, masked_geometry, normalized, number_of, part, sheet_mut, targets};
 use super::{ROOT_RELS, make_zip};
@@ -428,4 +428,101 @@ fn ole_object_and_linked_picture_are_saved_with_their_relationships() {
     // Once the SmartArt is gone, the OLE object's frame is the only graphic frame left.
     assert_eq!(element_named(&saved, "xdr:graphicFrame", 0), element_of(&bytes, 2), "the OLE object is saved as it was read");
     assert_eq!(element_of(&saved, 3), element_of(&bytes, 3), "the linked picture is saved as it was read");
+}
+
+/// A picture inside `mc:AlternateContent` in an anchor: the Choice (the branch Excel shows) holds
+/// the image of `rId20`, the Fallback the image of `rId21`.
+const CHOICE_PICTURE: &str = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14"><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="50" name="Picture 49" descr="Logo"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId20"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Choice><mc:Fallback><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="50" name="Picture 49" descr="Logo"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId21"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></mc:Fallback></mc:AlternateContent>"#;
+
+/// The picture bytes of each `r:embed` of the saved drawing, in file order, through its relationships.
+fn embedded_pictures(bytes: &[u8]) -> Vec<Vec<u8>> {
+    let xml = part(bytes, "xl/drawings/drawing1.xml");
+    let rels = targets(&part(bytes, "xl/drawings/_rels/drawing1.xml.rels"));
+    let media = parts_in(bytes, "xl/media/");
+    xml.split("r:embed=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let target = rels.get(rest.split('"').next()?)?;
+            // A part the writer keeps is named by an absolute target, a picture the model writes by a relative one.
+            let name = match target.strip_prefix('/') {
+                Some(absolute) => absolute.to_string(),
+                None => format!("xl/media/{}", target.trim_start_matches("../media/")),
+            };
+            media.iter().find(|(n, _)| *n == name).map(|(_, b)| b.clone())
+        })
+        .collect()
+}
+
+#[test]
+fn picture_in_alternate_content_is_read_from_the_choice_and_both_branches_are_saved() {
+    let rels = rels_part(&[
+        ("rId20", format!("{REL}/image"), "../media/image1.png", false),
+        ("rId21", format!("{REL}/image"), "../media/image2.png", false),
+    ]);
+    let parts = vec![("xl/media/image1.png", b"CHOICE PNG".to_vec()), ("xl/media/image2.png", b"FALLBACK PNG".to_vec())];
+    let bytes = package(&at(1, 1, CHOICE_PICTURE), &rels, parts, vec![]);
+    let wb = read_xlsx(&bytes).unwrap().0;
+    let images = &wb.sheets[0].images;
+    assert_eq!(images.len(), 1);
+    assert_eq!(&images[0].data[..], &b"CHOICE PNG"[..], "Excel shows the Choice branch's picture");
+    let saved = write_xlsx(&wb).unwrap();
+    assert_eq!(embedded_pictures(&saved), vec![b"CHOICE PNG".to_vec(), b"FALLBACK PNG".to_vec()]);
+}
+
+/// A group with a shape of its own (red) and a shape inside `mc:AlternateContent` whose Choice is
+/// blue and whose Fallback is green: Excel shows the Choice.
+const GROUP_WITH_CHOICE: &str = r#"<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id="60" name="Group 59"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="1905000" cy="952500"/></a:xfrm></xdr:grpSpPr><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="61" name="Visible 60"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></xdr:spPr></xdr:sp><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:a14="http://schemas.microsoft.com/office/drawing/2010/main" Requires="a14"><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="62" name="Choice 61"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="952500" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></xdr:spPr></xdr:sp></mc:Choice><mc:Fallback><xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="63" name="Fallback 62"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm><a:off x="952500" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></xdr:spPr></xdr:sp></mc:Fallback></mc:AlternateContent></xdr:grpSp>"#;
+
+/// The shapes of a group's pieces, by fill.
+fn shape_fills(pieces: &[gridcraft_model::KeptPart]) -> Vec<Color> {
+    pieces.iter().filter_map(|p| if let KeptBody::Shape(s) = &p.body { Some(s.fill) } else { None }).collect()
+}
+
+#[test]
+fn shape_in_alternate_content_inside_a_group_is_shown_from_the_choice() {
+    let bytes = package(&at(1, 1, GROUP_WITH_CHOICE), &rels_part(&[]), vec![], vec![]);
+    let (wb, report) = read_xlsx(&bytes).unwrap();
+    let pieces = &wb.sheets[0].kept_objects[0].drawing;
+    assert_eq!(shape_fills(pieces), vec![Color::Rgb(0xFF0000), Color::Rgb(0x0000FF)], "{:?}", report.warnings);
+}
+
+#[test]
+fn frame_inside_a_group_is_left_out_with_a_warning() {
+    let group = GROUP_WITH_CHOICE.replace("</xdr:grpSp>", &format!("{SMARTART}</xdr:grpSp>"));
+    let bytes = package(&at(1, 1, &group), &rels_part(&[]), vec![], vec![]);
+    let (wb, report) = read_xlsx(&bytes).unwrap();
+    assert_eq!(shape_fills(&wb.sheets[0].kept_objects[0].drawing).len(), 2);
+    assert!(report.warnings.iter().any(|w| w.contains("graphicFrame")), "the left-out frame is reported: {:?}", report.warnings);
+}
+
+#[test]
+fn group_without_a_transform_is_shown_in_its_anchor_with_a_warning() {
+    let transform = r#"<a:xfrm rot="1800000"><a:off x="190500" y="190500"/><a:ext cx="1905000" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="1905000" cy="952500"/></a:xfrm>"#;
+    assert!(GROUP.contains(transform));
+    let group = GROUP.replace(transform, "");
+    let bytes = package(&at(1, 1, &group), &drawing_rels(false), parts(false), content_types(false));
+    let (wb, report) = read_xlsx(&bytes).unwrap();
+    let pieces = &wb.sheets[0].kept_objects[0].drawing;
+    assert_eq!(pieces.len(), 2, "the pieces still show: {pieces:?}");
+    assert!(pieces.iter().all(|p| p.rect.iter().all(|v| v.is_finite())));
+    assert!(report.warnings.iter().any(|w| w.contains("transform")), "{:?}", report.warnings);
+}
+
+/// A picture with a crop (`srcRect`), a turn of 30 degrees and the name `Logo`.
+const CROPPED_PICTURE: &str = r#"<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="70" name="Logo" descr="Widget logo"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:srcRect l="10000" t="5000" r="10000" b="5000"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm rot="1800000"><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>"#;
+
+#[test]
+fn picture_put_in_a_deleted_pictures_place_does_not_take_its_crop_turn_or_name() {
+    let rels = rels_part(&[("rId1", format!("{REL}/image"), "../media/image1.png", false)]);
+    let bytes = package(&at(1, 1, CROPPED_PICTURE), &rels, vec![("xl/media/image1.png", PNG.to_vec())], vec![]);
+    let mut wb = read_xlsx(&bytes).unwrap().0;
+    let old = sheet_mut(&mut wb).images[0].clone();
+    assert!(sheet_mut(&mut wb).remove_object(ObjRef::new(ObjKind::Image, old.id)));
+    // The id the deleted picture had is the next free one, as the editor hands it out.
+    let id = wb.free_object_ids(1)[0];
+    assert_eq!(id, old.id);
+    sheet_mut(&mut wb).images.push(Image { id, anchor: old.anchor, data: old.data.clone(), mime: old.mime.clone(), alt: old.alt.clone() });
+    let saved = write_xlsx(&wb).unwrap();
+    let drawing = part(&saved, "xl/drawings/drawing1.xml");
+    assert!(!drawing.contains("srcRect") && !drawing.contains("rot=") && !drawing.contains(r#"name="Logo""#), "{drawing}");
 }
