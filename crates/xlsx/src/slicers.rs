@@ -165,7 +165,9 @@ pub fn named<'a>(sheet: &'a Sheet, defined: &[gridcraft_model::DefinedName], out
         .map(|slicer| {
             let word: String = slicer.column.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
             // Two name spaces in one set: a cache always begins with `Slicer_`, a slicer's own name with a mark no name has.
-            let name = unique(&mut out.slicers.names, &format!("\u{1}{}", slicer.column.replace(char::is_control, " ")), " ").trim_start_matches('\u{1}').to_string();
+            let name = unique(&mut out.slicers.names, &format!("\u{1}{}", slicer.column.replace(char::is_control, " ")), " ")
+                .trim_start_matches('\u{1}')
+                .to_string();
             Named { slicer, name, cache: unique(&mut out.slicers.names, &format!("Slicer_{word}"), "") }
         })
         .collect()
@@ -254,7 +256,15 @@ mod tests {
             sheet.set_value(CellRef::new(row as u32, 0), (*region).into());
             sheet.set_value(CellRef::new(row as u32, 1), (*kind).into());
         }
-        let column = |name: &str| TableColumn { name: name.into(), totals: gridcraft_model::TotalsFn::None, totals_label: None, formula: None, unique_name: None, query_field_id: None, xml: None };
+        let column = |name: &str| TableColumn {
+            name: name.into(),
+            totals: gridcraft_model::TotalsFn::None,
+            totals_label: None,
+            formula: None,
+            unique_name: None,
+            query_field_id: None,
+            xml: None,
+        };
         sheet.tables.push(Table {
             id: 1,
             name: "Sales".into(),
@@ -304,7 +314,10 @@ mod tests {
             assert_eq!(now.len(), 3);
             for (a, b) in was.iter().zip(now) {
                 assert_eq!((&a.table, &a.column, &a.caption, a.columns), (&b.table, &b.column, &b.caption, b.columns));
-                assert_eq!((a.anchor.cell, a.anchor.width.round(), a.anchor.height.round()), (b.anchor.cell, b.anchor.width.round(), b.anchor.height.round()));
+                assert_eq!(
+                    (a.anchor.cell, a.anchor.width.round(), a.anchor.height.round()),
+                    (b.anchor.cell, b.anchor.width.round(), b.anchor.height.round())
+                );
             }
             assert_eq!(now[0].selected.as_deref(), Some(&["East".to_string()][..]));
             assert_eq!(now[1].selected, None);

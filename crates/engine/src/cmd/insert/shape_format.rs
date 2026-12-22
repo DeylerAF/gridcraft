@@ -26,7 +26,10 @@ fn paint(p: &Json, key: &str) -> Result<Paint> {
 
 /// Whether a shape of this kind holds text of its own (an icon's text is its name, ink's its points).
 fn holds_text(kind: ShapeKind) -> bool {
-    matches!(kind, ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle | ShapeKind::TextBox | ShapeKind::WordArt)
+    matches!(
+        kind,
+        ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::Ellipse | ShapeKind::Triangle | ShapeKind::TextBox | ShapeKind::WordArt
+    )
 }
 
 pub(super) fn shape_format(s: &mut Session, p: &Json) -> Result<Json> {
@@ -115,7 +118,10 @@ mod tests {
         s.execute("shape.format", look).unwrap();
         let read = |s: &crate::Session| s.active().unwrap().wb.sheets[0].shapes[0].clone();
         let shape = read(&s);
-        assert_eq!((shape.text.to_string().as_str(), shape.format.no_fill, shape.format.line_width_pt, shape.format.font_size, shape.format.bold), ("Hi", true, Some(3.0), Some(20.0), true));
+        assert_eq!(
+            (shape.text.to_string().as_str(), shape.format.no_fill, shape.format.line_width_pt, shape.format.font_size, shape.format.bold),
+            ("Hi", true, Some(3.0), Some(20.0), true)
+        );
         assert_eq!((shape.line, shape.format.text_color), (gridcraft_model::Color::rgb(255, 0, 0), Some(gridcraft_model::Color::rgb(0, 255, 0))));
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(read(&s).text.to_string(), "");

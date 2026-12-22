@@ -26,8 +26,8 @@ mod validation;
 pub use filter::{
     FilterChoice, filter_by_cell_params, filter_choices, filter_choices_params, filter_choices_selection, filter_selection, filter_values,
 };
-pub(crate) use filter::{grow_autofilter, migrate_loaded_autofilters, set_table_criterion, slicer_identity_token, slicer_tile_text};
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
+pub(crate) use filter::{grow_autofilter, migrate_loaded_autofilters, set_table_criterion, slicer_identity_token, slicer_tile_text};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};
 pub use sort::sort_context;
 use sort::{quick_sort, sort};
