@@ -182,6 +182,70 @@ fn slicer_on_a_field_in_no_area_hides_its_items_in_the_pivot_table() {
     assert_eq!(r.pivots[0].filters, vec![PivotFilter { source_col: "Kind".into(), selected: only(&["a"]), slicer: true }]);
 }
 
+/// [`book`] with Units (5, 10, 8, 5) in place of Kind: numbers a slicer can select.
+fn units_book(slicers: Vec<Slicer>, filters: Vec<PivotFilter>) -> Workbook {
+    let mut wb = book(slicers, filters);
+    let data = Arc::make_mut(&mut wb.sheets[0]);
+    data.cells.set(CellRef::new(0, 1), Cell::value(Value::text("Units")));
+    for (r, units) in [5.0, 10.0, 8.0, 5.0].into_iter().enumerate() {
+        data.cells.set(CellRef::new(r as u32 + 1, 1), Cell::value(Value::Number(units)));
+    }
+    wb
+}
+
+#[test]
+fn a_number_selected_under_a_number_format_is_written_as_the_item_it_names() {
+    // The selection is what a number format shows for 5: `5.00`, `$5.00` or `500%` name the same item.
+    for stored in ["5.00", "$5.00", "500%"] {
+        let filter = PivotFilter { source_col: "Units".into(), selected: only(&[stored]), slicer: true };
+        let wb = units_book(vec![slicer(2, Some(1), "Units", only(&[stored]), 4)], vec![filter]);
+        let bytes = write_xlsx(&wb).unwrap();
+        let parts = unzip(&bytes);
+
+        // The cache marks the item 5 (the first one the source holds, index 0) as selected, and no other.
+        let cache = text(&parts, "xl/slicerCaches/slicerCache1.xml");
+        assert!(cache.contains(r#"<i x="0" s="1"/>"#) && cache.matches(" s=\"1\"").count() == 1, "{stored}: {cache}");
+
+        // The PivotTable shows only 5: the items 10 and 8 of Units (the second field) are hidden.
+        let table = part_starting(&parts, "xl/pivottables/pivottable");
+        let units = table.split("<pivotField ").nth(2).unwrap_or_else(|| panic!("{table}"));
+        assert!(units.contains(r#"<item x="1" h="1"/>"#) && units.contains(r#"<item x="2" h="1"/>"#), "{stored}: {table}");
+        assert!(!units.contains(r#"<item x="0" h="1"/>"#), "{stored}: {table}");
+
+        let (back, report) = read_xlsx(&bytes).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(back.sheets[1].slicers[0].selected, only(&["5"]), "{stored}");
+    }
+}
+
+#[test]
+fn a_number_selection_under_a_format_decides_which_items_of_another_slicer_have_data() {
+    // Units 5 is selected as `5.00`: the Regions with a record of 5 are East and North; West has none.
+    let units = PivotFilter { source_col: "Units".into(), selected: only(&["5.00"]), slicer: true };
+    let wb = units_book(vec![slicer(2, Some(1), "Region", None, 4), slicer(3, Some(1), "Units", only(&["5.00"]), 6)], vec![units]);
+    let parts = unzip(&write_xlsx(&wb).unwrap());
+    let region = parts
+        .iter()
+        .filter(|(name, _)| name.starts_with("xl/slicerCaches/"))
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())
+        .find(|cache| cache.contains(r#"sourceName="Region""#))
+        .unwrap_or_else(|| panic!("no cache for Region"));
+    assert!(region.contains(r#"<i x="1" s="1" nd="1"/>"#), "{region}");
+    assert!(region.contains(r#"<i x="0" s="1"/>"#) && region.contains(r#"<i x="2" s="1"/>"#), "{region}");
+}
+
+#[test]
+fn a_number_report_filter_under_a_currency_format_names_its_item_in_the_file() {
+    // A report filter on Units, selected as `$5.00`: the page field names the item 5, which the file holds at 0.
+    let filter = PivotFilter { source_col: "Units".into(), selected: only(&["$5.00"]), slicer: false };
+    let bytes = write_xlsx(&units_book(vec![], vec![filter])).unwrap();
+    let table = part_starting(&unzip(&bytes), "xl/pivottables/pivottable");
+    assert!(table.contains(r#"<pageField fld="1" item="0" hier="-1"/>"#), "{table}");
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(back.sheets[1].pivots[0].filters, vec![PivotFilter { source_col: "Units".into(), selected: only(&["5"]), slicer: false }]);
+}
+
 #[test]
 fn pivot_slicer_without_its_pivot_is_left_out() {
     let wb = book(vec![slicer(2, Some(9), "Region", only(&["East"]), 4)], region_east());

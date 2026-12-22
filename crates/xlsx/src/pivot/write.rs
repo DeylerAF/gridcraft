@@ -87,6 +87,41 @@ impl CField {
             None => self.items.iter().map(label).collect(),
         }
     }
+
+    /// Whether a stored selection names item `x`, whose caption is `label`. A number item of a field
+    /// not grouped by dates is named by its value too, so a selection made under a number format holds.
+    fn is_selected(&self, x: usize, label: &str, sel: &Selection) -> bool {
+        let number = self.group.is_none() && matches!(self.items.get(x), Some(Value::Number(_)));
+        sel.names(label, number)
+    }
+}
+
+/// The items a stored selection of a PivotTable field names, for lookups: by label (trimmed, in
+/// lower case), and by each number it reads as under any number format (`5`, `5.00`, `$5.00` and
+/// `500%` are one number).
+#[derive(Default)]
+struct Selection {
+    labels: HashSet<String>,
+    /// The canonical text of each number (`number_to_text`), which is the label of a number item.
+    numbers: HashSet<String>,
+}
+
+impl Selection {
+    fn new(selected: &[String]) -> Self {
+        let mut sel = Self::default();
+        for text in selected {
+            sel.labels.insert(text.trim().to_lowercase());
+            if let Some(n) = gridcraft_core::parse::parse_number_text(text) {
+                sel.numbers.insert(gridcraft_core::number_to_text(n));
+            }
+        }
+        sel
+    }
+
+    /// Whether an item with this label is selected: by the label, or, for a number item, by its value.
+    fn names(&self, label: &str, number: bool) -> bool {
+        self.labels.contains(&label.trim().to_lowercase()) || (number && self.numbers.contains(label.trim()))
+    }
 }
 
 /// A cache built from a PivotTable's source.
@@ -233,12 +268,13 @@ impl PivotWriter {
         }
         let labels = f.item_labels();
         let selected = pt.filters.iter().find(|x| same(&x.source_col, field)).and_then(|x| x.selected.as_ref());
+        let named = selected.map(|sel| Selection::new(sel));
         let available = p.cache.available.get(&fi);
         let items = labels
             .iter()
             .enumerate()
             .map(|(x, l)| {
-                let on = selected.is_none_or(|sel| sel.iter().any(|v| v.trim().eq_ignore_ascii_case(l.trim())));
+                let on = named.as_ref().is_none_or(|sel| f.is_selected(x, l, sel));
                 let no_data = available.is_some_and(|a| !a.get(x).copied().unwrap_or(true));
                 (x, on, no_data)
             })
@@ -643,8 +679,8 @@ fn item_availability(sh: &Sheet, r: RangeRef, rows: &[u32], fields: &[CField], p
     let f = &fields[field];
     let mut out = vec![false; f.items.len()];
     let Some(col) = f.col else { return vec![true; out.len()] };
-    // The other filters that select items, as (column, selected labels, trimmed and lower case).
-    let others: Vec<(u32, HashSet<String>)> = pt
+    // The other filters that select items, as (column, what they select).
+    let others: Vec<(u32, Selection)> = pt
         .filters
         .iter()
         .filter(|p| !same(&p.source_col, &f.name))
@@ -652,15 +688,15 @@ fn item_availability(sh: &Sheet, r: RangeRef, rows: &[u32], fields: &[CField], p
             let selected = p.selected.as_ref()?;
             let j = find_db_field(fields, &p.source_col)?;
             let c = r.start.col + fields[j].col?;
-            Some((c, selected.iter().map(|s| s.trim().to_lowercase()).collect()))
+            Some((c, Selection::new(selected)))
         })
         .collect();
     for &row in rows {
         let v = sh.value(CellRef::new(row, r.start.col + col)).scalar();
         let Some(&x) = f.index.get(&key(&v)) else { continue };
-        let passes = others.iter().all(|(c, selected)| {
+        let passes = others.iter().all(|(c, sel)| {
             let other = sh.value(CellRef::new(row, *c)).scalar();
-            selected.contains(&label(&other).trim().to_lowercase())
+            sel.names(&label(&other), matches!(other, Value::Number(_)))
         });
         if passes && let Some(slot) = out.get_mut(x as usize) {
             *slot = true;
@@ -1029,7 +1065,10 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         // Hidden items; never hide every item (a field needs one visible item). A field in no area
         // is filtered by a slicer only, where an empty selection hides every item, as the slicer shows it.
         let mut hide: Vec<bool> = match filter.and_then(|f| f.selected.as_ref()) {
-            Some(sel) if !(is_page && sel.len() == 1) => labels.iter().map(|l| !sel.iter().any(|x| same(x, l))).collect(),
+            Some(sel) if !(is_page && sel.len() == 1) => {
+                let named = Selection::new(sel);
+                labels.iter().enumerate().map(|(x, l)| !f.is_selected(x, l, &named)).collect()
+            }
             _ => vec![false; labels.len()],
         };
         if axis.is_some() && !hide.is_empty() && hide.iter().all(|h| *h) {
@@ -1138,10 +1177,9 @@ fn write_page_fields(s: &mut String, c: &Cache, layout: &PivotTableLayout<'_>) {
     let _ = write!(s, "<pageFields count=\"{}\">", layout.page_fields.len());
     for (i, filter) in &layout.page_fields {
         let _ = write!(s, "<pageField fld=\"{i}\"");
-        if let Some(selected) = &filter.selected
-            && selected.len() == 1
-            && let Some(one) = selected.first()
-            && let Some(x) = c.fields.get(*i).and_then(|field| field.item_labels().iter().position(|label| same(label, one)))
+        let named = filter.selected.as_deref().filter(|sel| sel.len() == 1).map(Selection::new);
+        if let (Some(named), Some(field)) = (named, c.fields.get(*i))
+            && let Some(x) = field.item_labels().iter().enumerate().position(|(x, label)| field.is_selected(x, label, &named))
         {
             let _ = write!(s, " item=\"{x}\"");
         }
