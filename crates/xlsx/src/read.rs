@@ -171,6 +171,12 @@ impl Ctx<'_> {
         self.optional_part(part, read)
     }
 
+    /// As [`Self::optional_xml`], with the bytes the part was parsed from.
+    pub fn optional_xml_with_source(&mut self, part: &str) -> Result<Option<(El, Vec<u8>)>, IoError> {
+        let read = self.pkg.read_xml_with_source(part);
+        self.optional_part(part, read)
+    }
+
     fn optional_part<T>(&mut self, part: &str, read: Result<Option<T>, IoError>) -> Result<Option<T>, IoError> {
         match read {
             Ok(Some(e)) => Ok(Some(e)),
@@ -314,10 +320,14 @@ fn read_shared_strings(cx: &mut Ctx<'_>, wb_rels: &[Rel]) -> Result<(), IoError>
 fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) -> Result<(), IoError> {
     // Theme, then styles: a font's link to the theme's body font is read against it.
     if let Some(r) = find_rel(wb_rels, "theme").cloned()
-        && let Some(x) = cx.optional_xml(&r.target)?
+        && let Some((x, source)) = cx.optional_xml_with_source(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
-        wb.theme.format_scheme = crate::theme::format_scheme_xml(&x);
+        let scheme = crate::theme::format_scheme(&source);
+        if scheme.pictures > 0 {
+            cx.warn(format!("{} picture fill(s) of the theme are saved as colour fills: the theme's pictures are not kept", scheme.pictures));
+        }
+        wb.theme.format_scheme = scheme.xml;
         cx.shape_outline_theme = crate::theme::read_outline_theme(&x, &wb.theme);
     }
     // Cell checkboxes live in the feature property bags, which styles refer to.

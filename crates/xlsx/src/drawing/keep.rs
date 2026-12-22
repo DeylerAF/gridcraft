@@ -305,6 +305,14 @@ pub(crate) fn rel_prefixes(xml: &str) -> Vec<String> {
     out
 }
 
+/// Whether `xml` has an attribute of the relationships namespace, through one of `prefixes` (see
+/// [`rel_prefixes`]): a relationship id the part must have.
+pub(crate) fn refers_to_relationship(xml: &str, prefixes: &[String]) -> bool {
+    start_tags(xml)
+        .into_iter()
+        .any(|span| attrs_of(&xml[span]).iter().any(|(name, _)| name.split_once(':').is_some_and(|(p, _)| prefixes.iter().any(|q| q == p))))
+}
+
 /// The relationship ids an object element refers to: a picture's own image (the `r:embed` of its
 /// `a:blip`, returned apart when `picture` is set) and the others, such as hyperlinks and picture
 /// fills, in file order.
