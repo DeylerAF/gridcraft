@@ -51,9 +51,11 @@ pub(crate) fn number_key(n: f64) -> u64 {
     (n + 0.0).to_bits()
 }
 
-/// The key of the number a stored item spells: `5` and `5.00` are one number, under any format.
+/// The key of the number a stored item spells: `5`, `5.00`, `$5.00` and `500%` are one number, each
+/// under the number format that shows it. The item is read as typed text, so the format's symbols
+/// do not stop it from naming its number.
 pub(crate) fn number_item(item: &str) -> Option<u64> {
-    item.trim().parse::<f64>().ok().map(number_key)
+    gridcraft_core::parse::parse_number_text(item).map(number_key)
 }
 
 #[derive(Default)]

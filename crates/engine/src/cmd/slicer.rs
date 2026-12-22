@@ -996,6 +996,52 @@ mod pivot_tests {
         assert_eq!(slicer(&s, id).selected, Some(vec!["10".into(), "5".into()]));
     }
 
+    /// Number formats a Units selection is made under, each with the tile it shows for 5.
+    const SHOWN_FORMATS: [(&str, &str); 3] = [("0.00", "5.00"), ("\"$\"0.00", "$5.00"), ("0%", "500%")];
+
+    #[test]
+    fn a_selection_under_a_currency_or_percent_format_survives_a_return_to_general() {
+        for (code, shown) in SHOWN_FORMATS {
+            let mut s = sales();
+            s.execute("home.numberFormat", json!({"range": "C2:C13", "code": code})).unwrap();
+            s.execute("insert.pivotTable", json!({"rows": ["Units"], "values": ["Sales"]})).unwrap();
+            let pid = pivot_of(&s).id;
+            let id = s.execute("insert.slicer", json!({"pivot": pid, "column": "Units"})).unwrap()["slicer"].as_u64().unwrap() as u32;
+            s.execute("slicer.toggle", json!({"slicer": id, "value": shown})).unwrap();
+            assert_eq!(grand_total(&s), 125.0, "{code}");
+
+            // The source goes back to General: the tile of 5 reads `5`, and the selection still holds it.
+            let report = s.doc().unwrap().wb.active_sheet();
+            let data = s.doc().unwrap().wb.sheets.len() - 1;
+            s.execute("sheet.activate", json!({"sheet": data})).unwrap();
+            s.execute("home.numberFormat", json!({"range": "C2:C13", "code": "General"})).unwrap();
+            s.execute("sheet.activate", json!({"sheet": report})).unwrap();
+            s.execute("pivot.refresh", json!({"pivot": pid})).unwrap();
+            assert_eq!(slicer(&s, id).selected, Some(vec![shown.to_string()]), "{code}");
+            assert_eq!(grand_total(&s), 125.0, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_selection_made_under_a_number_format_is_saved_as_the_report_shows_it() {
+        for (code, shown) in SHOWN_FORMATS {
+            let mut s = sales();
+            s.execute("home.numberFormat", json!({"range": "C2:C13", "code": code})).unwrap();
+            s.execute("insert.pivotTable", json!({"rows": ["Units"], "values": ["Sales"]})).unwrap();
+            let pid = pivot_of(&s).id;
+            let id = s.execute("insert.slicer", json!({"pivot": pid, "column": "Units"})).unwrap()["slicer"].as_u64().unwrap() as u32;
+            s.execute("slicer.toggle", json!({"slicer": id, "value": shown})).unwrap();
+            assert_eq!(grand_total(&s), 125.0, "{code}");
+
+            // Saved and read back, the slicer holds the item 5 under the label the file gives it.
+            let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+            let (back, report) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+            let sl = back.sheets.iter().flat_map(|sh| sh.slicers.iter()).next().unwrap();
+            assert_eq!(sl.selected, Some(vec!["5".to_string()]), "{code}");
+        }
+    }
+
     #[test]
     fn a_table_slicer_and_a_pivot_slicer_are_both_saved_and_read_back() {
         let mut s = sales();
