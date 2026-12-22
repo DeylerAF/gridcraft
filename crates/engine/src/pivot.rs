@@ -265,6 +265,11 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
+    // Its slicers keep their selection and drop the items the source no longer has; the filters
+    // are then the selection the report is computed with.
+    if let Some(pid) = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).map(|p| p.id) {
+        crate::cmd::slicer::reconcile(wb, pid, None, false);
+    }
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
     let out = compute(wb, &pt, sheet)?;
     let h = out.height().max(1);

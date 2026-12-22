@@ -94,6 +94,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
             sheet.slicers.push(Slicer {
                 id: cx.next_object_id(),
                 table,
+                pivot: None,
                 caption: el.attr("caption").map_or_else(|| column.clone(), decode_xstring),
                 column,
                 anchor,
@@ -286,6 +287,7 @@ mod tests {
         let slicer = |id, column: &str, col, columns| Slicer {
             id,
             table: "Sales".into(),
+            pivot: None,
             column: column.into(),
             caption: format!("By {column}"),
             anchor: Anchor { cell: CellRef::new(1, col), dx: 4.0, dy: 4.0, width: 168.0, height: 200.0, ..Default::default() },

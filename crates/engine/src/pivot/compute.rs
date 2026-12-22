@@ -498,7 +498,9 @@ fn report_filters<'a>(pt: &'a PivotTable, src: &Source) -> (Vec<ReportFilter<'a>
         .filter_map(|filter| {
             let column = src.col(&filter.source_col)?;
             let group = axis_group(&filter.source_col);
-            Some((column, filter, group.unwrap_or_default(), group.is_none()))
+            // A slicer's filter on a field that is not on an axis filters the items without a
+            // filter-area row: the slicer shows that state, not a report filter.
+            Some((column, filter, group.unwrap_or_default(), group.is_none() && !filter.slicer))
         })
         .collect();
     let shown = filters.iter().copied().filter(|filter| filter.3).collect();
