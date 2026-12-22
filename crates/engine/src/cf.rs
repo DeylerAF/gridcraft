@@ -427,7 +427,7 @@ fn layer_under(style: &mut Style, lower: &Style) {
         style.align.reading_order = lower.align.reading_order;
     }
     if style.fill.pattern == PatternType::None {
-        style.fill = lower.fill;
+        style.fill = lower.fill.clone();
     }
     if style.font.color == Color::Auto {
         style.font.color = lower.font.color;

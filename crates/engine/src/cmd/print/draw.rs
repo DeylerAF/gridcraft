@@ -36,7 +36,7 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
             style.align.reading_order = st.align.reading_order;
         }
         if st.fill.pattern != PatternType::None {
-            style.fill = st.fill;
+            style.fill = st.fill.clone();
         }
         if st.font.color != Color::Auto {
             style.font.color = st.font.color;

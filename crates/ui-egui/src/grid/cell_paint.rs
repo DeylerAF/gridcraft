@@ -38,7 +38,7 @@ pub(super) fn look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut Cf
         && let Some(st) = &l.style
     {
         if st.fill.pattern != PatternType::None {
-            style.fill = st.fill;
+            style.fill = st.fill.clone();
         }
         if st.font.color != Color::Auto {
             style.font.color = st.font.color;
