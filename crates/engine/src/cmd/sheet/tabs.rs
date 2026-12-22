@@ -157,8 +157,10 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                 }
             }
             sh.tables.clear(); // table names must be unique
-            // The copied pictures, shapes and kept objects keep their file content (XML and parts) under
-            // their new ids; the rest of the file content (form controls, OLE objects…) stays with the original.
+            // The copied pictures, shapes and kept objects (groups, SmartArt, OLE objects) keep their file
+            // content (XML and parts) under their new ids. The sheet's own file content (its legacy drawing
+            // for form controls, its other parts and the original chart parts) is not copied: it stays with
+            // the original, and the copy is written from the model.
             let file_objects = sh.preserved.as_deref().map(|p| p.objects.clone()).unwrap_or_default();
             sh.preserved = None;
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands

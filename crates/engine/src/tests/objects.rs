@@ -589,3 +589,78 @@ fn kept_objects_are_found_listed_moved_and_deleted_like_the_others() {
     s.execute("edit.undo", json!({})).unwrap();
     assert!(sheet(&s, 0).has_object(obj), "undo brings it back");
 }
+
+const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+/// A group as the drawing part wrote it: a picture (rId1) in it, its own element namespaces.
+const GROUP_XML: &str = r#"<xdr:grpSp xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><xdr:nvGrpSpPr><xdr:cNvPr id="10" name="Group 9" descr="Badge"/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/><a:chOff x="0" y="0"/><a:chExt cx="952500" cy="952500"/></a:xfrm></xdr:grpSpPr><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="11" name="Picture 10" descr="Seal"/><xdr:cNvPicPr/></xdr:nvPicPr><xdr:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic></xdr:grpSp>"#;
+
+/// The bytes of a part of a saved package.
+fn saved_bytes(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut file = zip.by_name(name).ok()?;
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut data).unwrap();
+    Some(data)
+}
+
+/// The text of an XML part of a saved package.
+fn saved_part(bytes: &[u8], name: &str) -> Option<String> {
+    String::from_utf8(saved_bytes(bytes, name)?).ok()
+}
+
+#[test]
+fn a_copied_sheet_keeps_its_kept_objects_xml_and_parts_under_new_ids() {
+    let mut s = s();
+    let kept = add_kept(&mut s, "R2");
+    let object = sheet(&s, 0).kept_objects[0].clone();
+    let picture: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"\x89PNG\r\n\x1a\nseal"[..]);
+    let file_object = gridcraft_model::PreservedObject {
+        id: kept,
+        anchor: object.anchor,
+        object: gridcraft_model::DrawingObject::Kept(Box::new(object)),
+        xml: GROUP_XML.into(),
+        picture_rel: None,
+        rels: vec![gridcraft_model::preserved::PreservedRel {
+            id: "rId1".into(),
+            rel_type: format!("{REL}/image"),
+            target: "xl/media/image1.png".into(),
+            external: false,
+        }],
+        parts: vec![gridcraft_model::preserved::PreservedPart {
+            name: "xl/media/image1.png".into(),
+            content_type: "image/png".into(),
+            data: picture,
+            rels: vec![],
+            dxfs: vec![],
+            num_fmts: vec![],
+        }],
+    };
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let preserved = gridcraft_model::preserved::Preserved { objects: vec![file_object], ..Default::default() };
+    wb.sheet_mut(0).unwrap().preserved = Some(std::sync::Arc::new(preserved));
+
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+    let copy = sheet(&s, 1).kept_objects[0].id;
+    assert_ne!(copy, kept, "the copy's group has an id of its own");
+    let kept_ids: Vec<u32> = sheet(&s, 1).preserved.as_deref().unwrap().objects.iter().map(|o| o.id).collect();
+    assert_eq!(kept_ids, vec![copy], "the copy keeps the group's XML under its new id");
+
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "book.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("book.xlsx", &bytes).unwrap();
+    assert_eq!(back.sheets.len(), 2);
+    for n in 1..=2 {
+        let drawing = saved_part(&bytes, &format!("xl/drawings/drawing{n}.xml")).unwrap();
+        assert_eq!(drawing.matches(r#"name="Group 9""#).count(), 1, "drawing {n} holds its group: {drawing}");
+        let rels = saved_part(&bytes, &format!("xl/drawings/_rels/drawing{n}.xml.rels")).unwrap();
+        let embed = drawing.split(r#"r:embed=""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
+        let target =
+            rels.split(&format!(r#"Id="{embed}""#)).nth(1).and_then(|r| r.split(r#"Target=""#).nth(1)).and_then(|r| r.split('"').next()).unwrap();
+        // A kept part is named by an absolute target, a picture the model writes by a relative one.
+        let part = match target.strip_prefix('/') {
+            Some(absolute) => absolute.to_string(),
+            None => format!("xl/media/{}", target.trim_start_matches("../media/")),
+        };
+        assert!(saved_bytes(&bytes, &part).is_some(), "drawing {n}: its picture {part} is in the package");
+    }
+}
