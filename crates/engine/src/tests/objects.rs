@@ -131,6 +131,57 @@ fn arranging_passes_objects_of_every_kind() {
     assert_eq!(order(&s, 0), [slicer, image, chart, shape, equation, control], "one step to undo");
 }
 
+/// A copied sheet has tables of its own, as in Excel: a name of theirs that is free, the look, the
+/// filter and the slicers of the original, and formulas that read the copy.
+#[test]
+fn a_copied_sheet_has_tables_of_its_own() {
+    let mut s = s();
+    let grid = json!([["Item", "Qty", "Price", "Total"], ["Bolt", 2, 3, null], ["Nut", 5, 1, null], ["Pin", 4, 2, null]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": grid})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:D4", "name": "Sales", "style": "TableStyleDark3"})).unwrap();
+    for row in 2..=4 {
+        s.execute("cell.set", json!({"cell": format!("D{row}"), "input": "=Sales[[#This Row],[Qty]]*Sales[[#This Row],[Price]]"})).unwrap();
+    }
+    s.execute("cell.set", json!({"cell": "F1", "input": "=SUM(Sales[Total])"})).unwrap();
+    s.execute("insert.slicer", json!({"table": "Sales", "column": "Item"})).unwrap();
+    {
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let t = &mut wb.sheet_mut(0).unwrap().tables[0];
+        t.columns[3].formula = Some("Sales[[#This Row],[Qty]]*Sales[[#This Row],[Price]]".into());
+        t.query_table = Some("<queryTable/>".into());
+    }
+    s.execute("home.insertSheet", json!({})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "=SUM(Sales[Qty])"})).unwrap();
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+
+    let copy = sheet(&s, 1);
+    let (t, was) = (&copy.tables[0], &sheet(&s, 0).tables[0]);
+    assert_eq!((t.name.as_str(), was.name.as_str()), ("Sales2", "Sales"));
+    assert_eq!((t.style.as_str(), t.range), (was.style.as_str(), was.range));
+    assert_ne!(t.id, was.id);
+    assert_eq!(copy.slicers[0].table, "Sales2");
+    assert_eq!((t.query_table.as_ref(), was.query_table.is_some()), (None, true), "the copy isn't filled by the query");
+    assert_eq!(t.columns[3].formula.as_deref(), Some("Sales2[@Qty]*Sales2[@Price]"));
+    let formula = |i: usize, c: &str| sheet(&s, i).cell(CellRef::parse(c).unwrap()).unwrap().formula.as_ref().unwrap().text.clone();
+    assert_eq!(formula(1, "F1"), "SUM(Sales2[Total])");
+    assert_eq!(formula(0, "F1"), "SUM(Sales[Total])");
+    assert_eq!(formula(2, "A1"), "SUM(Sales[Qty])", "the other sheets read the original");
+
+    // The copy is on its own: a change there is not seen in the original.
+    s.execute("cell.set", json!({"cell": "B2", "input": "10", "sheet": 1})).unwrap();
+    let number = |i: usize| sheet(&s, i).value(CellRef::parse("F1").unwrap());
+    assert_eq!((number(0), number(1)), (gridcraft_core::Value::Number(19.0), gridcraft_core::Value::Number(43.0)));
+    // A second copy takes the next name, and a renamed table's columns follow it.
+    s.execute("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+    assert_eq!(sheet(&s, 1).tables[0].name, "Sales3");
+    s.execute("table.rename", json!({"table": "Sales3", "name": "Stock"})).unwrap();
+    assert_eq!(sheet(&s, 1).tables[0].columns[3].formula.as_deref(), Some("Stock[@Qty]*Stock[@Price]"));
+    // Saved and read again, the three are there.
+    let (back, _) = crate::io::open_bytes("s.xlsx", &crate::io::save_bytes(&s.doc().unwrap().wb, "s.xlsx").unwrap()).unwrap();
+    let names: Vec<_> = back.sheets.iter().flat_map(|sh| sh.tables.iter().map(|t| t.name.clone())).collect();
+    assert_eq!(names, ["Sales", "Stock", "Sales2"]);
+}
+
 #[test]
 fn hostile_object_params_are_refused() {
     let mut s = s();

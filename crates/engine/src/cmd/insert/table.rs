@@ -294,6 +294,35 @@ fn valid_table_name(name: &str) -> bool {
         && name.chars().enumerate().all(|(i, c)| c.is_alphanumeric() || c == '_' || c == '.' || (i == 0 && c == '\\'))
 }
 
+/// `e` with every reference to the table `old` read from the table `new`. A bare name is the table's
+/// only where no defined name hides it.
+pub(crate) fn rename_table(e: gridcraft_formula::Expr, old: &str, new: &str, shadowed: bool) -> gridcraft_formula::Expr {
+    use gridcraft_formula::Expr;
+    e.map(&mut |x| match x {
+        Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(old) => {
+            st.table = new.into();
+            Expr::Struct(st)
+        }
+        Expr::Name(n) if !shadowed && n.eq_ignore_ascii_case(old) => Expr::Name(new.into()),
+        o => o,
+    })
+}
+
+/// The formulas the columns of `t` keep for new rows and for the totals row name the table `new`
+/// where they named `old`. Text that is no formula is left as it is.
+pub(crate) fn rename_table_in_columns(t: &mut Table, old: &str, new: &str) {
+    for c in &mut t.columns {
+        let custom = c.totals == TotalsFn::Custom;
+        for text in [c.formula.as_mut(), c.totals_label.as_mut().filter(|_| custom)].into_iter().flatten() {
+            let Ok(e) = gridcraft_formula::parse(text.trim_start_matches('=')) else { continue };
+            let after = rename_table(e.clone(), old, new, false);
+            if after != e {
+                *text = gridcraft_formula::print(&after);
+            }
+        }
+    }
+}
+
 pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
     let (si, ti) = find_table(s, p)?;
     let name = str_param(p, "name").ok_or_else(|| bad("table.rename", "missing `name`"))?.to_string();
@@ -313,6 +342,9 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
             }
             t.name = name.clone();
         }
+        for t in &mut sh.tables {
+            rename_table_in_columns(t, &old, &name);
+        }
         // Every reference to the table follows the rename. A bare name that is also a defined
         // name where it is held resolves to the defined name, so it is not the table; in a
         // workbook name, that is a workbook-level defined name.
@@ -322,14 +354,7 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
             cx.wb.sheets.iter().enumerate().map(|(i, s)| (s.name.to_ascii_lowercase(), i)).collect();
         let rename = |sheet: Option<usize>, e: gridcraft_formula::Expr| {
             let shadow = sheet.map_or(shadowed_in_book, |i| shadowed.get(i).copied().unwrap_or(false));
-            e.map(&mut |x| match x {
-                gridcraft_formula::Expr::Struct(mut st) if st.table.eq_ignore_ascii_case(&old) => {
-                    st.table = name.clone();
-                    gridcraft_formula::Expr::Struct(st)
-                }
-                gridcraft_formula::Expr::Name(n) if !shadow && n.eq_ignore_ascii_case(&old) => gridcraft_formula::Expr::Name(name.clone()),
-                o => o,
-            })
+            rename_table(e, &old, &name, shadow)
         };
         cx.wb.rewrite_references(&|host, e| rename(host.sheet, e));
         // A bare PivotTable source binds to a table before a defined name (`pivot::resolve_source`),

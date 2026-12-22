@@ -166,7 +166,8 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     fix(t);
                 }
             }
-            sh.tables.clear(); // table names must be unique
+            // Before the ids below: the copy's tables are the objects numbered last.
+            let tables = own_tables(&cx.wb, &mut sh);
             // The copied pictures, shapes and kept objects (groups, SmartArt, OLE objects) keep their file
             // content (XML and parts) under their new ids. The sheet's own file content (its legacy drawing
             // for form controls, its other parts and the original chart parts) is not copied: it stays with
@@ -190,9 +191,12 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
             let count = sh.charts.len() + sh.images.len() + sh.shapes.len() + sh.slicers.len() + sh.controls.len() + sh.kept_objects.len();
-            let ids = cx.wb.free_object_ids(count);
-            if ids.len() < count {
+            let mut ids = cx.wb.free_object_ids(count + sh.tables.len());
+            if ids.len() < count + sh.tables.len() {
                 return Err(bad("sheet.move", "no free object ids are left for the copied objects"));
+            }
+            for (t, id) in sh.tables.iter_mut().zip(ids.split_off(count)) {
+                t.id = id;
             }
             // In the order they lie in, so that the copies lie the same way.
             let moved: std::collections::HashMap<u32, u32> = sh.stacked().into_iter().map(|(o, _)| o.id).zip(ids).collect();
@@ -243,7 +247,18 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             }
             names.extend(copies);
             drop(names);
+            let copy = sh.name.clone();
             cx.wb.sheets.insert(at, Arc::new(sh));
+            if !tables.is_empty() {
+                // The copy's formulas read the copy's tables, as its charts plot the copy's cells. A bare
+                // name that is a defined name there is that name, not the table.
+                let shadowed: Vec<bool> = tables.iter().map(|(old, _)| cx.wb.name(old, at).is_some()).collect();
+                let follow = |e: gridcraft_formula::Expr| {
+                    tables.iter().zip(&shadowed).fold(e, |e, ((old, new), shadowed)| crate::cmd::insert::rename_table(e, old, new, *shadowed))
+                };
+                cx.wb.rewrite_references(&|host, e| if host.sheet == Some(at) { follow(e) } else { e });
+                crate::cmd::edit::rewrite_python_refs(&mut cx.wb, &|host, e| if host.eq_ignore_ascii_case(&copy) { follow(e) } else { e })?;
+            }
             cx.wb.set_active_sheet(at);
         } else {
             let sh = cx.wb.sheets.remove(i);
@@ -265,6 +280,42 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         cx.structural = true;
         Ok(Json::Null)
     })
+}
+
+/// Makes the tables of `sh`, a copy of a sheet of `wb`, tables of their own: a table's name is its
+/// alone in a workbook, so each takes the next free one (`Sales` gives `Sales2`), and the copy's slicers
+/// follow. The copies aren't joined to the query or the XML map that fills the original. Gives the
+/// names before and after.
+fn own_tables(wb: &gridcraft_model::Workbook, sh: &mut gridcraft_model::Sheet) -> Vec<(String, String)> {
+    let mut renamed: Vec<(String, String)> = Vec::with_capacity(sh.tables.len());
+    for t in &mut sh.tables {
+        let free = |n: &String| {
+            wb.table(n).is_none()
+                && !wb.names.iter().any(|d| d.name.eq_ignore_ascii_case(n))
+                && !renamed.iter().any(|(_, taken)| taken.eq_ignore_ascii_case(n))
+        };
+        // 255 characters is the longest name a table may have.
+        let base: String = t.name.chars().take(245).collect();
+        let Some(name) = (2u32..).map(|k| format!("{base}{k}")).find(free) else { continue };
+        renamed.push((std::mem::replace(&mut t.name, name.clone()), name));
+        t.table_type = None;
+        t.connection_id = None;
+        t.query_table = None;
+        for c in &mut t.columns {
+            c.unique_name = None;
+            c.query_field_id = None;
+            c.xml = None;
+        }
+    }
+    for (old, new) in &renamed {
+        for t in &mut sh.tables {
+            crate::cmd::insert::rename_table_in_columns(t, old, new);
+        }
+        for sl in sh.slicers.iter_mut().filter(|sl| sl.table.eq_ignore_ascii_case(old)) {
+            sl.table = new.clone();
+        }
+    }
+    renamed
 }
 
 pub(super) fn tab_color(s: &mut Session, p: &Json) -> Result<Json> {

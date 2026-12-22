@@ -31,6 +31,7 @@ use links::{comment, delete_comment, insert_link, open_link, reply_comment, reso
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
 use shape_format::shape_format;
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
+pub(crate) use table::{rename_table, rename_table_in_columns};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
