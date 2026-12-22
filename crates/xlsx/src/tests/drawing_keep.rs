@@ -68,7 +68,7 @@ fn package(objects: &[String], drawing_rels: &str) -> Vec<u8> {
 }
 
 /// The XML of a part of a saved or read file.
-fn part(bytes: &[u8], name: &str) -> String {
+pub(super) fn part(bytes: &[u8], name: &str) -> String {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
     let mut text = String::new();
     archive.by_name(name).unwrap().read_to_string(&mut text).unwrap();
@@ -76,12 +76,12 @@ fn part(bytes: &[u8], name: &str) -> String {
 }
 
 /// Whether a file has a part of this name.
-fn has_part(bytes: &[u8], name: &str) -> bool {
+pub(super) fn has_part(bytes: &[u8], name: &str) -> bool {
     zip::ZipArchive::new(std::io::Cursor::new(bytes)).is_ok_and(|mut a| a.by_name(name).is_ok())
 }
 
 /// The relationships of a `.rels` part, by id, as their targets.
-fn targets(rels_xml: &str) -> HashMap<String, String> {
+pub(super) fn targets(rels_xml: &str) -> HashMap<String, String> {
     let root = xml::parse(rels_xml.as_bytes()).unwrap();
     root.children
         .iter()
@@ -112,14 +112,14 @@ fn objects(xml: &str) -> HashMap<String, String> {
 }
 
 /// The value of the first attribute that starts with `key` (such as ` name="`).
-fn attr_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(super) fn attr_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let start = text.find(key)? + key.len();
     let len = text[start..].find('"')?;
     Some(&text[start..start + len])
 }
 
 /// `text` with the value of every `key` attribute (such as ` x="`) replaced by `f(value)`.
-fn map_values(text: &str, key: &str, f: impl Fn(&str) -> String) -> String {
+pub(super) fn map_values(text: &str, key: &str, f: impl Fn(&str) -> String) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(i) = rest.find(key) {
@@ -136,9 +136,9 @@ fn map_values(text: &str, key: &str, f: impl Fn(&str) -> String) -> String {
 /// An object's text as a comparison needs it: relationship ids replaced by their targets, the
 /// object id left out, and the namespace declarations an element carries taken out, since a saved
 /// element may carry the ones its scope needs.
-fn normalized(text: &str, rels: &HashMap<String, String>) -> String {
+pub(super) fn normalized(text: &str, rels: &HashMap<String, String>) -> String {
     let mut s = text.to_string();
-    for key in [" r:id=\"", " r:embed=\"", " r:link=\""] {
+    for key in [" r:id=\"", " r:embed=\"", " r:link=\"", " r:dm=\"", " r:lo=\"", " r:qs=\"", " r:cs=\""] {
         s = map_values(&s, key, |id| rels.get(id).cloned().unwrap_or_else(|| format!("missing {id}")));
     }
     s = map_values(&s, " id=\"", |_| "#".to_string());
@@ -171,7 +171,7 @@ fn saved_objects(bytes: &[u8], name: &str) -> HashMap<String, String> {
 
 /// The text of an object with its geometry masked, so that a moved or resized object can be
 /// compared with the one it was read as.
-fn masked_geometry(text: &str) -> String {
+pub(super) fn masked_geometry(text: &str) -> String {
     let mut s = text.to_string();
     for key in [" x=\"", " y=\"", " cx=\"", " cy=\""] {
         s = map_values(&s, key, |_| "_".to_string());
@@ -180,12 +180,12 @@ fn masked_geometry(text: &str) -> String {
 }
 
 /// The value of attribute `key` (such as ` y="`) of the first element of `text` that has it, as a number.
-fn number_of(text: &str, key: &str) -> i64 {
+pub(super) fn number_of(text: &str, key: &str) -> i64 {
     attr_value(text, key).and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("no {key} in {text}"))
 }
 
 /// The read workbook's first sheet, for edits.
-fn sheet_mut(wb: &mut gridcraft_model::Workbook) -> &mut Sheet {
+pub(super) fn sheet_mut(wb: &mut gridcraft_model::Workbook) -> &mut Sheet {
     Arc::make_mut(&mut wb.sheets[0])
 }
 
