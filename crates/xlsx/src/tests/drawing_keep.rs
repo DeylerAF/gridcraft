@@ -199,6 +199,7 @@ fn untouched_objects_are_saved_as_they_were_read() {
     let bytes = package(&five_objects(), DRAWING_RELS);
     let wb = read_xlsx(&bytes).unwrap().0;
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let source = source_objects(&part(&bytes, "xl/drawings/drawing1.xml"));
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     assert_eq!(source.len(), 5, "the source holds five objects");
@@ -217,6 +218,7 @@ fn untouched_objects_are_saved_as_they_were_read() {
 fn saved_ids_are_unique_and_the_relationships_resolve() {
     let bytes = package(&five_objects(), DRAWING_RELS);
     let saved = write_xlsx(&read_xlsx(&bytes).unwrap().0).unwrap();
+    super::package_check::assert_consistent(&saved);
     let xml = part(&saved, "xl/drawings/drawing1.xml");
     let ids: Vec<&str> = xml.match_indices(" id=\"").filter_map(|(i, _)| attr_value(&xml[i..], " id=\"")).collect();
     let mut unique = ids.clone();
@@ -239,6 +241,7 @@ fn moved_object_keeps_its_xml_at_the_new_place() {
     let star = shape_with_text(&wb.sheets[0], "Top");
     sheet_mut(&mut wb).shapes[star].anchor.cell.row += 2;
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let source = source_objects(&part(&bytes, "xl/drawings/drawing1.xml"));
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     let before = &source["Star"];
@@ -263,6 +266,7 @@ fn resized_object_keeps_its_xml_with_its_new_size() {
     let width = wb.sheets[0].shapes[plain].anchor.width;
     sheet_mut(&mut wb).shapes[plain].anchor.width *= 2.0;
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let source = source_objects(&part(&bytes, "xl/drawings/drawing1.xml"));
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     let (before, after) = (&source["Rectangle 2"], &written["Rectangle 2"]);
@@ -279,6 +283,7 @@ fn edited_text_is_written_from_the_model_with_its_geometry() {
     let star = shape_with_text(&wb.sheets[0], "Top");
     sheet_mut(&mut wb).shapes[star].text = "Top!".into();
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     let star_xml = written.values().find(|t| t.contains("<a:t>Top!</a:t>")).expect("the edited star is saved");
     assert!(star_xml.contains(r#"<a:prstGeom prst="star5">"#), "an edited star is still a star: {star_xml}");
@@ -295,6 +300,7 @@ fn edited_connector_keeps_its_preset_and_arrow_heads() {
     let curve = wb.sheets[0].shapes.iter().position(|s| s.geometry.as_ref().is_some_and(|g| g.preset == "curvedConnector3")).unwrap();
     sheet_mut(&mut wb).shapes[curve].rotation = 15.0;
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     let connector = written.values().find(|t| t.contains("curvedConnector3")).expect("the connector is saved");
     assert!(connector.contains(r#"<a:headEnd type="triangle"/><a:tailEnd type="stealth"/>"#), "both arrow heads are written: {connector}");
@@ -310,6 +316,7 @@ fn edited_right_arrow_stays_a_right_arrow_and_keeps_its_flip() {
     assert_eq!(wb.sheets[0].shapes[0].kind, ShapeKind::Arrow);
     sheet_mut(&mut wb).shapes[0].rotation = 10.0;
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     let arrow = written.values().next().expect("the arrow is saved");
     assert!(arrow.contains(r#"<a:prstGeom prst="rightArrow">"#), "a right arrow is not written as a line: {arrow}");
@@ -324,6 +331,7 @@ fn deleted_object_leaves_the_others_as_they_were() {
     let plain = shape_with_text(&wb.sheets[0], "Label");
     sheet_mut(&mut wb).shapes.remove(plain);
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let source = source_objects(&part(&bytes, "xl/drawings/drawing1.xml"));
     let written = saved_objects(&saved, "xl/drawings/drawing1.xml");
     assert_eq!(written.len(), 4, "the deleted shape is gone: {:?}", written.keys().collect::<Vec<_>>());
@@ -347,6 +355,7 @@ fn object_whose_relationship_is_missing_is_written_from_the_model() {
     let shape = &read.0.sheets[0].shapes[0];
     assert_eq!(shape.geometry.as_ref().map(|g| g.preset.as_str()), Some("star5"), "the model still reads the star");
     let saved = write_xlsx(&read.0).unwrap();
+    super::package_check::assert_consistent(&saved);
     let saved_xml = part(&saved, "xl/drawings/drawing1.xml");
     assert!(!saved_xml.contains("rId9"), "no dangling relationship is written");
     assert!(saved_xml.contains(r#"<a:prstGeom prst="star5">"#), "the model writes the star");
@@ -369,6 +378,7 @@ fn copied_sheet_writes_its_objects_from_the_model() {
     }
     wb.sheets.push(Arc::new(copy));
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let original = saved_objects(&saved, "xl/drawings/drawing1.xml");
     assert_eq!(original.len(), 5, "the original keeps its five objects");
     let copied = saved_objects(&saved, "xl/drawings/drawing2.xml");

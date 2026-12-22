@@ -295,6 +295,7 @@ fn smartart_is_read_with_its_drawing_shapes_and_the_embedded_fallback_picture() 
 fn untouched_kept_objects_are_saved_as_they_were_read() {
     let bytes = kept_package();
     let saved = write_xlsx(&read_xlsx(&bytes).unwrap().0).unwrap();
+    super::package_check::assert_consistent(&saved);
     for (index, kind) in KINDS.iter().enumerate() {
         assert_eq!(element_of(&saved, index), element_of(&bytes, index), "{kind:?} is saved as it was read");
     }
@@ -322,6 +323,7 @@ fn untouched_kept_objects_are_saved_as_they_were_read() {
 #[test]
 fn kept_object_ids_are_unique_and_the_relationships_resolve() {
     let saved = write_xlsx(&read_xlsx(&kept_package()).unwrap().0).unwrap();
+    super::package_check::assert_consistent(&saved);
     let xml = part(&saved, "xl/drawings/drawing1.xml");
     let ids: Vec<&str> = xml.match_indices(" id=\"").filter_map(|(i, _)| attr_value(&xml[i..], " id=\"")).collect();
     let mut unique = ids.clone();
@@ -346,6 +348,7 @@ fn moved_kept_objects_keep_their_xml_at_the_new_place() {
         anchor.cell.row += 2;
     }
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let sheet = &wb.sheets[0];
     for (index, object) in sheet.kept_objects.iter().enumerate() {
         let source = element_of(&bytes, index);
@@ -363,6 +366,7 @@ fn resized_group_takes_its_new_size_and_keeps_its_pieces() {
     let mut wb = read_xlsx(&bytes).unwrap().0;
     sheet_mut(&mut wb).kept_objects[0].anchor.width *= 2.0;
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let group = element_of(&saved, 0);
     let width = (f64::from(wb.sheets[0].kept_objects[0].anchor.width) * EMU_PER_PX).round() as i64;
     // The group's own size is its first extent; its child space and its pieces are as read.
@@ -377,6 +381,7 @@ fn deleted_kept_objects_take_their_parts_with_them() {
     let mut wb = read_xlsx(&bytes).unwrap().0;
     sheet_mut(&mut wb).kept_objects.retain(|k| k.kind != KeptKind::Diagram);
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     assert!(parts_in(&saved, "xl/diagrams/").is_empty(), "the SmartArt's parts went with it");
     assert_eq!(parts_in(&saved, "xl/media/").len(), 2, "the group's and the OLE object's pictures stay");
     assert_eq!(parts_in(&saved, "xl/embeddings/").len(), 1, "the embedded worksheet stays");
@@ -387,6 +392,7 @@ fn deleted_kept_objects_take_their_parts_with_them() {
     // Deleting the group takes its picture with it; the OLE object's fallback picture stays.
     sheet_mut(&mut wb).kept_objects.retain(|k| k.kind != KeptKind::Group);
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let pictures = parts_in(&saved, "xl/media/");
     assert_eq!(pictures.len(), 1, "only the OLE object's picture is left: {pictures:?}");
     assert_eq!(pictures[0].1, PNG);
@@ -410,11 +416,13 @@ fn smartart_without_a_drawing_part_is_kept_with_its_parts() {
     assert_eq!(kinds_of(sheet), KINDS.to_vec());
     assert!(sheet.kept_objects[1].drawing.is_empty(), "no drawing part, no shapes");
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     assert_eq!(element_of(&saved, 1), element_of(&bytes, 1), "the frame is saved as it was read");
     assert_eq!(parts_in(&saved, "xl/diagrams/").len(), 4, "data, layout, style and colours are kept");
     // Moving it works the same as for the others.
     sheet_mut(&mut wb).kept_objects[1].anchor.cell.row += 3;
     let moved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&moved);
     assert_eq!(masked_geometry(&element_of(&moved, 1)), masked_geometry(&element_of(&bytes, 1)));
 }
 
@@ -425,6 +433,7 @@ fn ole_object_and_linked_picture_are_saved_with_their_relationships() {
     // Deleting the SmartArt leaves the others as they were.
     sheet_mut(&mut wb).kept_objects.retain(|k| k.kind != KeptKind::Diagram);
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     // Once the SmartArt is gone, the OLE object's frame is the only graphic frame left.
     assert_eq!(element_named(&saved, "xdr:graphicFrame", 0), element_of(&bytes, 2), "the OLE object is saved as it was read");
     assert_eq!(element_of(&saved, 3), element_of(&bytes, 3), "the linked picture is saved as it was read");
@@ -466,6 +475,7 @@ fn picture_in_alternate_content_is_read_from_the_choice_and_both_branches_are_sa
     assert_eq!(images.len(), 1);
     assert_eq!(&images[0].data[..], &b"CHOICE PNG"[..], "Excel shows the Choice branch's picture");
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     assert_eq!(embedded_pictures(&saved), vec![b"CHOICE PNG".to_vec(), b"FALLBACK PNG".to_vec()]);
 }
 
@@ -523,6 +533,7 @@ fn picture_put_in_a_deleted_pictures_place_does_not_take_its_crop_turn_or_name()
     assert_eq!(id, old.id);
     sheet_mut(&mut wb).images.push(Image { id, anchor: old.anchor, data: old.data.clone(), mime: old.mime.clone(), alt: old.alt.clone() });
     let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
     let drawing = part(&saved, "xl/drawings/drawing1.xml");
     assert!(!drawing.contains("srcRect") && !drawing.contains("rot=") && !drawing.contains(r#"name="Logo""#), "{drawing}");
 }
