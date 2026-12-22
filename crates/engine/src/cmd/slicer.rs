@@ -8,9 +8,9 @@
 //! [`reconcile`]. Creating a slicer (`insert.slicer` / `table.insertSlicer`) selects everything,
 //! i.e. applies no filter.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use gridcraft_core::CellRef;
+use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{Anchor, AnchorMode, FilterCriterion, PivotDateGroup, PivotFilter, PivotSort, PivotTable, Slicer, Workbook};
 use serde_json::{Value as Json, json};
 
@@ -115,29 +115,58 @@ pub fn slicer_tiles(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<String> {
 /// A slicer's tiles as `(value, selected)`, for the UI. `selected` is true for every tile when the
 /// slicer has no filter (`selected == None`).
 pub fn slicer_items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<(String, bool)> {
+    let numbers = sl.pivot.map(|pid| pivot_numbers(wb, pid, &sl.column)).unwrap_or_default();
     slicer_tiles(wb, sheet, sl)
         .into_iter()
         .map(|v| {
+            let label = v.trim().to_lowercase();
             let on = match &sl.selected {
                 None => true,
-                Some(set) => set.iter().any(|x| x.trim().to_lowercase() == v.trim().to_lowercase()),
+                Some(set) => {
+                    // A tile is selected by its label, or by the number it shows.
+                    let number = numbers.iter().find(|(_, l)| l.trim().to_lowercase() == label).map(|(k, _)| *k);
+                    set.iter().any(|x| x.trim().to_lowercase() == label || (number.is_some() && pv::number_item(x) == number))
+                }
             };
             (v, on)
         })
         .collect()
 }
 
-/// The selection without the items the source no longer has. The tiles are the source's labels, so
-/// the kept items are spelled as the PivotTable spells them. Everything selected is `None`, as for
-/// a table slicer; a field with no items left keeps its selection.
-fn prune(selected: Option<Vec<String>>, tiles: &[String]) -> Option<Vec<String>> {
+/// The numbers of a PivotTable's field, each with its label under the source's format, when the field
+/// is not grouped by dates on an axis (the items of a grouped field are its groups).
+fn pivot_numbers(wb: &Workbook, pid: u32, field: &str) -> Vec<(u64, String)> {
+    let Some((si, pi)) = pivot_position(wb, pid) else { return vec![] };
+    let Some(pt) = wb.sheet(si).and_then(|sh| sh.pivots.get(pi)) else { return vec![] };
+    if date_grouped_on_axis(pt, field) {
+        return vec![];
+    }
+    let Ok(src) = pv::read_source(wb, &pt.source, si) else { return vec![] };
+    let Some(col) = src.col(field) else { return vec![] };
+    let fmt = src.formats.get(col).map(String::as_str).unwrap_or("General");
+    let mut seen: HashMap<u64, String> = HashMap::new();
+    for r in &src.rows {
+        if let Some(Value::Number(n)) = r.get(col) {
+            seen.entry(pv::number_key(*n)).or_insert_with(|| pv::item_label(wb, &Value::Number(*n), PivotDateGroup::None, fmt));
+        }
+    }
+    seen.into_iter().collect()
+}
+
+/// The selection without the items the source no longer has. An item is kept while the source has it,
+/// as its label or as its number under any format (`5` is `5.00` once the format shows two decimals),
+/// and it is kept as it was written. Everything selected is `None`, as for a table slicer.
+fn prune(selected: Option<Vec<String>>, tiles: &[String], numbers: &[(u64, String)]) -> Option<Vec<String>> {
     if tiles.is_empty() {
         return selected;
     }
     let key = |s: &str| s.trim().to_lowercase();
-    let wanted: BTreeSet<String> = selected?.iter().map(|v| key(v)).collect();
-    let kept: Vec<String> = tiles.iter().filter(|t| wanted.contains(&key(t))).cloned().collect();
-    if kept.len() == tiles.len() { None } else { Some(kept) }
+    let items = selected?;
+    let labels: BTreeSet<String> = tiles.iter().map(|t| key(t)).collect();
+    let keys: HashSet<u64> = numbers.iter().map(|(k, _)| *k).collect();
+    let kept: Vec<String> =
+        items.iter().filter(|x| labels.contains(&key(x)) || pv::number_item(x).is_some_and(|k| keys.contains(&k))).cloned().collect();
+    if tiles.iter().all(|t| items.iter().any(|x| key(x) == key(t))) { None } else { Some(kept) }
 }
 
 /// Makes a PivotTable's item filters and its slicers one state. With `from_pivot`, the filters are
@@ -176,7 +205,8 @@ pub(crate) fn reconcile(wb: &mut Workbook, pid: u32, prefer: Option<u32>, from_p
         .into_iter()
         .map(|(field, base)| {
             let tiles = pivot_tiles(wb, pid, &field);
-            let selected = prune(base, &tiles);
+            let numbers = pivot_numbers(wb, pid, &field);
+            let selected = prune(base, &tiles, &numbers);
             (field, selected)
         })
         .collect();
@@ -931,5 +961,38 @@ mod pivot_tests {
         assert_eq!(slicer(&s, id).selected, Some(vec!["East".into()]));
         assert_eq!(region_filter(&s).and_then(|f| f.selected), Some(vec!["East".into()]));
         assert_eq!(grand_total(&s), 415.0);
+    }
+
+    #[test]
+    fn a_number_selection_survives_a_number_format_and_a_sort() {
+        let mut s = sales();
+        s.execute("insert.pivotTable", json!({"rows": ["Units"], "values": ["Sales"]})).unwrap();
+        let pid = pivot_of(&s).id;
+        let id = s.execute("insert.slicer", json!({"pivot": pid, "column": "Units"})).unwrap()["slicer"].as_u64().unwrap() as u32;
+        s.execute("slicer.toggle", json!({"slicer": id, "value": "10"})).unwrap();
+        s.execute("slicer.toggle", json!({"slicer": id, "value": "5", "multi": true})).unwrap();
+        assert_eq!(grand_total(&s), 225.0);
+
+        // The source's Units show two decimals now: the same numbers, under other labels.
+        let report = s.doc().unwrap().wb.active_sheet();
+        let data = s.doc().unwrap().wb.sheets.len() - 1;
+        s.execute("sheet.activate", json!({"sheet": data})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "C2:C13", "code": "0.00"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": report})).unwrap();
+        s.execute("pivot.sort", json!({"pivot": pid, "field": "Units", "order": "desc"})).unwrap();
+        assert_eq!(slicer(&s, id).selected, Some(vec!["10".into(), "5".into()]), "the selection is kept as it was written");
+        assert_eq!(grand_total(&s), 225.0, "the report shows the same records");
+        let sl = slicer(&s, id);
+        let mut on: Vec<String> = slicer_items(&s.doc().unwrap().wb, report, &sl).into_iter().filter(|(_, on)| *on).map(|(v, _)| v).collect();
+        on.sort();
+        assert_eq!(on, vec!["10.00".to_string(), "5.00".to_string()], "the tiles show the same items selected");
+
+        // Back to the General format: the selection still holds.
+        s.execute("sheet.activate", json!({"sheet": data})).unwrap();
+        s.execute("home.numberFormat", json!({"range": "C2:C13", "code": "General"})).unwrap();
+        s.execute("sheet.activate", json!({"sheet": report})).unwrap();
+        s.execute("pivot.refresh", json!({"pivot": pid})).unwrap();
+        assert_eq!(grand_total(&s), 225.0);
+        assert_eq!(slicer(&s, id).selected, Some(vec!["10".into(), "5".into()]));
     }
 }

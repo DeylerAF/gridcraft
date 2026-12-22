@@ -33,6 +33,29 @@ impl Item {
     }
 }
 
+/// A report filter's selected items: their labels, ASCII-lowercased, and the numbers they spell.
+#[derive(Default)]
+pub(super) struct FilterItems {
+    pub(super) labels: HashSet<String>,
+    pub(super) numbers: HashSet<u64>,
+}
+
+impl FilterItems {
+    pub(super) fn new(items: &[String]) -> Self {
+        Self { labels: items.iter().map(|v| v.to_ascii_lowercase()).collect(), numbers: items.iter().filter_map(|v| number_item(v)).collect() }
+    }
+}
+
+/// The key of a number a filter can name it by: its value, with -0 as 0.
+pub(crate) fn number_key(n: f64) -> u64 {
+    (n + 0.0).to_bits()
+}
+
+/// The key of the number a stored item spells: `5` and `5.00` are one number, under any format.
+pub(crate) fn number_item(item: &str) -> Option<u64> {
+    item.trim().parse::<f64>().ok().map(number_key)
+}
+
 #[derive(Default)]
 pub(super) struct FieldItems {
     items: Vec<Item>,
