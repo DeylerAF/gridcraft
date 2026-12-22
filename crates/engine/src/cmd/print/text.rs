@@ -152,6 +152,46 @@ pub(super) fn font_for(style: &Style) -> Font {
     Font::styled(Font::family_for(&style.font.name), style.font.bold, style.font.italic)
 }
 
+/// One piece of a rich text line, laid out for print: its text in its own font, size, colour and
+/// height above the baseline, with its width.
+struct Segment {
+    text: String,
+    font: Font,
+    size: f32,
+    color: [u8; 3],
+    rise: f32,
+    underline: Underline,
+    strike: bool,
+    width: f32,
+}
+
+/// The runs of cell `c` as the pieces of one printed line, when they join to the printed `text`
+/// (see `display::rich_runs`). `size_k` is the cell's size as printed over its own (shrink to fit),
+/// `color` the colour a run without one of its own takes.
+fn rich_segments(b: &Block, c: CellRef, cf: Option<&crate::cf::CfLook>, text: &str, size_k: f32, color: [u8; 3]) -> Option<Vec<Segment>> {
+    let runs = crate::display::rich_runs(b.wb, b.sh, c, cf)?;
+    let shown: String = runs.iter().map(|r| r.text.replace(['\n', '\r'], " ")).collect();
+    if shown != text {
+        return None;
+    }
+    let unit = b.scale * size_k;
+    let mut out = Vec::with_capacity(runs.len());
+    for run in &runs {
+        let f = run.font.as_ref()?;
+        let nominal = f.size.clamp(1.0, 409.0) * unit;
+        let (size, rise) = match f.vert {
+            gridcraft_model::VertAlign::Superscript => (nominal * 0.65, nominal * 0.35),
+            gridcraft_model::VertAlign::Subscript => (nominal * 0.65, -nominal * 0.1),
+            gridcraft_model::VertAlign::Baseline => (nominal, 0.0),
+        };
+        let font = Font::styled(Font::family_for(&f.name), f.bold, f.italic);
+        let text = run.text.replace(['\n', '\r'], " ");
+        let width = gridcraft_pdf::text_width(font, size, &text);
+        out.push(Segment { text, font, size, color: rgb_of(f.color, b.wb).unwrap_or(color), rise, underline: f.underline, strike: f.strike, width });
+    }
+    Some(out)
+}
+
 fn text_direction(order: ReadingOrder) -> TextDirection {
     match order {
         ReadingOrder::Context => TextDirection::Context,
@@ -355,6 +395,17 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
+    // Rich text prints as runs only on one line, left to right, unrotated and on a sheet that is not
+    // mirrored; any other layout prints the cell's text in its one font.
+    let base_size = st.font.size.clamp(1.0, 409.0) * b.scale;
+    let rich = if !wrap && rot == 0 && direction == TextDirection::LeftToRight && !sh.right_to_left && !is_num {
+        rich_segments(b, c, l.cf.as_ref(), &text, size / base_size.max(f32::MIN_POSITIVE), color)
+    } else {
+        None
+    };
+    if let Some(segs) = &rich {
+        tw = segs.iter().map(|s| s.width).sum();
+    }
     let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
     let rotated = rot != 0 && rot != 255;
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
@@ -434,6 +485,35 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             yy += line_h;
             if yy > y + h + line_h {
                 break;
+            }
+        }
+        pg.restore();
+        return;
+    }
+    if let Some(segs) = &rich {
+        let total: f32 = segs.iter().map(|s| s.width).sum();
+        let lx = match h_align {
+            HAlign::Right => x + w - pad - total - indent,
+            HAlign::Center => x + (w + across - total) / 2.0,
+            _ => x + pad + indent,
+        };
+        let ly = first_baseline;
+        if ly - size <= y + h && ly >= y - line_h {
+            let mut sx = b.text_x(lx, total);
+            for s in segs {
+                let base = ly - s.rise;
+                pg.text_with_direction(Point::new(sx, base), s.size, s.font, s.color, &s.text, direction);
+                if s.underline != Underline::None {
+                    let uw = (s.size * 0.06).max(0.2);
+                    pg.stroke_line(sx, base + s.size * 0.12, sx + s.width, base + s.size * 0.12, uw, s.color);
+                    if matches!(s.underline, Underline::Double | Underline::DoubleAccounting) {
+                        pg.stroke_line(sx, base + s.size * 0.24, sx + s.width, base + s.size * 0.24, uw, s.color);
+                    }
+                }
+                if s.strike {
+                    pg.stroke_line(sx, base - s.size * 0.3, sx + s.width, base - s.size * 0.3, (s.size * 0.06).max(0.2), s.color);
+                }
+                sx += s.width;
             }
         }
         pg.restore();

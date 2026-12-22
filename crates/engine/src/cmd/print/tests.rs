@@ -2185,3 +2185,17 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
+
+#[test]
+fn rich_text_prints_each_run_as_its_own_piece_of_the_line() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "plain bold"})).unwrap();
+    s.execute("cell.formatText", json!({"cell": "A1", "start": 6, "end": 10, "bold": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "H2O"})).unwrap();
+    s.execute("cell.formatText", json!({"cell": "A2", "start": 1, "end": 2, "vert": "sub"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    // Each run is its own text operator, so the bold word and the subscript are drawn apart.
+    assert!(contains(&pdf, "(plain ) Tj"), "plain run drawn");
+    assert!(contains(&pdf, "(bold) Tj"), "bold run drawn");
+    assert!(contains(&pdf, "(H) Tj") && contains(&pdf, "(2) Tj") && contains(&pdf, "(O) Tj"), "subscript run drawn");
+}
