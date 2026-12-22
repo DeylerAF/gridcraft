@@ -600,6 +600,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         file_to_model.push(Some(wb.sheets.len()));
         wb.sheets.push(Arc::new(sheet));
     }
+    // PivotTable slicers are linked once every sheet and PivotTable is read.
+    crate::slicers::link_pivot_slicers(&mut cx, &mut wb, &mut pivot_caches);
     if wb.sheets.is_empty() {
         cx.warn("the workbook has no worksheets; added an empty sheet");
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));

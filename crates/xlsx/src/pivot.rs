@@ -47,7 +47,8 @@ mod read;
 mod write;
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
-pub use write::PivotWriter;
+pub(crate) use write::SlicerCache;
+pub use write::{PivotWriter, slicer_field_writable};
 pub const CT_PIVOT_TABLE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotTable+xml";
 pub const CT_PIVOT_CACHE_DEF: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml";
 pub const CT_PIVOT_CACHE_REC: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml.pivotCacheRecords+xml";
@@ -64,6 +65,9 @@ const MAX_FIELDS: usize = 16_384;
 const EXT_X14_DATA_FIELD: &str = "{E15A36E0-9728-4e99-A89B-3F7291B0FE68}";
 /// The `x14:pivotField` extension (Repeat Item Labels: `fillDownLabels`).
 const EXT_X14_FIELD: &str = "{2946ED86-A175-432a-8AC1-64E0C546D7DE}";
+/// The pivot cache definition's extension (`x14:pivotCacheDefinition`): the id a PivotTable slicer's
+/// cache names the cache by.
+const EXT_X14_CACHE: &str = "{725AE2AE-9491-48be-B2B4-4EB974FC3084}";
 /// The `x14:pivotTableDefinition` extension (Show the Values row: `hideValuesRow`).
 const EXT_X14_TABLE: &str = "{962EF5D1-5CA2-4c93-8EF4-DBF5C05439D2}";
 /// The `xpdl:pivotTableDefinition16` extension: the table's default subtotal setting

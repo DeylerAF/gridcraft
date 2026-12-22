@@ -47,7 +47,7 @@ pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
                     f.selected = Some(sel);
                 }
             }
-            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel) }),
+            (None, Some(sel)) => pt.filters.push(PivotFilter { source_col: field.clone(), selected: Some(sel), slicer: false }),
             (None, None) => {}
         }
         Ok(json!({"field": field}))
@@ -305,6 +305,16 @@ pub(super) fn delete(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         pv::clear_output(&mut cx.wb, si, pi);
+        // Its slicers go with it, on whatever sheet they are.
+        if let Some(pid) = cx.wb.sheet(si).and_then(|sh| sh.pivots.get(pi)).map(|pt| pt.id) {
+            for i in 0..cx.wb.sheets.len() {
+                if cx.wb.sheet(i).is_some_and(|sh| sh.slicers.iter().any(|sl| sl.pivot == Some(pid)))
+                    && let Some(sh) = cx.wb.sheet_mut(i)
+                {
+                    sh.slicers.retain(|sl| sl.pivot != Some(pid));
+                }
+            }
+        }
         let sh = cx.sheet_mut(si)?;
         if pi < sh.pivots.len() {
             sh.pivots.remove(pi);

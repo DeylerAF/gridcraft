@@ -1095,9 +1095,16 @@ mod tests {
                 math: EquationCache::default(),
                 geometry: None,
             }),
-            ObjKind::Slicer => {
-                s.slicers.push(Slicer { id, table: String::new(), column: String::new(), caption: String::new(), anchor, selected: None, columns: 1 })
-            }
+            ObjKind::Slicer => s.slicers.push(Slicer {
+                id,
+                table: String::new(),
+                pivot: None,
+                column: String::new(),
+                caption: String::new(),
+                anchor,
+                selected: None,
+                columns: 1,
+            }),
             ObjKind::Control => s.controls.push(FormControl { id, anchor, ..Default::default() }),
             ObjKind::Kept => s.kept_objects.push(crate::KeptObject {
                 id,

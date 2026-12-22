@@ -1551,15 +1551,21 @@ pub struct AutoFilter {
     pub criteria: Vec<(u32, FilterCriterion)>,
 }
 
-/// A slicer: an on-sheet filter widget bound to one column of a table. Clicking its value tiles
-/// sets that column's `FilterCriterion::Values` in the sheet's [`AutoFilter`] and re-applies it,
-/// so a slicer is just a visual front-end over the existing filter machinery.
+/// A slicer: an on-sheet filter widget bound to one column of a table, or to one field of a
+/// PivotTable. Clicking its value tiles sets that column's `FilterCriterion::Values` in the sheet's
+/// [`AutoFilter`] and re-applies it, so a table slicer is just a visual front-end over the existing
+/// filter machinery. A PivotTable slicer's selection is the item filter of its field in the
+/// PivotTable (see [`PivotFilter`]); `selected` here is kept equal to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Slicer {
     pub id: u32,
-    /// Name of the table this slicer filters.
+    /// Name of the table this slicer filters (empty for a PivotTable slicer).
     pub table: String,
-    /// Header name of the filtered column within the table.
+    /// Id of the PivotTable this slicer filters, instead of `table`. Ids, not names, so renaming
+    /// the PivotTable or its sheet keeps the link.
+    #[serde(default)]
+    pub pivot: Option<u32>,
+    /// Header name of the filtered column within the table, or the source field of the PivotTable.
     pub column: String,
     /// Caption shown in the slicer header (defaults to the column name).
     pub caption: String,

@@ -28,6 +28,7 @@ pub use charts::{chart_link, chart_series, clear_output, links_to, parse_chart_l
 use compute::compute_from;
 pub use compute::{NOT_A_VALUE_CELL, detail_cells, detail_records};
 pub use items::{distinct_labels, func_caption, item_label};
+pub(crate) use items::{number_item, number_key};
 #[cfg(test)]
 use output::data_cols_exceed_sheet;
 pub use output::{CellKind, OutCell, Output, RowKind};
@@ -257,6 +258,22 @@ pub fn read_source(wb: &Workbook, text: &str, default_sheet: usize) -> Result<So
 }
 
 /// Computes a PivotTable report from the workbook.
+/// `count` ids that no PivotTable of the workbook has, above every one in use and above the next
+/// object id, as a new PivotTable's is. `None` when the id space runs out. A copied sheet's
+/// PivotTables take these ids: a slicer finds its PivotTable by id, so the copy's slicers must not
+/// find the original's.
+pub(crate) fn fresh_pivot_ids(wb: &Workbook, count: usize) -> Option<Vec<u32>> {
+    let top = wb.sheets.iter().flat_map(|s| s.pivots.iter().map(|p| p.id)).max().unwrap_or(0);
+    let mut next = Some(wb.next_object_id().max(top.checked_add(1)?));
+    let mut ids = Vec::with_capacity(count.min(1 << 10));
+    while ids.len() < count {
+        let id = next?;
+        ids.push(id);
+        next = id.checked_add(1);
+    }
+    Some(ids)
+}
+
 pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Output, String> {
     let src = read_source(wb, &pt.source, pivot_sheet)?;
     compute_from(wb, pt, &src, None)
@@ -265,6 +282,11 @@ pub fn compute(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Result<Out
 /// Recomputes a pivot and writes its report. With `replace` false, refuses when the target area
 /// holds other data. Returns the written area.
 pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Result<RangeRef, String> {
+    // Its slicers keep their selection and drop the items the source no longer has; the filters
+    // are then the selection the report is computed with.
+    if let Some(pid) = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).map(|p| p.id) {
+        crate::cmd::slicer::reconcile(wb, pid, None, false);
+    }
     let pt = wb.sheet(sheet).and_then(|s| s.pivots.get(idx)).cloned().ok_or("There's no such PivotTable.")?;
     let out = compute(wb, &pt, sheet)?;
     let h = out.height().max(1);

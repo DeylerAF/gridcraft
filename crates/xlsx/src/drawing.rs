@@ -926,7 +926,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
             }
             Obj::Slicer(slicer, name) => {
                 let placement = to_placement(sheet, &slicer.anchor);
-                let xml = crate::slicers::frame(name, id, &xfrm(&slicer.anchor, "xdr:xfrm"), &xfrm(&slicer.anchor, "a:xfrm"));
+                let xml = crate::slicers::frame(name, id, &xfrm(&slicer.anchor, "xdr:xfrm"), &xfrm(&slicer.anchor, "a:xfrm"), slicer.pivot.is_some());
                 if let Some(object) = parse_craft_fragment(&xml) {
                     items.push(CraftItem::Anchor(CraftAnchor { placement, object, client_data: None }));
                 }

@@ -224,7 +224,7 @@ pub(crate) fn keep_workbook(cx: &mut Ctx<'_>, data_model: Option<&str>, ext_lst:
             continue;
         }
         // Written again from the slicers that were read; a slicer that was not says so itself.
-        if u.eq_ignore_ascii_case(crate::slicers::EXT_WORKBOOK) {
+        if u.eq_ignore_ascii_case(crate::slicers::EXT_WORKBOOK) || u.eq_ignore_ascii_case(crate::slicers::EXT_WORKBOOK_PIVOT) {
             continue;
         }
         let x = if u.eq_ignore_ascii_case(CALC_FEATURES_URI) {

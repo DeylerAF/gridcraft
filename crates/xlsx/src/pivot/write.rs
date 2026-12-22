@@ -1,4 +1,6 @@
 use super::*;
+use gridcraft_model::Sheet;
+use std::collections::HashSet;
 
 #[derive(Default)]
 struct Stats {
@@ -85,6 +87,41 @@ impl CField {
             None => self.items.iter().map(label).collect(),
         }
     }
+
+    /// Whether a stored selection names item `x`, whose caption is `label`. A number item of a field
+    /// not grouped by dates is named by its value too, so a selection made under a number format holds.
+    fn is_selected(&self, x: usize, label: &str, sel: &Selection) -> bool {
+        let number = self.group.is_none() && matches!(self.items.get(x), Some(Value::Number(_)));
+        sel.names(label, number)
+    }
+}
+
+/// The items a stored selection of a PivotTable field names, for lookups: by label (trimmed, in
+/// lower case), and by each number it reads as under any number format (`5`, `5.00`, `$5.00` and
+/// `500%` are one number).
+#[derive(Default)]
+struct Selection {
+    labels: HashSet<String>,
+    /// The canonical text of each number (`number_to_text`), which is the label of a number item.
+    numbers: HashSet<String>,
+}
+
+impl Selection {
+    fn new(selected: &[String]) -> Self {
+        let mut sel = Self::default();
+        for text in selected {
+            sel.labels.insert(text.trim().to_lowercase());
+            if let Some(n) = gridcraft_core::parse::parse_number_text(text) {
+                sel.numbers.insert(gridcraft_core::number_to_text(n));
+            }
+        }
+        sel
+    }
+
+    /// Whether an item with this label is selected: by the label, or, for a number item, by its value.
+    fn names(&self, label: &str, number: bool) -> bool {
+        self.labels.contains(&label.trim().to_lowercase()) || (number && self.numbers.contains(label.trim()))
+    }
 }
 
 /// A cache built from a PivotTable's source.
@@ -94,6 +131,9 @@ struct Cache {
     axis_map: Vec<Option<usize>>,
     source_xml: String,
     records: Option<(u64, String)>,
+    /// For each cache field a PivotTable slicer is on: which of its shared items some record reaches
+    /// once the other filters of the PivotTable apply.
+    available: HashMap<usize, Vec<bool>>,
 }
 
 /// PivotTables being written; the tables themselves are finished after the styles part (their
@@ -111,6 +151,8 @@ pub struct PivotWriter {
     /// `<pivotCache>` entries of the kept caches, listed with the written ones.
     kept_entries: String,
     next_id: u32,
+    /// The sheetId of each sheet, by its index, as the workbook names it.
+    pub(crate) sheet_ids: Vec<u32>,
 }
 
 struct Pending {
@@ -167,7 +209,8 @@ impl PivotWriter {
             // A refresh on open would recompute a Distinct Count field as Count (the file format has
             // no distinct count), so such a PivotTable opens showing the values on the sheet.
             let refresh_on_load = !pt.values.iter().any(|v| v.func == PivotFunc::DistinctCount);
-            let xml = cache_xml(&cache, rec_rid.as_deref(), wb.date_system, refresh_on_load);
+            let slicer_cache = slicer_connected(wb, pt, si).then_some(cache_id);
+            let xml = cache_xml(&cache, rec_rid.as_deref(), wb.date_system, refresh_on_load, slicer_cache);
             out.part(&cache_part, Some(CT_PIVOT_CACHE_DEF), xml.into_bytes());
             self.caches.push((cache_id, format!("pivotCache/{cache_file}")));
             self.tables += 1;
@@ -213,6 +256,32 @@ impl PivotWriter {
         v
     }
 
+    /// The items of a PivotTable slicer's cache, from the cache the PivotTable was written with: the
+    /// cache id, the PivotTable's sheetId and name in the file, and each shared item of its field
+    /// as (index, selected, no data). `None` when the PivotTable is not written or has no such field.
+    pub(crate) fn slicer_cache(&self, wb: &Workbook, pivot: u32, field: &str) -> Option<SlicerCache> {
+        let p = self.pending.iter().find(|p| wb.sheet(p.sheet).and_then(|s| s.pivots.get(p.idx)).is_some_and(|pt| pt.id == pivot))?;
+        let pt = wb.sheet(p.sheet).and_then(|s| s.pivots.get(p.idx))?;
+        let (fi, f) = p.cache.fields.iter().enumerate().find(|(_, f)| f.col.is_some() && same(&f.name, field))?;
+        if !f.itemized {
+            return None;
+        }
+        let labels = f.item_labels();
+        let selected = pt.filters.iter().find(|x| same(&x.source_col, field)).and_then(|x| x.selected.as_ref());
+        let named = selected.map(|sel| Selection::new(sel));
+        let available = p.cache.available.get(&fi);
+        let items = labels
+            .iter()
+            .enumerate()
+            .map(|(x, l)| {
+                let on = named.as_ref().is_none_or(|sel| f.is_selected(x, l, sel));
+                let no_data = available.is_some_and(|a| !a.get(x).copied().unwrap_or(true));
+                (x, on, no_data)
+            })
+            .collect();
+        Some(SlicerCache { cache_id: p.cache_id, tab_id: *self.sheet_ids.get(p.sheet)?, pivot_name: report_name(pt, p.idx), items })
+    }
+
     /// Writes the PivotTable parts. `fmt_id` maps a number format code to its styles id.
     pub fn finish(self, wb: &Workbook, out: &mut Out, fmt_id: &dyn Fn(&str) -> Option<u32>) {
         for p in self.pending {
@@ -221,6 +290,41 @@ impl PivotWriter {
             out.part(&p.part, Some(CT_PIVOT_TABLE), xml.into_bytes());
         }
     }
+}
+
+/// A PivotTable slicer's cache as the file holds it: see [`PivotWriter::slicer_cache`].
+pub(crate) struct SlicerCache {
+    pub cache_id: u32,
+    pub tab_id: u32,
+    pub pivot_name: String,
+    /// (shared item index, selected, no data).
+    pub items: Vec<(usize, bool, bool)>,
+}
+
+/// The name a PivotTable has in the file: its own, or `PivotTable<n>` for the nth one of its sheet.
+pub(crate) fn report_name(pt: &PivotTable, idx: usize) -> String {
+    if pt.name.trim().is_empty() { format!("PivotTable{}", idx + 1) } else { pt.name.clone() }
+}
+
+/// Whether a PivotTable's cache is written with a slicer's id: some slicer of the workbook connects
+/// to it and can be written.
+fn slicer_connected(wb: &Workbook, pt: &PivotTable, si: usize) -> bool {
+    wb.sheets.iter().any(|sh| sh.slicers.iter().any(|sl| sl.pivot == Some(pt.id) && slicer_field_writable(wb, pt, si, &sl.column)))
+}
+
+/// Whether a PivotTable slicer on `field` can be written: the PivotTable's cache is written (its
+/// source resolves and is not too large), the field is one of its source fields, and it is not
+/// date-grouped on an axis (a grouped field's tiles are its groups, not its items).
+pub fn slicer_field_writable(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize, field: &str) -> bool {
+    let Some((si, r, _)) = resolve_source(wb, &pt.source, pivot_sheet, 0) else { return false };
+    if r.count() > MAX_SOURCE_CELLS {
+        return false;
+    }
+    let Some(sh) = wb.sheet(si) else { return false };
+    if find_db_field(&cache_fields(sh, r), field).is_none() {
+        return false;
+    }
+    !pt.rows.iter().chain(pt.columns.iter()).any(|f| same(&f.source_col, field) && f.date_group != PivotDateGroup::None)
 }
 
 /// The file part of a package part name (`xl/pivotCache/x.xml` → `x.xml`).
@@ -469,6 +573,9 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
             cf.itemized = true;
         }
     }
+    // A PivotTable slicer shows its field's items, on an axis or not.
+    let slicer_on = slicer_fields(wb, pt);
+    itemize_slicer_fields(&mut fields, &slicer_on);
     for f in fields.iter_mut() {
         if f.group.is_some() {
             f.itemized = false;
@@ -488,6 +595,7 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
             }
         }
     }
+    let available = slicer_availability(sh, r, &rows, &fields, pt, &slicer_on);
     // Records snapshot.
     let db_fields = fields.iter().filter(|f| f.col.is_some()).count() as u64;
     let records = if (rows.len() as u64).saturating_mul(db_fields) <= MAX_RECORD_CELLS {
@@ -532,7 +640,69 @@ fn build_cache(wb: &Workbook, pt: &PivotTable, pivot_sheet: usize) -> Option<Cac
             formula: Some(f.to_string()),
         });
     }
-    Some(Cache { fields, axis_map, source_xml, records })
+    Some(Cache { fields, axis_map, source_xml, records, available })
+}
+
+/// The fields the slicers of a PivotTable are on: those of the workbook's slicers connected to it,
+/// and the PivotTable's own slicer filters.
+fn slicer_fields(wb: &Workbook, pt: &PivotTable) -> Vec<String> {
+    let mut names: Vec<String> =
+        wb.sheets.iter().flat_map(|sh| sh.slicers.iter()).filter(|sl| sl.pivot == Some(pt.id)).map(|sl| sl.column.clone()).collect();
+    names.extend(pt.filters.iter().filter(|f| f.slicer).map(|f| f.source_col.clone()));
+    names
+}
+
+/// Makes the fields of a PivotTable's slicers itemized: their items are shared items, on an axis or not.
+fn itemize_slicer_fields(fields: &mut [CField], slicer_on: &[String]) {
+    for name in slicer_on {
+        if let Some(i) = find_db_field(fields, name)
+            && let Some(cf) = fields.get_mut(i)
+        {
+            cf.itemized = true;
+        }
+    }
+}
+
+/// The availability of the items of each slicer field (see `item_availability`), by field index.
+fn slicer_availability(sh: &Sheet, r: RangeRef, rows: &[u32], fields: &[CField], pt: &PivotTable, slicer_on: &[String]) -> HashMap<usize, Vec<bool>> {
+    fields
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.itemized && slicer_on.iter().any(|name| same(name, &f.name)))
+        .map(|(i, _)| (i, item_availability(sh, r, rows, fields, pt, i)))
+        .collect()
+}
+
+/// For each shared item of cache field `field`, whether a record with that item passes every other
+/// filter of the PivotTable: an item no record reaches shows as no data in a slicer's cache.
+fn item_availability(sh: &Sheet, r: RangeRef, rows: &[u32], fields: &[CField], pt: &PivotTable, field: usize) -> Vec<bool> {
+    let f = &fields[field];
+    let mut out = vec![false; f.items.len()];
+    let Some(col) = f.col else { return vec![true; out.len()] };
+    // The other filters that select items, as (column, what they select).
+    let others: Vec<(u32, Selection)> = pt
+        .filters
+        .iter()
+        .filter(|p| !same(&p.source_col, &f.name))
+        .filter_map(|p| {
+            let selected = p.selected.as_ref()?;
+            let j = find_db_field(fields, &p.source_col)?;
+            let c = r.start.col + fields[j].col?;
+            Some((c, Selection::new(selected)))
+        })
+        .collect();
+    for &row in rows {
+        let v = sh.value(CellRef::new(row, r.start.col + col)).scalar();
+        let Some(&x) = f.index.get(&key(&v)) else { continue };
+        let passes = others.iter().all(|(c, sel)| {
+            let other = sh.value(CellRef::new(row, *c)).scalar();
+            sel.names(&label(&other), matches!(other, Value::Number(_)))
+        });
+        if passes && let Some(slot) = out.get_mut(x as usize) {
+            *slot = true;
+        }
+    }
+    out
 }
 
 fn group_items(sys: DateSystem, by: PivotDateGroup, start: f64, end: f64) -> Vec<String> {
@@ -577,7 +747,7 @@ fn item_xml(v: &Value, sys: DateSystem, date: bool) -> String {
     }
 }
 
-fn cache_xml(c: &Cache, records_rid: Option<&str>, sys: DateSystem, refresh_on_load: bool) -> String {
+fn cache_xml(c: &Cache, records_rid: Option<&str>, sys: DateSystem, refresh_on_load: bool, slicer_cache: Option<u32>) -> String {
     let mut s = format!("{XML_DECL}<pivotCacheDefinition xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\"");
     match (records_rid, &c.records) {
         (Some(rid), Some((count, _))) => {
@@ -665,7 +835,13 @@ fn cache_xml(c: &Cache, records_rid: Option<&str>, sys: DateSystem, refresh_on_l
         }
         s.push_str("</cacheField>");
     }
-    s.push_str("</cacheFields></pivotCacheDefinition>");
+    s.push_str("</cacheFields>");
+    // The id the workbook's slicer caches name this cache by (`x14:pivotCacheDefinition`).
+    if let Some(id) = slicer_cache {
+        let _ =
+            write!(s, "<extLst><ext uri=\"{EXT_X14_CACHE}\" xmlns:x14=\"{NS_X14}\"><x14:pivotCacheDefinition pivotCacheId=\"{id}\"/></ext></extLst>");
+    }
+    s.push_str("</pivotCacheDefinition>");
     s
 }
 
@@ -707,11 +883,13 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
                 }
             }
             None => {
-                if let Some(i) = find_db(&f.source_col)
-                    && !pages.iter().any(|(j, _)| *j == i)
-                {
-                    pages.push((i, f));
-                    hidden.insert(i, f);
+                if let Some(i) = find_db(&f.source_col) {
+                    if f.slicer {
+                        hidden.insert(i, f);
+                    } else if !pages.iter().any(|(j, _)| *j == i) {
+                        pages.push((i, f));
+                        hidden.insert(i, f);
+                    }
                 }
             }
         }
@@ -722,7 +900,7 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     let layout = PivotTableLayout { row_fields, column_fields, hidden_fields: hidden, page_fields: pages, values };
 
     let compact = pt.layout == PivotLayout::Compact;
-    let name = if pt.name.trim().is_empty() { format!("PivotTable{}", idx + 1) } else { pt.name.clone() };
+    let name = report_name(pt, idx);
     let mut s = format!(
         "{XML_DECL}<pivotTableDefinition xmlns=\"{NS_MAIN}\" name=\"{}\" cacheId=\"{cache_id}\" applyNumberFormats=\"0\" applyBorderFormats=\"0\" applyFontFormats=\"0\" applyPatternFormats=\"0\" applyAlignmentFormats=\"0\" applyWidthHeightFormats=\"1\" dataCaption=\"{}\"",
         esc_attr(&name),
@@ -884,12 +1062,16 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         let filter = layout.hidden_fields.get(&i).copied();
         let labels = f.item_labels();
         let is_page = axis == Some("axisPage");
-        // Hidden items; never hide every item (a field needs one visible item).
+        // Hidden items; never hide every item (a field needs one visible item). A field in no area
+        // is filtered by a slicer only, where an empty selection hides every item, as the slicer shows it.
         let mut hide: Vec<bool> = match filter.and_then(|f| f.selected.as_ref()) {
-            Some(sel) if !(is_page && sel.len() == 1) => labels.iter().map(|l| !sel.iter().any(|x| same(x, l))).collect(),
+            Some(sel) if !(is_page && sel.len() == 1) => {
+                let named = Selection::new(sel);
+                labels.iter().enumerate().map(|(x, l)| !f.is_selected(x, l, &named)).collect()
+            }
             _ => vec![false; labels.len()],
         };
-        if !hide.is_empty() && hide.iter().all(|h| *h) {
+        if axis.is_some() && !hide.is_empty() && hide.iter().all(|h| *h) {
             hide.iter_mut().for_each(|h| *h = false);
         }
         if is_page && hide.iter().any(|h| *h) {
@@ -914,7 +1096,7 @@ fn write_pivot_fields(s: &mut String, pt: &PivotTable, c: &Cache, layout: &Pivot
         if !pt.subtotals_top {
             s.push_str(" subtotalTop=\"0\"");
         }
-        if axis.is_some() {
+        if axis.is_some() || hide.iter().any(|h| *h) {
             let collapsed: &[String] = af.map(|f| f.collapsed_items.as_slice()).unwrap_or(&[]);
             let captions: &[(String, String)] = af.map(|f| f.item_captions.as_slice()).unwrap_or(&[]);
             // Items in display order: the manual order (unlisted items after), else cache order.
@@ -995,10 +1177,9 @@ fn write_page_fields(s: &mut String, c: &Cache, layout: &PivotTableLayout<'_>) {
     let _ = write!(s, "<pageFields count=\"{}\">", layout.page_fields.len());
     for (i, filter) in &layout.page_fields {
         let _ = write!(s, "<pageField fld=\"{i}\"");
-        if let Some(selected) = &filter.selected
-            && selected.len() == 1
-            && let Some(one) = selected.first()
-            && let Some(x) = c.fields.get(*i).and_then(|field| field.item_labels().iter().position(|label| same(label, one)))
+        let named = filter.selected.as_deref().filter(|sel| sel.len() == 1).map(Selection::new);
+        if let (Some(named), Some(field)) = (named, c.fields.get(*i))
+            && let Some(x) = field.item_labels().iter().enumerate().position(|(x, label)| field.is_selected(x, label, &named))
         {
             let _ = write!(s, " item=\"{x}\"");
         }

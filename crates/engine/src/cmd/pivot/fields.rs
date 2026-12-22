@@ -199,9 +199,10 @@ pub(super) fn add_to_area(pt: &mut PivotTable, src: &pv::Source, placement: Area
         _ => {
             take_from_axes(pt, &field);
             let existing = pt.filters.iter().position(|f| f.source_col.eq_ignore_ascii_case(&field));
+            // In the filter area the field is a report filter, shown as one, even when a slicer had it.
             let entry = match existing {
-                Some(i) => pt.filters.remove(i),
-                None => PivotFilter { source_col: field, selected: None },
+                Some(i) => PivotFilter { slicer: false, ..pt.filters.remove(i) },
+                None => PivotFilter { source_col: field, selected: None, slicer: false },
             };
             let at = position.unwrap_or(pt.filters.len()).min(pt.filters.len());
             pt.filters.insert(at, entry);
@@ -256,9 +257,21 @@ pub(super) fn update(s: &mut Session, p: &Json, f: impl FnOnce(&mut PivotTable, 
         let src = pv::read_source(&cx.wb, &pt.source, si).map_err(other)?;
         let mut new = pt.clone();
         let mut out = f(&mut new, &src, &cx.wb)?;
+        let pid = new.id;
+        // A field the change groups by dates on an axis cannot keep its slicer: the slicer would not be written.
+        let grouped = cx.wb.sheets.iter().flat_map(|sh| sh.slicers.iter()).any(|sl| {
+            sl.pivot == Some(pid)
+                && crate::cmd::slicer::date_grouped_on_axis(&new, &sl.column)
+                && !crate::cmd::slicer::date_grouped_on_axis(&pt, &sl.column)
+        });
+        if grouped {
+            return Err(other("This field has a slicer, and a slicer cannot filter a field grouped by dates on an axis: delete the slicer first."));
+        }
         if let Some(slot) = cx.sheet_mut(si)?.pivots.get_mut(pi) {
             *slot = new;
         }
+        // The item filters just changed: the slicers of this PivotTable follow them.
+        crate::cmd::slicer::reconcile(&mut cx.wb, pid, None, true);
         let area = pv::refresh(&mut cx.wb, si, pi, replace).map_err(other)?;
         cx.structural = true;
         if out.is_null() {
@@ -293,7 +306,7 @@ pub(super) fn fields(s: &mut Session, p: &Json) -> Result<Json> {
                 if pt.values.iter().any(|f| f.source_col.eq_ignore_ascii_case(h)) {
                     areas.push("values");
                 }
-                if pt.filters.iter().any(|f| f.source_col.eq_ignore_ascii_case(h)) && !in_axes(pt, h) {
+                if pt.filters.iter().any(|f| f.source_col.eq_ignore_ascii_case(h) && !f.slicer) && !in_axes(pt, h) {
                     areas.push("filters");
                 }
                 json!({

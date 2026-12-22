@@ -150,6 +150,10 @@ pub struct PivotFilter {
     pub source_col: String,
     /// Item labels shown; `None` = all.
     pub selected: Option<Vec<String>>,
+    /// Set by a PivotTable slicer on a field that is not a report filter: the field's items are
+    /// filtered like any filter, but the field is not shown in the filter area. The slicer and this
+    /// filter are one state.
+    pub slicer: bool,
 }
 
 /// A PivotTable: its definition plus where its output was last written. The output itself is

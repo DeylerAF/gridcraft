@@ -49,6 +49,16 @@ pub(super) fn delete_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let order: Vec<String> = d.wb.sheets.iter().map(|s| s.name.clone()).collect();
     let d = s.doc_mut()?;
     edit_doc(d, |cx| {
+        // The PivotTables of the sheet go with it, and so do the slicers that filter them, on any sheet
+        // (as pivot.delete removes them).
+        let gone: Vec<u32> = cx.wb.sheet(i).map(|sh| sh.pivots.iter().map(|p| p.id).collect()).unwrap_or_default();
+        for j in 0..cx.wb.sheets.len() {
+            if cx.wb.sheet(j).is_some_and(|sh| sh.slicers.iter().any(|sl| sl.pivot.is_some_and(|p| gone.contains(&p))))
+                && let Some(sh) = cx.wb.sheet_mut(j)
+            {
+                sh.slicers.retain(|sl| !sl.pivot.is_some_and(|p| gone.contains(&p)));
+            }
+        }
         cx.wb.sheets.remove(i);
         cx.wb.names_mut().retain(|n| n.scope != Some(i));
         // Every reference into the deleted sheet becomes #REF!.
@@ -163,6 +173,19 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // the original, and the copy is written from the model.
             let file_objects = sh.preserved.as_deref().map(|p| p.objects.clone()).unwrap_or_default();
             sh.preserved = None;
+            // The copy's PivotTables are PivotTables of their own. A slicer finds its PivotTable by id,
+            // so the copy's slicers are linked to the copy's PivotTables, not to the original's.
+            let pivot_ids =
+                crate::pivot::fresh_pivot_ids(&cx.wb, sh.pivots.len()).ok_or_else(|| bad("sheet.move", "no free PivotTable ids are left"))?;
+            let renamed: Vec<(u32, u32)> = sh.pivots.iter().map(|p| p.id).zip(pivot_ids.iter().copied()).collect();
+            for (pt, id) in sh.pivots.iter_mut().zip(pivot_ids) {
+                pt.id = id;
+            }
+            for sl in sh.slicers.iter_mut() {
+                if let Some((_, new)) = sl.pivot.and_then(|old| renamed.iter().find(|(o, _)| *o == old)) {
+                    sl.pivot = Some(*new);
+                }
+            }
             // Object ids are unique across the workbook (selection and the `{kind, id}` commands
             // rely on it), so the copied objects get fresh ones (free ones, even when a file used
             // the largest id).
