@@ -2185,3 +2185,40 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
+
+/// A gradient cell prints as pieces clipped to the cell: up to 64 strips for a linear gradient at a
+/// multiple of 90 degrees, and a grid of up to 144 rectangles for any other gradient.
+#[test]
+fn a_gradient_fill_prints_as_strips_or_a_grid_clipped_to_its_cell() {
+    let ranges = ["A1:B1", "A2", "A3"];
+    // The same ranges filled solid: the block clips every page has, and no per-cell clip.
+    let mut plain = s();
+    for range in ranges {
+        plain.execute("home.fillColor", json!({"range": range, "color": "#808080"})).unwrap();
+    }
+    let baseline = pdf_pages(&mut plain)[0].matches(" re W n\n").count();
+
+    let mut s = s();
+    let stops = json!([[0, "#FF0000"], [1, "#0000FF"]]);
+    s.execute("home.fillGradient", json!({"range": "A1:B1", "stops": stops, "degree": 0})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A2", "stops": stops, "degree": 45})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A3", "stops": [[0, "#FFFFFF"], [1, "#000000"]], "path": {}})).unwrap();
+    let pages = pdf_pages(&mut s);
+    let page = &pages[0];
+    // Two cells at 0 degrees (64 strips each), one at 45 degrees and one path gradient (144 each).
+    assert_eq!(page.matches(" re f\n").count(), 2 * 64 + 2 * 144, "{}", &page[..page.len().min(800)]);
+    // One clip per gradient cell, on top of the block clips the solid version also has.
+    assert_eq!(page.matches(" re W n\n").count(), baseline + 4);
+    // The first strip of the first cell is nearly red, and the last nearly blue.
+    let colours: Vec<[f64; 3]> = page
+        .lines()
+        .filter_map(|l| l.strip_suffix(" rg"))
+        .filter_map(|l| {
+            let v: Vec<f64> = l.split(' ').filter_map(|t| t.parse().ok()).collect();
+            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+        })
+        .collect();
+    let first = colours.first().expect("a colour before the first strip");
+    assert!(first[0] > 0.9 && first[2] < 0.1, "first strip {first:?}");
+    assert!(colours.iter().any(|c| c[0] < 0.1 && c[2] > 0.9), "blue at the end of the first cell");
+}
