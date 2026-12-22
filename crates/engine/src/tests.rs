@@ -10652,3 +10652,26 @@ fn convert_to_comments_respects_sheet_protection() {
     s.execute("review.unprotectSheet", json!({})).unwrap();
     assert_eq!(s.execute("review.convertToComments", json!({})).unwrap()["converted"], 1);
 }
+
+/// A copied gradient cell carries its CSS gradient after the solid colour, so a browser that cannot
+/// read the gradient shows the solid colour; a solid cell carries no gradient at all.
+#[test]
+fn html_copy_writes_a_css_gradient_over_the_solid_colour() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "linear"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "path"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "solid"})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "degree": 90})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A2", "stops": [[0, "#FFFFFF"], [0.5, "#00FF00"], [1, "#000000"]], "path": {}})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A3", "color": "#808080"})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1:A3", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    // OOXML 90 degrees runs top to bottom, which CSS calls 180 degrees.
+    assert!(html.contains("background:#FF0000;background:linear-gradient(180deg,#FF0000 0%,#0000FF 100%);"), "{html}");
+    assert!(
+        html.contains("background:#FFFFFF;background:radial-gradient(ellipse farthest-side at 50% 50%,#FFFFFF 0%,#00FF00 50%,#000000 100%);"),
+        "{html}"
+    );
+    assert_eq!(html.matches("gradient").count(), 2, "only the two gradient cells: {html}");
+    assert!(html.contains("background:#808080;"), "{html}");
+}

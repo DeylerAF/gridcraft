@@ -732,6 +732,12 @@ fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef, dir: CellDir) -> String 
     {
         let _ = write!(css, "background:{h};");
     }
+    // The gradient comes after the solid colour: a browser that cannot read it keeps the solid one.
+    if st.fill.pattern == gridcraft_model::PatternType::Solid
+        && let Some(image) = st.fill.gradient.as_deref().and_then(|g| html_gradient(g, wb))
+    {
+        let _ = write!(css, "background:{image};");
+    }
     let v = sh.value(c);
     let align = match st.align.h {
         gridcraft_model::HAlign::Center => Some("center"),
@@ -745,6 +751,40 @@ fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef, dir: CellDir) -> String 
         let _ = write!(css, "text-align:{align};");
     }
     css
+}
+
+/// The CSS `background-image` of a gradient fill, or `None` when fewer than two of its stops have a
+/// colour. A linear angle is the OOXML one turned by 90 degrees: CSS 0 points up, while OOXML 0 runs
+/// left to right. A path gradient becomes a radial gradient from the centre of its inner rectangle,
+/// which approximates it: CSS has no rectangular bands.
+fn html_gradient(g: &gridcraft_model::style::GradientFill, wb: &Workbook) -> Option<String> {
+    use gridcraft_model::style::GradientKind;
+    let stops: Vec<String> = g
+        .resolved_stops(&wb.theme)
+        .iter()
+        .map(|(position, [r, gr, b])| format!("#{r:02X}{gr:02X}{b:02X} {}%", css_number(position * 100.0)))
+        .collect();
+    if stops.len() < 2 {
+        return None;
+    }
+    let stops = stops.join(",");
+    match g.kind {
+        GradientKind::Linear { .. } => {
+            let css_angle = g.kind.degrees()? + 90.0;
+            Some(format!("linear-gradient({}deg,{stops})", css_number(css_angle)))
+        }
+        GradientKind::Path { .. } => {
+            let [left, right, top, bottom] = g.kind.insets()?;
+            let (cx, cy) = ((left + 1.0 - right) / 2.0 * 100.0, (top + 1.0 - bottom) / 2.0 * 100.0);
+            Some(format!("radial-gradient(ellipse farthest-side at {}% {}%,{stops})", css_number(cx), css_number(cy)))
+        }
+    }
+}
+
+/// A CSS number with at most three decimals and no trailing zeros.
+fn css_number(v: f64) -> String {
+    let s = format!("{v:.3}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// How a cell marks its direction in HTML. Text on a right-to-left sheet, or text with
