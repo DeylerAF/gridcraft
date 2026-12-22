@@ -230,6 +230,48 @@ pub(super) fn merged_edges(wb: &Workbook, si: usize, sh: &Sheet, geo: &Geo, area
     out
 }
 
+/// The layout of a rich text cell: one section per run, in the run's own size, family, italic,
+/// colour, underline, strike and height (a superscript raised, a subscript lowered). `z` is the
+/// zoom, `scale` the shrink to fit over the cell's size. `None` when the runs do not join to `text`
+/// (the text the grid lays out), so the caller lays out the plain text. Imitated bold (a font with
+/// no bold face) is painted for the whole cell only, not for a run.
+pub(super) fn rich_job(
+    runs: &[gridcraft_engine::model::RichRun],
+    text: &str,
+    wb: &Workbook,
+    z: f32,
+    scale: f32,
+    color: Color32,
+    wrap: f32,
+) -> Option<egui::text::LayoutJob> {
+    let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
+    if joined != text {
+        return None;
+    }
+    let mut job = egui::text::LayoutJob::simple(String::new(), FontId::default(), color, wrap);
+    job.text.clear();
+    job.sections.clear();
+    let px_per_pt = 96.0 / 72.0 * z * scale;
+    for run in runs {
+        let f = run.font.as_ref()?;
+        let (size_k, valign) = match f.vert {
+            gridcraft_engine::model::VertAlign::Superscript => (0.65, egui::Align::TOP),
+            gridcraft_engine::model::VertAlign::Subscript => (0.65, egui::Align::BOTTOM),
+            gridcraft_engine::model::VertAlign::Baseline => (1.0, egui::Align::BOTTOM),
+        };
+        let size = f.size.clamp(1.0, 409.0) * px_per_pt * size_k;
+        let ink = col32(f.color, wb, color);
+        let line = Stroke::new((size / 16.0).max(1.0), ink);
+        let mut format = egui::text::TextFormat::simple(FontId::new(size, theme::cell_family(&f.name, f.bold, f.italic)), ink);
+        format.italics = f.italic && crate::fonts::is_slanted(&f.name, f.bold);
+        format.underline = if f.underline != Underline::None { line } else { Stroke::NONE };
+        format.strikethrough = if f.strike { line } else { Stroke::NONE };
+        format.valign = valign;
+        job.append(&run.text, 0.0, format);
+    }
+    Some(job)
+}
+
 /// One cell's text as a layout job, wrapped at `wrap` (`f32::INFINITY`: one line). `slant` draws it
 /// oblique, for an italic cell whose font has no italic face (see [`crate::fonts::is_slanted`]).
 pub(super) fn cell_job(text: String, font: FontId, color: Color32, wrap: f32, slant: bool) -> egui::text::LayoutJob {

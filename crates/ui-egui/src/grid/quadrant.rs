@@ -1,7 +1,7 @@
 use super::active_row::paint_active_row;
 use super::cell_paint::{
     Look, MergedArea, cell_job, cell_text_y, center_across_end, col32, display_text, galley_baseline_bounds, look, merged_edges, paint_border,
-    paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, rotated_text_pos, shrink_font, wrapped_cell_text_y,
+    paint_cell_galley, paint_cf_icon, paint_worksheet_edge, painted_halign, rich_job, rotated_text_pos, shrink_font, wrapped_cell_text_y,
 };
 use super::geo::Geo;
 use super::tables::{filter_button_rect, paint_filter_button};
@@ -461,11 +461,16 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     let indent = st.align.indent as f32 * 9.0 * z;
     let pad = 2.5 * z;
     let rotated = st.align.rotation != 0 && st.align.rotation != 255;
+    // A rich text cell draws each run in its own format; a rotated one draws its text in one.
+    let runs = if rotated { None } else { gridcraft_engine::display::rich_runs(wb, sh, c, cfl.as_ref()) };
     let can_wrap = gridcraft_engine::display::cell_can_wrap(wb, sh, c, &v);
     // Rotated text wraps along its own direction (below), not across the column width.
     if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
         let wrap_w = (rect.width() - 2.0 * pad - indent).max(4.0);
-        let mut job = cell_job(text.clone(), font.clone(), color, wrap_w, slant);
+        let mut job = match runs.as_deref().and_then(|r| rich_job(r, &text, wb, z, 1.0, color, wrap_w)) {
+            Some(job) => job,
+            None => cell_job(text.clone(), font.clone(), color, wrap_w, slant),
+        };
         job.direction = direction;
         job.halign_min_is_start = false;
         job.halign = match painted_halign(halign, geo.rtl) {
@@ -497,9 +502,24 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
         .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
         .flatten();
     let shrunk = small.is_some();
+    // The runs as this line lays them out: line breaks removed, as the text is.
+    let runs_line: Option<Vec<gridcraft_engine::model::RichRun>> = runs.as_ref().map(|rs| {
+        rs.iter()
+            .map(|r| gridcraft_engine::model::RichRun {
+                text: r.text.chars().filter(|ch| !matches!(*ch, '\n' | '\r')).collect(),
+                font: r.font.clone(),
+            })
+            .collect()
+    });
     let font = small.unwrap_or(font);
+    // The shrunk size over the cell's own, so every run shrinks as the line does.
+    let shrink_k = font.size / size.max(f32::MIN_POSITIVE);
     let layout = |text: String| {
-        let mut job = cell_job(text, font.clone(), color, f32::INFINITY, slant);
+        let mut job =
+            match runs_line.as_deref().filter(|_| text == first_line).and_then(|r| rich_job(r, &text, wb, z, shrink_k, color, f32::INFINITY)) {
+                Some(job) => job,
+                None => cell_job(text, font.clone(), color, f32::INFINITY, slant),
+            };
         job.direction = direction;
         job.halign_min_is_start = false;
         p.layout_job(job)
