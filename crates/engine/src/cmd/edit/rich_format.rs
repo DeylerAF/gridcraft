@@ -153,7 +153,7 @@ pub(super) fn format_text(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     let index = |k: &str| {
-        p.get(k).and_then(Json::as_u64).map(|n| n as usize).ok_or_else(|| bad("cell.formatText", &format!("missing `{k}`, the character number")))
+        p.get(k).and_then(Json::as_u64).map(|n| n as usize).ok_or_else(|| bad("cell.formatText", format!("missing `{k}`, the character number")))
     };
     let (start, end) = (index("start")?, index("end")?);
     let change = Change::from_params(p)?;
