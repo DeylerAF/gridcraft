@@ -9065,6 +9065,7 @@ fn a_script_cannot_switch_windows() {
 
 mod chart_data;
 mod controls;
+mod rich_text;
 mod equation;
 mod json_golden;
 mod macros;

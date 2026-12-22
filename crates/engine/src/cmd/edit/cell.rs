@@ -214,6 +214,12 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             return Ok(Json::Null);
         }
         let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        // A plain text typed over a rich text keeps the formats of the characters it shares.
+        let old = cx.wb.sheet(sheet).and_then(|sh| sh.cell(at)).cloned();
+        let cell = cell.map(|mut c| {
+            crate::rich::carry_over(old.as_ref(), &mut c);
+            c
+        });
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
@@ -297,13 +303,13 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                         value: Value::number(n.as_f64().unwrap_or(0.0)),
                         formula: None,
                         style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
-                        py: None rich: None,
+                        py: None, rich: None,
                     }),
                     Json::Bool(b) => Some(Cell {
                         value: Value::Bool(*b),
                         formula: None,
                         style: cx.wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default(),
-                        py: None rich: None,
+                        py: None, rich: None,
                     }),
                     // Text as given: no date or number reading, and a leading `'` is part of the
                     // text rather than the marker that makes it text. A formula is still a

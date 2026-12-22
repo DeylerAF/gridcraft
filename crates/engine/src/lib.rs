@@ -23,6 +23,7 @@ pub mod paper;
 pub mod pivot;
 pub mod pivot_calc;
 pub mod recent;
+pub(crate) mod rich;
 pub mod record;
 pub mod sample;
 pub mod selection;
