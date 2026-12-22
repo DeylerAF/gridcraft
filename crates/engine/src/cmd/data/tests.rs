@@ -1283,3 +1283,13 @@ fn the_date_tree_follows_the_other_columns_filters() {
     assert_eq!(tree.iter().map(|y| y.year).collect::<Vec<_>>(), [2023, 2024]);
     assert_eq!(tree[1].months.iter().map(|m| m.month).collect::<Vec<_>>(), [4], "March's rows have quantities 1 and 2");
 }
+
+#[test]
+fn a_colour_sort_orders_by_the_colour_the_cell_shows() {
+    let mut s = coloured_cells();
+    s.execute("range.setValues", json!({"range": "B1", "values": [["Name"], ["p"], ["q"], ["r"], ["s"], ["t"]]})).unwrap();
+    s.execute("data.sort", json!({"range": "A1:B6", "header": true, "keys": [{"column": "A", "by": "cellColor"}]})).unwrap();
+    let names: Vec<serde_json::Value> = (2..=6).map(|r| s.execute("cell.get", json!({"cell": format!("B{r}")})).unwrap()["value"].clone()).collect();
+    // Blue, then the two reds in their order, then the conditional light red, then no fill last.
+    assert_eq!(names, [json!("q"), json!("p"), json!("t"), json!("s"), json!("r")]);
+}

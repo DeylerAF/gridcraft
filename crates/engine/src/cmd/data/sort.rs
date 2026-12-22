@@ -114,24 +114,28 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         }
         let n = if by_cols { body.width() } else { body.height() };
         let line = |i: u32, k: u32| if by_cols { CellRef::new(k, body.start.col + i) } else { CellRef::new(body.start.row + i, k) };
-        let theme = cx.wb.theme.clone();
-        let styles = &cx.wb.styles;
-        let key_val = |i: u32, k: &SortKey| -> (Value, u32) {
+        // A colour key compares the colour the cell shows, resolved through the theme, with its
+        // conditional formats and table style applied, as the filter by colour does.
+        let wb = &cx.wb;
+        let mut cf = crate::cf::CfCache::new();
+        let key_val = |i: u32, k: &SortKey, cf: &mut crate::cf::CfCache| -> (Value, u32) {
             let c = line(i, k.col);
             let v = sh.value(c);
             let color = match k.by.as_str() {
-                "cellColor" => {
-                    styles.get(sh.style_id(c)).fill.fg.resolve(&theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
-                }
-                "fontColor" => {
-                    styles.get(sh.style_id(c)).font.color.resolve(&theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
+                "cellColor" | "fontColor" => {
+                    let look = crate::cmd::print::draw::cell_look(wb, sheet, sh, c, cf);
+                    let rgb = if k.by == "cellColor" { look.fill } else { look.style.font.color.resolve(&wb.theme) };
+                    rgb.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
                 }
                 _ => 0,
             };
             (v, color)
         };
         let mut order: Vec<u32> = (0..n).collect();
-        let keyed: Vec<Vec<(Value, u32)>> = (0..n).map(|i| keys.iter().map(|k| key_val(i, k)).collect()).collect();
+        let mut keyed: Vec<Vec<(Value, u32)>> = Vec::new();
+        for i in 0..n {
+            keyed.push(keys.iter().map(|k| key_val(i, k, &mut cf)).collect());
+        }
         order.sort_by(|&a, &b| {
             for (ki, k) in keys.iter().enumerate() {
                 let (va, ca) = &keyed[a as usize][ki];
