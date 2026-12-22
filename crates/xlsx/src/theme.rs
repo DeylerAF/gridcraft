@@ -139,7 +139,20 @@ pub fn write_theme(t: &Theme) -> String {
         esc_attr(&t.minor_font_cs),
         script_fonts_xml(&t.minor_font_scripts)
     );
-    // Format scheme: three entries per list, as the schema requires.
+    // The file's own format scheme when the model kept it: shapes refer to its styles by index, so
+    // a save that rewrote it would change the untouched ones.
+    if t.format_scheme.is_empty() {
+        push_generic_format_scheme(&mut s);
+    } else {
+        s.push_str(&t.format_scheme);
+    }
+    s.push_str("</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>");
+    s
+}
+
+/// GridCraft's own format scheme, for a workbook whose file had none: three entries per list, as
+/// the schema requires.
+fn push_generic_format_scheme(s: &mut String) {
     s.push_str("<a:fmtScheme name=\"Craft\"><a:fillStyleLst>");
     for _ in 0..3 {
         s.push_str("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
@@ -159,8 +172,45 @@ pub fn write_theme(t: &Theme) -> String {
     for _ in 0..3 {
         s.push_str("<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
     }
-    s.push_str("</a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>");
-    s
+    s.push_str("</a:bgFillStyleLst></a:fmtScheme>");
+}
+
+/// The longest format scheme kept, in bytes of XML: a file's styles take a few kilobytes, so a
+/// longer one (a hostile file) is not kept and the workbook gets GridCraft's own.
+const MAX_FORMAT_SCHEME_BYTES: usize = 64 * 1024;
+
+/// The theme's format scheme as XML with the `a:` prefix, or empty when the theme has none, it is
+/// too long to keep, or it is GridCraft's own (the writer makes that one without being told).
+pub(crate) fn format_scheme_xml(root: &El) -> String {
+    let Some(scheme) = root.path(&["themeElements", "fmtScheme"]) else { return String::new() };
+    let mut out = String::new();
+    write_scheme_el(scheme, &mut out);
+    let mut own = String::new();
+    push_generic_format_scheme(&mut own);
+    if out.len() > MAX_FORMAT_SCHEME_BYTES || out == own { String::new() } else { out }
+}
+
+/// Writes `e` and its children in the theme's `a:` namespace: the parser keeps local names only,
+/// and a format scheme holds DrawingML elements alone. Stops once the output passes the cap, so a
+/// hostile scheme is not written out in full.
+fn write_scheme_el(e: &El, out: &mut String) {
+    if out.len() > MAX_FORMAT_SCHEME_BYTES {
+        return;
+    }
+    let _ = write!(out, "<a:{}", e.name);
+    for (k, v) in &e.attrs {
+        let _ = write!(out, " {k}=\"{}\"", esc_attr(v));
+    }
+    if e.children.is_empty() && e.text.is_empty() {
+        out.push_str("/>");
+        return;
+    }
+    out.push('>');
+    out.push_str(&esc_attr(&e.text));
+    for child in &e.children {
+        write_scheme_el(child, out);
+    }
+    let _ = write!(out, "</a:{}>", e.name);
 }
 
 #[cfg(test)]
@@ -264,5 +314,35 @@ mod tests {
         let t = read_theme(&crate::xml::parse(xml.as_bytes()).unwrap());
         assert_eq!(t.major_font_scripts.len(), 64);
         assert!(t.major_font_scripts.iter().all(|(script, face)| script.chars().count() <= 256 && face.chars().count() <= 256));
+    }
+}
+
+#[cfg(test)]
+mod format_scheme_tests {
+    use super::*;
+
+    const NS: &str = r#"<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office">"#;
+
+    /// The file's own line styles are kept and written back, not replaced by GridCraft's.
+    #[test]
+    fn own_format_scheme_is_kept_and_written_back() {
+        let x = format!(
+            r#"{NS}<a:themeElements><a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="31750"><a:solidFill><a:srgbClr val="226644"/></a:solidFill></a:ln></a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#
+        );
+        let kept = format_scheme_xml(&crate::xml::parse(x.as_bytes()).unwrap());
+        assert!(kept.starts_with(r#"<a:fmtScheme name="Office"><a:lnStyleLst><a:ln w="31750">"#), "{kept}");
+        let written = write_theme(&Theme { format_scheme: kept.clone(), ..Theme::default() });
+        assert!(written.contains(&kept), "{written}");
+    }
+
+    /// A scheme too long to keep is not kept, and a theme without one keeps none.
+    #[test]
+    fn hostile_format_scheme_is_not_kept() {
+        let lines = r#"<a:ln w="1"/>"#.repeat(10_000);
+        let x =
+            format!(r#"{NS}<a:themeElements><a:fmtScheme name="Big"><a:lnStyleLst>{lines}</a:lnStyleLst></a:fmtScheme></a:themeElements></a:theme>"#);
+        assert!(format_scheme_xml(&crate::xml::parse(x.as_bytes()).unwrap()).is_empty());
+        let none = format!(r#"{NS}<a:themeElements/></a:theme>"#);
+        assert!(format_scheme_xml(&crate::xml::parse(none.as_bytes()).unwrap()).is_empty());
     }
 }

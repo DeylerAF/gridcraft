@@ -212,3 +212,28 @@ fn width_only_outline_survives_xlsx_save_with_automatic_color() {
         }
     }
 }
+
+#[test]
+fn untouched_outlines_are_saved_as_they_were_read() {
+    let bytes = fixture(&[
+        (Some(2), ""),
+        (Some(2), r#"<a:ln w="19050"><a:solidFill><a:srgbClr val="B04020"/></a:solidFill></a:ln>"#),
+        (Some(2), "<a:ln><a:noFill/></a:ln>"),
+        (Some(3), ""),
+        (Some(2), r#"<a:ln w="25400"/>"#),
+    ]);
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    assert_shapes(&wb);
+    // Nothing is edited, so each shape's element is written as it was read, outline included.
+    let saved = write_xlsx(&wb).unwrap();
+    let (reopened, _) = read_xlsx(&saved).unwrap();
+    assert_shapes(&reopened);
+    let root = saved_drawing(&saved);
+    let lines: Vec<_> = root.children.iter().filter_map(|anchor| anchor.path(&["sp", "spPr", "ln"])).collect();
+    assert_eq!(lines.len(), 3, "three shapes have an explicit outline");
+    assert_eq!(lines[0].attr_u32("w"), Some(19050));
+    assert_eq!(lines[0].path(&["solidFill", "srgbClr"]).and_then(|c| c.attr("val")), Some("B04020"));
+    assert!(lines[1].child("noFill").is_some(), "the explicit no-line stays");
+    assert_eq!(lines[2].attr_u32("w"), Some(25400));
+    assert!(lines[2].children.is_empty(), "a width-only outline stays width-only");
+}
