@@ -995,4 +995,30 @@ mod pivot_tests {
         assert_eq!(grand_total(&s), 225.0);
         assert_eq!(slicer(&s, id).selected, Some(vec!["10".into(), "5".into()]));
     }
+
+    #[test]
+    fn a_table_slicer_and_a_pivot_slicer_are_both_saved_and_read_back() {
+        let mut s = sales();
+        s.execute("insert.table", json!({"range": "A1:D13"})).unwrap();
+        let table = s.doc().unwrap().wb.active().unwrap().tables[0].name.clone();
+        let table_slicer = s.execute("insert.slicer", json!({"table": table, "column": "Region"})).unwrap()["slicer"].as_u64().unwrap();
+        s.execute("slicer.toggle", json!({"slicer": table_slicer, "value": "East"})).unwrap();
+
+        s.execute("selection.set", json!({"range": "A1"})).unwrap();
+        s.execute("insert.pivotTable", json!({"rows": ["Product"], "values": ["Sales"]})).unwrap();
+        let pid = pivot_of(&s).id;
+        let pivot_slicer = s.execute("insert.slicer", json!({"pivot": pid, "column": "Product"})).unwrap()["slicer"].as_u64().unwrap();
+        s.execute("slicer.toggle", json!({"slicer": pivot_slicer, "value": "Apples"})).unwrap();
+
+        let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+        let (back, report) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        let all: Vec<&Slicer> = back.sheets.iter().flat_map(|sh| sh.slicers.iter()).collect();
+        assert_eq!(all.len(), 2, "both slicers are kept");
+        let on_table = all.iter().find(|sl| sl.pivot.is_none()).unwrap();
+        assert_eq!((on_table.column.as_str(), on_table.selected.clone()), ("Region", Some(vec!["East".into()])));
+        let on_pivot = all.iter().find(|sl| sl.pivot.is_some()).unwrap();
+        assert_eq!((on_pivot.column.as_str(), on_pivot.selected.clone()), ("Product", Some(vec!["Apples".into()])));
+        assert!(back.sheets.iter().any(|sh| sh.pivots.iter().any(|p| Some(p.id) == on_pivot.pivot)), "the pivot slicer finds its PivotTable");
+    }
 }
