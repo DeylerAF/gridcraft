@@ -17,6 +17,7 @@ mod fill;
 mod find;
 mod go_to;
 mod paste_special;
+mod rich_format;
 mod selection;
 
 use cell::{cell_set, range_fill, range_set_values};
@@ -41,6 +42,15 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.formatText",
+            "Format Part of a Text",
+            [],
+            None,
+            "{cell?: \"B2\", start: \"first character, 0-based\", end: \"after the last character\", bold?: bool, italic?: bool, underline?: bool, strike?: bool, color?: \"RRGGBB or auto\", size?: number, name?: text, vert?: \"sub\"|\"super\"|\"none\", clear?: bool, sheet?}",
+            has_doc,
+            rich_format::format_text
+        ),
         cmd!(
             "range.setValues",
             "Set Values",

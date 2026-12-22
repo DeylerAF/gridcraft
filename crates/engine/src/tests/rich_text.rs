@@ -69,3 +69,24 @@ fn a_rich_cell_draws_with_its_runs_resolved_to_the_cell_font() {
     // A plain cell has no runs to draw.
     assert!(crate::display::rich_runs(&doc.wb, sheet, CellRef::parse("B1").expect("ref"), None).is_none());
 }
+
+#[test]
+fn format_text_formats_the_characters_and_one_undo_takes_it_back() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("hello world", false)]);
+    s.execute("cell.formatText", json!({"cell": "A1", "start": 6, "end": 11, "bold": true})).unwrap();
+    assert_eq!(bold_runs(&s, "A1"), Some(vec![("hello ".to_string(), false), ("world".to_string(), true)]));
+    assert_eq!(v(&s, "A1"), Value::text("hello world"), "the text itself is unchanged");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(bold_runs(&s, "A1"), None);
+}
+
+#[test]
+fn format_text_refuses_a_number_and_a_range_outside_the_text() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "42"})).unwrap();
+    assert!(s.execute("cell.formatText", json!({"cell": "A1", "start": 0, "end": 1, "bold": true})).is_err());
+    put_rich(&mut s, "A2", &[("abc", false)]);
+    assert!(s.execute("cell.formatText", json!({"cell": "A2", "start": 1, "end": 9, "bold": true})).is_err());
+    assert!(s.execute("cell.formatText", json!({"cell": "A2", "start": 0, "bold": true})).is_err(), "end is required");
+}
