@@ -90,3 +90,84 @@ fn format_text_refuses_a_number_and_a_range_outside_the_text() {
     assert!(s.execute("cell.formatText", json!({"cell": "A2", "start": 1, "end": 9, "bold": true})).is_err());
     assert!(s.execute("cell.formatText", json!({"cell": "A2", "start": 0, "bold": true})).is_err(), "end is required");
 }
+
+/// The runs of cell `a` on sheet `sheet`, each with its font (`None` = the cell's own font).
+fn runs_on(s: &Session, sheet: usize, a: &str) -> Option<Vec<(String, Option<Font>)>> {
+    let cell = s.doc().ok()?.wb.sheet(sheet)?.cell(CellRef::parse(a)?)?;
+    Some(cell.rich_runs()?.iter().map(|r| (r.text.clone(), r.font.clone())).collect())
+}
+
+fn bold_of(runs: &[(String, Option<Font>)]) -> Vec<(String, bool)> {
+    runs.iter().map(|(t, f)| (t.clone(), f.as_ref().is_some_and(|f| f.bold))).collect()
+}
+
+#[test]
+fn a_font_command_on_the_cell_keeps_each_run_its_own_formats() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    s.execute("home.italic", json!({"range": "A1", "on": true})).unwrap();
+    let runs = runs_on(&s, 0, "A1").expect("still rich");
+    // The plain run now has exactly the cell's font (italic), so it has none of its own; the bold
+    // run keeps its bold and gains the italic.
+    assert_eq!(runs[0].1, None);
+    assert!(runs[1].1.as_ref().is_some_and(|f| f.bold && f.italic));
+    assert_eq!(bold_of(&runs), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+}
+
+#[test]
+fn clear_formats_takes_the_runs_away_and_undo_brings_them_back() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    s.execute("edit.clearFormats", json!({"range": "A1"})).unwrap();
+    assert_eq!(runs_on(&s, 0, "A1"), None);
+    assert_eq!(v(&s, "A1"), Value::text("abcd"));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "A1").expect("back")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+}
+
+#[test]
+fn paste_all_carries_the_runs_and_paste_values_or_formats_do_not() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "values", "at": "B1"})).unwrap();
+    assert_eq!(runs_on(&s, 0, "B1"), None, "paste values drops the runs");
+    assert_eq!(v(&s, "B1"), Value::text("abcd"));
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "C1").expect("pasted all")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+    // Formats only: the destination's text keeps its value and loses its runs.
+    put_rich(&mut s, "D1", &[("xy", true)]);
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "D1"})).unwrap();
+    assert_eq!(runs_on(&s, 0, "D1"), None, "paste formats drops the runs");
+    assert_eq!(v(&s, "D1"), Value::text("xy"));
+}
+
+#[test]
+fn cut_and_paste_move_the_runs() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    s.execute("edit.cut", json!({"range": "A1"})).unwrap();
+    s.execute("edit.paste", json!({"at": "B2"})).unwrap();
+    assert_eq!(runs_on(&s, 0, "A1"), None);
+    assert_eq!(bold_of(&runs_on(&s, 0, "B2").expect("moved")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+}
+
+#[test]
+fn sort_and_insert_rows_carry_the_runs_with_their_cells() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ba", false), ("se", true)]);
+    s.execute("cell.set", json!({"cell": "A2", "input": "apple"})).unwrap();
+    s.execute("data.sortAscending", json!({"range": "A1:A2"})).unwrap();
+    assert_eq!(v(&s, "A1"), Value::text("apple"));
+    assert_eq!(bold_of(&runs_on(&s, 0, "A2").expect("sorted with its cell")), vec![("ba".to_string(), false), ("se".to_string(), true)]);
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "A3").expect("shifted down")), vec![("ba".to_string(), false), ("se".to_string(), true)]);
+}
+
+#[test]
+fn a_copied_sheet_keeps_the_runs() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    s.execute("sheet.move", json!({"to": 1, "copy": true})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 1, "A1").expect("copy has runs")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+}

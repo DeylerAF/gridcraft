@@ -319,6 +319,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 for (c, st) in &cells {
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     guard_flags!(*st, new);
+                    restyle_runs(cx, sheet, *c, *st, new, &f);
                     cx.sheet_mut(sheet)?.set_style(*c, new);
                 }
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
@@ -336,12 +337,25 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
                 if new != st {
                     guard_flags!(st, new);
+                    restyle_runs(cx, sheet, c, st, new, &f);
                     cx.sheet_mut(sheet)?.set_style(c, new);
                 }
             }
         }
         Ok(Json::Null)
     })
+}
+
+/// Carries a font command through the runs of the cell at `c` before its style becomes `new` (see
+/// [`crate::rich::restyle_cell_runs`]). A cell without runs is not touched.
+fn restyle_runs(cx: &mut super::Ctx<'_>, sheet: usize, c: CellRef, old: StyleId, new: StyleId, f: &dyn Fn(&mut Style)) {
+    if !cx.wb.sheet(sheet).and_then(|sh| sh.cell(c)).is_some_and(|x| x.rich.is_some()) {
+        return;
+    }
+    let (old_style, new_style) = (cx.wb.styles.get(old).clone(), cx.wb.styles.get(new).clone());
+    if let Ok(sh) = cx.sheet_mut(sheet) {
+        crate::rich::restyle_cell_runs(sh, c, &old_style, &new_style, f);
+    }
 }
 
 /// The style of the active cell (what toggles read).

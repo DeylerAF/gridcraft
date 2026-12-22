@@ -327,6 +327,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     let checkbox = cx.wb.styles.get(cell.style).num_fmt.as_str() == "checkbox";
                     cell.formula = None;
                     cell.py = None;
+                    cell.rich = None;
                     if checkbox && uncheck_only {
                         cell.value = Value::Bool(false);
                     } else {
@@ -360,6 +361,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     }
                     "formats" => {
                         cell.style = StyleId::DEFAULT;
+                        cell.rich = None;
                         sh.cells.set(c, cell);
                     }
                     _ => {}
@@ -461,7 +463,9 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     for c in cells {
                         let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
                         let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
-                        cx.sheet_mut(dest_sheet)?.set_style(c, st);
+                        let sh = cx.sheet_mut(dest_sheet)?;
+                        sh.set_style(c, st);
+                        crate::rich::drop_runs(sh, c);
                         cx.touch(dest_sheet, c);
                     }
                 }
@@ -472,7 +476,9 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                 let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
                 let st = src_sheet.style_id(sc);
                 let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
-                cx.sheet_mut(dest_sheet)?.set_style(c, st);
+                let sh = cx.sheet_mut(dest_sheet)?;
+                sh.set_style(c, st);
+                crate::rich::drop_runs(sh, c);
                 cx.touch(dest_sheet, c);
             }
             *cx.sel = crate::Selection::range(dest);

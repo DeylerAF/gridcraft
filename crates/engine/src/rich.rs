@@ -57,6 +57,48 @@ pub(crate) fn carry_over(old: Option<&Cell>, new: &mut Cell) {
     new.rich = RichText::from_runs(out);
 }
 
+/// The runs of the cell at `c`, when they are still a true rich text of its text (a formula or a
+/// number has none): what a copy or a move takes along.
+pub(crate) fn kept_at(sh: &gridcraft_model::Sheet, c: gridcraft_core::CellRef) -> Option<std::sync::Arc<RichText>> {
+    sh.cell(c).filter(|x| x.rich_runs().is_some()).and_then(|x| x.rich.clone())
+}
+
+/// Takes the runs of the cell at `c` away when it has some: a paste of formats only leaves the
+/// text plain.
+pub(crate) fn drop_runs(sh: &mut gridcraft_model::Sheet, c: gridcraft_core::CellRef) {
+    if let Some(mut cell) = sh.cell(c).filter(|x| x.rich.is_some()).cloned() {
+        cell.rich = None;
+        sh.set_cell(c, cell);
+    }
+}
+
+/// A style change to a whole cell (`f`, a font command) reaches the runs of the cell at `c` too, as
+/// in Excel: each run's font is changed as the cell's own font is, and the run's other properties
+/// stay. `old` and `new` are the cell's style before and after. A run that comes out equal to the
+/// cell's new font has none.
+pub(crate) fn restyle_cell_runs(sh: &mut gridcraft_model::Sheet, c: gridcraft_core::CellRef, old: &gridcraft_model::Style, new: &gridcraft_model::Style, f: &dyn Fn(&mut gridcraft_model::Style)) {
+    let Some(cell) = sh.cell(c).cloned() else {
+        return;
+    };
+    let Some(runs) = cell.rich_runs() else {
+        return;
+    };
+    let changed: Vec<RichRun> = runs
+        .iter()
+        .map(|r| {
+            let mut st = old.clone();
+            if let Some(font) = &r.font {
+                st.font = font.clone();
+            }
+            f(&mut st);
+            RichRun { text: r.text.clone(), font: Some(st.font).filter(|font| *font != new.font) }
+        })
+        .collect();
+    let mut cell = cell;
+    cell.rich = RichText::from_runs(changed);
+    sh.set_cell(c, cell);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

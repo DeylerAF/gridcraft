@@ -285,6 +285,7 @@ pub fn fill_except(
                 FillMode::Formats => {
                     let mut existing = sh.cell(*t).cloned().unwrap_or_default();
                     existing.style = cell.style;
+                    existing.rich = None;
                     writes.push((*t, Some(existing)));
                     continue;
                 }
@@ -297,6 +298,9 @@ pub fn fill_except(
                 | FillMode::LinearTrend
                 | FillMode::GrowthTrend => {
                     let style = if mode == FillMode::ValuesOnly { sh.cell(*t).map(|c| c.style).unwrap_or_default() } else { cell.style };
+                    if mode == FillMode::ValuesOnly {
+                        cell.rich = None;
+                    }
                     if let Some(f) = &cell.formula {
                         if let Some(e) = f.expr() {
                             let shifted = gridcraft_formula::adjust::shift_relative(e, t.row as i64 - sc.row as i64, t.col as i64 - sc.col as i64);
