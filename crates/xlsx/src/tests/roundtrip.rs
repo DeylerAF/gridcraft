@@ -301,7 +301,16 @@ fn sample() -> Workbook {
     s.autofilter = Some(AutoFilter {
         range: rr("K1:N20"),
         criteria: vec![
-            (0, FilterCriterion::Values { values: vec!["a".into(), "b".into()], blanks: true, identities: vec![] }),
+            (
+                0,
+                FilterCriterion::Values {
+                    values: vec!["a".into(), "b".into()],
+                    blanks: true,
+                    identities: vec![],
+                    dates: vec![],
+                    calendar_type: None,
+                },
+            ),
             (1, FilterCriterion::Custom { a: (">=".into(), "5".into()), b: Some(("<".into(), "9".into())), and: true }),
             (2, FilterCriterion::Top10 { bottom: true, percent: false, count: 3 }),
             (3, FilterCriterion::FillColor(Color::Rgb(0xFF0000))),
@@ -398,7 +407,7 @@ fn sample() -> Workbook {
         last_col: false,
         filter_button: true,
         filter: vec![
-            (0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] }),
+            (0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None }),
             (1, FilterCriterion::Icon { set: "3TrafficLights1".into(), id: Some(1) }),
         ],
         table_type: None,
@@ -2281,7 +2290,10 @@ fn a_table_filter_criteria_survive_a_round_trip() {
     // range, and `data.filterBy` stores its criteria there.
     s.autofilter = Some(AutoFilter {
         range: rr("A1:A4"),
-        criteria: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
+        criteria: vec![(
+            0,
+            FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+        )],
     });
     s.rows.entry(1).or_default().hidden = true;
 
@@ -2334,7 +2346,10 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
     });
     s.autofilter = Some(AutoFilter {
         range: rr("B1:B3"),
-        criteria: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
+        criteria: vec![(
+            0,
+            FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+        )],
     });
 
     let (back, rep) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();

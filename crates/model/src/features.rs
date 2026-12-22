@@ -1511,9 +1511,116 @@ pub enum SparklineEmpty {
 
 // ---------------------------------------------------------------- filter & sort
 
+/// One checked item of a date tree (`dateGroupItem`): a year, and the month, day, hour, minute and
+/// second beneath it, as far down as the item goes. The deepest field present is the item's
+/// `dateTimeGrouping`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DateGroup {
+    pub year: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub month: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minute: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub second: Option<u8>,
+}
+
+/// The period a dynamic date filter names, counted from today. The schema names are the
+/// `ST_DynamicFilterType` values (`thisMonth`, `Q2`, `M11`…).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DynamicKind {
+    Today,
+    Yesterday,
+    Tomorrow,
+    ThisWeek,
+    LastWeek,
+    NextWeek,
+    ThisMonth,
+    LastMonth,
+    NextMonth,
+    ThisQuarter,
+    LastQuarter,
+    NextQuarter,
+    ThisYear,
+    LastYear,
+    NextYear,
+    YearToDate,
+    /// Quarter 1 to 4 of any year.
+    Quarter(u8),
+    /// Month 1 to 12 of any year.
+    Month(u8),
+}
+
+impl DynamicKind {
+    /// The kind a schema name (`thisMonth`, `Q1`, `M12`…) names; `None` for any other type.
+    pub fn from_schema(name: &str) -> Option<DynamicKind> {
+        use DynamicKind::*;
+        let fixed = match name {
+            "today" => Today,
+            "yesterday" => Yesterday,
+            "tomorrow" => Tomorrow,
+            "thisWeek" => ThisWeek,
+            "lastWeek" => LastWeek,
+            "nextWeek" => NextWeek,
+            "thisMonth" => ThisMonth,
+            "lastMonth" => LastMonth,
+            "nextMonth" => NextMonth,
+            "thisQuarter" => ThisQuarter,
+            "lastQuarter" => LastQuarter,
+            "nextQuarter" => NextQuarter,
+            "thisYear" => ThisYear,
+            "lastYear" => LastYear,
+            "nextYear" => NextYear,
+            "yearToDate" => YearToDate,
+            _ => {
+                let (letter, number) = name.split_at_checked(1)?;
+                let n: u8 = number.parse().ok()?;
+                return match (letter, n) {
+                    ("Q", 1..=4) => Some(Quarter(n)),
+                    ("M", 1..=12) => Some(Month(n)),
+                    _ => None,
+                };
+            }
+        };
+        Some(fixed)
+    }
+
+    /// The schema name of the kind, as the file writes it.
+    pub fn schema_name(self) -> String {
+        use DynamicKind::*;
+        let fixed = match self {
+            Today => "today",
+            Yesterday => "yesterday",
+            Tomorrow => "tomorrow",
+            ThisWeek => "thisWeek",
+            LastWeek => "lastWeek",
+            NextWeek => "nextWeek",
+            ThisMonth => "thisMonth",
+            LastMonth => "lastMonth",
+            NextMonth => "nextMonth",
+            ThisQuarter => "thisQuarter",
+            LastQuarter => "lastQuarter",
+            NextQuarter => "nextQuarter",
+            ThisYear => "thisYear",
+            LastYear => "lastYear",
+            NextYear => "nextYear",
+            YearToDate => "yearToDate",
+            Quarter(q) => return format!("Q{q}"),
+            Month(m) => return format!("M{m}"),
+        };
+        fixed.to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum FilterCriterion {
     /// Show rows whose display text is one of these (case-insensitive); `blanks` includes empty.
+    /// A row whose date falls in one of `dates` passes as well. `calendar_type` is the
+    /// `calendarType` the file gave the list, kept for writing.
     Values {
         values: Vec<String>,
         blanks: bool,
@@ -1521,6 +1628,24 @@ pub enum FilterCriterion {
         /// formatted display text collides (for example under Show Formulas) stay distinct.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         identities: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        dates: Vec<DateGroup>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        calendar_type: Option<String>,
+    },
+    /// A dynamic date filter (`dynamicFilter` with a date type): rows whose date falls in the
+    /// period `kind` names, counted from today. `val` and `max_val` are the period's bounds as
+    /// the file had them (and their ISO 8601 texts), kept for writing.
+    Dynamic {
+        kind: DynamicKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        val: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_val: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        val_iso: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_val_iso: Option<String>,
     },
     /// Custom: one or two comparisons (`op` like `>=`, `=*abc*`), joined by and/or.
     Custom {
@@ -1534,7 +1659,11 @@ pub enum FilterCriterion {
         count: u32,
     },
     AboveAverage(bool),
+    /// Rows whose cell shows this fill, compared as resolved RGB (through the theme, conditional
+    /// formats included). `Color::Auto` is "no fill".
     FillColor(Color),
+    /// Rows whose cell shows this font colour, compared as resolved RGB. `Color::Auto` is the
+    /// automatic font colour.
     FontColor(Color),
     /// Rows whose cell shows icon `id` (0-based; `None` = no icon) of conditional-format icon set
     /// `set` (`iconFilter`). Kept from files; re-applying the filter leaves those rows as they are.

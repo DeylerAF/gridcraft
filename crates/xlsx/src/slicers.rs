@@ -507,7 +507,10 @@ mod tests {
             header_row: true,
             filter_button: true,
             columns: vec![column("Region"), column("Kind & size")],
-            filter: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
+            filter: vec![(
+                0,
+                FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+            )],
             totals_row: false,
             style: "TableStyleMedium2".into(),
             banded_rows: true,

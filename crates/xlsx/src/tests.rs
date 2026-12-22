@@ -12,6 +12,7 @@ mod chart_ref_offsets;
 mod chart_style_roundtrip;
 mod controls_tests;
 mod csv_tests;
+mod date_filters;
 mod drawing_keep;
 mod encrypted_tests;
 mod equation_tests;
