@@ -1,6 +1,7 @@
 //! Formatting: Home › Font, Alignment, Number, Styles, Cells › Format.
 
 use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
 use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
 use serde_json::{Value as Json, json};
 
@@ -72,6 +73,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("home.fillColor", "Fill Color", ["Home", "Font"], None, "{range?, color: \"#FFFF00\" | \"none\" | {theme, tint}}", has_doc, fill_color),
         cmd!(
+            "home.fillGradient",
+            "Fill Gradient",
+            ["Home", "Font"],
+            None,
+            "{range?, stops: [[position 0..1, \"#RRGGBB\"], …] (2 to 10), degree?: 0..360 (a linear gradient, 0 = left to right, 90 = top to bottom), path?: {left?, right?, top?, bottom?} (a path gradient from the inner rectangle; each inset 0..1, default 0.5); give degree or path, not both}",
+            has_doc,
+            fill_gradient
+        ),
+        cmd!(
             "home.borders",
             "Borders",
             ["Home", "Font"],
@@ -85,7 +95,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
+            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; a fill may carry a gradient, {type: linear|path, degree or left/right/top/bottom, stops: [{position, color}]}, which a fill that states no gradient clears; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
             has_doc,
             format_cells
         ),
@@ -428,6 +438,56 @@ fn fill_color(s: &mut Session, p: &Json) -> Result<Json> {
     apply_style(s, p, |st| st.fill = if c == Color::Auto { Fill::default() } else { Fill::solid(c) })
 }
 
+/// `home.fillGradient`: a linear gradient (`degree`) or a path gradient (`path`) through the
+/// given stops, over the target cells. A plain fill replaces it, as `home.fillColor` does.
+fn fill_gradient(s: &mut Session, p: &Json) -> Result<Json> {
+    let gradient = gradient_param(p)?;
+    apply_style(s, p, |st| st.fill = Fill::gradient(gradient.clone()))
+}
+
+/// The gradient a `home.fillGradient` call describes. Positions and insets are fractions, degrees
+/// run 0 to 360, and a path's missing insets are 0.5 (the centre).
+fn gradient_param(p: &Json) -> Result<GradientFill> {
+    const CMD: &str = "home.fillGradient";
+    let stops = p.get("stops").and_then(Json::as_array).ok_or_else(|| bad(CMD, "missing `stops`"))?;
+    if !(2..=10).contains(&stops.len()) {
+        return Err(bad(CMD, "`stops` takes 2 to 10 colours"));
+    }
+    let stops = stops
+        .iter()
+        .map(|stop| {
+            let (position, colour) = match stop.as_array().map(Vec::as_slice) {
+                Some([position, colour]) => (position, colour),
+                _ => return Err(bad(CMD, "each stop is [position, colour]")),
+            };
+            let position =
+                position.as_f64().filter(|v| (0.0..=1.0).contains(v)).ok_or_else(|| bad(CMD, "a stop position is a number from 0 to 1"))?;
+            let color =
+                color_param(Some(colour)).filter(|c| *c != Color::Auto).ok_or_else(|| bad(CMD, "a stop colour is \"#RRGGBB\" or {theme, tint}"))?;
+            Ok(GradientStop::new(position, color))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let kind = match (p.get("degree").filter(|v| !v.is_null()), p.get("path").filter(|v| !v.is_null())) {
+        (Some(_), Some(_)) => return Err(bad(CMD, "give `degree` for a linear gradient or `path` for a path gradient, not both")),
+        (_, Some(path)) => {
+            let path = path.as_object().ok_or_else(|| bad(CMD, "`path` is an object with left, right, top and bottom"))?;
+            let inset = |name: &str| match path.get(name).filter(|v| !v.is_null()) {
+                None => Ok(0.5),
+                Some(v) => v.as_f64().filter(|v| (0.0..=1.0).contains(v)).ok_or_else(|| bad(CMD, "a path inset is a number from 0 to 1")),
+            };
+            GradientKind::path([inset("left")?, inset("right")?, inset("top")?, inset("bottom")?])
+        }
+        (degree, None) => {
+            let degrees = match degree {
+                None => 0.0,
+                Some(v) => v.as_f64().filter(|v| (0.0..=360.0).contains(v)).ok_or_else(|| bad(CMD, "`degree` is a number from 0 to 360"))?,
+            };
+            GradientKind::linear(degrees)
+        }
+    };
+    Ok(GradientFill::new(kind, stops))
+}
+
 fn border_style(name: &str) -> BorderStyle {
     match name {
         "medium" => BorderStyle::Medium,
@@ -621,6 +681,10 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("formatCells".into(), json!({})));
         return ok();
     };
+    // A fill patch that does not state a gradient sets a plain fill, which clears the gradient.
+    if let Some(fill) = patch.get_mut("fill").and_then(Json::as_object_mut) {
+        fill.entry("gradient").or_insert(Json::Null);
+    }
     if let Some(fields) = patch.as_object_mut() {
         if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
             if !id
@@ -646,18 +710,22 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Validate by merging into the active style once.
     let base = serde_json::to_value(active_style(s)?).map_err(|e| EngineError::Other(e.to_string()))?;
-    let merged = merge_json(base, &patch);
-    let _: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
+    let merged = merge_style(base, &patch);
+    let merged: Style = serde_json::from_value(merged).map_err(|e| bad("home.formatCells", e.to_string()))?;
+    if merged.fill.gradient.as_deref().is_some_and(|g| g.stops.len() < 2) {
+        return Err(bad("home.formatCells", "a gradient fill needs at least two stops"));
+    }
     // The warning is for an edit that turns an effect on, not one that leaves it as it was.
     let turned_on = std::cell::Cell::new(false);
     apply_style(s, p, |st| {
         if let Ok(cur) = serde_json::to_value(&*st)
-            && let Ok(new) = serde_json::from_value::<Style>(merge_json(cur, &patch))
+            && let Ok(mut new) = serde_json::from_value::<Style>(merge_style(cur, &patch))
         {
             let (old, now) = (&st.font, &new.font);
             if (now.outline && !old.outline) || (now.shadow && !old.shadow) || (now.condense && !old.condense) || (now.extend && !old.extend) {
                 turned_on.set(true);
             }
+            new.fill = settle_fill(std::mem::take(&mut new.fill));
             *st = new;
         }
     })?;
@@ -669,6 +737,25 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"warnings": [UNDRAWN_FONT_EFFECTS]}));
     }
     ok()
+}
+
+/// Merges a style patch into a style's JSON. A gradient in the patch replaces the style's gradient as
+/// a whole, where `merge_json` would merge its keys into the old one.
+fn merge_style(mut base: Json, patch: &Json) -> Json {
+    if patch.pointer("/fill/gradient").is_some_and(Json::is_object)
+        && let Some(fill) = base.get_mut("fill").and_then(Json::as_object_mut)
+    {
+        fill.insert("gradient".into(), Json::Null);
+    }
+    merge_json(base, patch)
+}
+
+/// A gradient fill takes its solid colour from its first stop, as `Fill::gradient` sets it.
+fn settle_fill(fill: Fill) -> Fill {
+    match fill.gradient {
+        Some(g) => Fill::gradient(std::sync::Arc::unwrap_or_clone(g)),
+        None => fill,
+    }
 }
 
 const UNDRAWN_FONT_EFFECTS: &str = "Outline, shadow, condense and extend font effects are kept and saved, but GridCraft doesn't draw them yet.";
@@ -1349,5 +1436,129 @@ mod tests {
     fn width_units() {
         assert_eq!(chars_to_points(8.43), 64.0);
         assert!((points_to_chars(64.0) - 8.43).abs() < 0.01);
+    }
+}
+
+#[cfg(test)]
+mod gradient_tests {
+    use super::*;
+
+    fn session() -> crate::Session {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        s
+    }
+
+    /// The fill of a cell as `cell.get` reports it.
+    fn fill(s: &mut crate::Session, cell: &str) -> Json {
+        s.execute("cell.get", json!({"cell": cell})).unwrap()["style"]["fill"].clone()
+    }
+
+    fn two_stops() -> Json {
+        json!([[0, "#FF0000"], [1, "#0000FF"]])
+    }
+
+    #[test]
+    fn fill_gradient_sets_a_linear_gradient_and_the_first_stop_is_the_solid_colour() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "B2:C3", "stops": two_stops(), "degree": 90})).unwrap();
+        let f = fill(&mut s, "C3");
+        assert_eq!(f["pattern"], "Solid");
+        assert_eq!(f["fg"], json!({"Rgb": 0xFF0000}));
+        assert_eq!(f["gradient"]["type"], "linear");
+        assert_eq!(f["gradient"]["degree"], 90.0);
+        assert_eq!(f["gradient"]["stops"][1]["color"], json!({"Rgb": 0x0000FF}));
+        assert!(fill(&mut s, "A1")["gradient"].is_null(), "outside the range");
+    }
+
+    #[test]
+    fn a_path_gradient_takes_the_centre_for_its_missing_insets() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "path": {"left": 0.25}})).unwrap();
+        let g = fill(&mut s, "A1")["gradient"].clone();
+        assert_eq!(g["type"], "path");
+        assert_eq!([&g["left"], &g["right"], &g["top"], &g["bottom"]], [&json!(0.25), &json!(0.5), &json!(0.5), &json!(0.5)]);
+        assert!(g.get("degree").is_none());
+        s.execute("home.fillGradient", json!({"range": "A2", "stops": two_stops(), "path": {}})).unwrap();
+        assert_eq!(fill(&mut s, "A2")["gradient"]["left"], 0.5);
+    }
+
+    #[test]
+    fn fill_gradient_refuses_what_it_cannot_draw_and_writes_nothing() {
+        let mut s = session();
+        let eleven: Vec<Json> = (0..11).map(|i| json!([f64::from(i) / 10.0, "#FFFFFF"])).collect();
+        for bad in [
+            json!({"range": "A1", "stops": [[0, "#FFFFFF"]]}),
+            json!({"range": "A1", "stops": [[0, "#FFFFFF"], [1.5, "#000000"]]}),
+            json!({"range": "A1", "stops": [[0, "#FFFFFF"], ["x", "#000000"]]}),
+            json!({"range": "A1", "stops": [[0, "auto"], [1, "#000000"]]}),
+            json!({"range": "A1", "stops": [[0, "#FFFFFF"], [1, "#000000"], [0.5]]}),
+            json!({"range": "A1", "stops": eleven}),
+            json!({"range": "A1", "stops": two_stops(), "degree": 361}),
+            json!({"range": "A1", "stops": two_stops(), "degree": 90, "path": {}}),
+            json!({"range": "A1", "stops": two_stops(), "path": {"left": 2}}),
+            json!({"range": "A1", "stops": two_stops(), "path": true}),
+            json!({"range": "A1"}),
+        ] {
+            assert!(s.execute("home.fillGradient", bad.clone()).is_err(), "{bad}");
+        }
+        assert!(fill(&mut s, "A1")["gradient"].is_null());
+    }
+
+    #[test]
+    fn a_plain_fill_clears_the_gradient_and_undo_brings_it_back() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops()})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A1", "color": "#FFFF00"})).unwrap();
+        assert!(fill(&mut s, "A1")["gradient"].is_null());
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(fill(&mut s, "A1")["gradient"]["type"], "linear");
+        s.execute("home.fillColor", json!({"range": "A1", "color": "none"})).unwrap();
+        assert!(fill(&mut s, "A1")["gradient"].is_null());
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops()})).unwrap();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 45})).unwrap();
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(fill(&mut s, "A1")["gradient"]["degree"], 0.0, "undo returns the earlier gradient");
+    }
+
+    #[test]
+    fn format_cells_sets_replaces_and_clears_a_gradient() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 90})).unwrap();
+        // A gradient in the patch replaces the old one as a whole: no degree is left over.
+        let path = json!({"type": "path", "stops": [{"position": 0, "color": {"Rgb": 0x112233}}, {"position": 1, "color": {"Rgb": 0x445566}}]});
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"gradient": path}}})).unwrap();
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["fg"].clone(), f["gradient"]["type"].clone()), (json!({"Rgb": 0x112233}), json!("path")));
+        assert!(f["gradient"].get("degree").is_none());
+        // A fill that states a colour and no gradient clears the gradient.
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": {"fg": {"Rgb": 0x00FF00}}}})).unwrap();
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["fg"].clone(), f["gradient"].is_null()), (json!({"Rgb": 0x00FF00}), true));
+        // A whole style copied from one cell gives the other cell the gradient.
+        s.execute("home.fillGradient", json!({"range": "B1", "stops": two_stops(), "degree": 0})).unwrap();
+        let style = s.execute("cell.get", json!({"cell": "B1"})).unwrap()["style"].clone();
+        s.execute("home.formatCells", json!({"range": "C1", "style": style})).unwrap();
+        assert_eq!(fill(&mut s, "C1")["gradient"], fill(&mut s, "B1")["gradient"]);
+        // One stop is no gradient, so Format Cells refuses it.
+        let one = json!({"fill": {"gradient": {"stops": [{"position": 0, "color": {"Rgb": 0}}]}}});
+        assert!(s.execute("home.formatCells", json!({"range": "A1", "style": one})).is_err());
+    }
+
+    #[test]
+    fn a_gradient_on_a_protected_sheet_is_refused_like_other_formats() {
+        let mut s = session();
+        s.execute("review.protectSheet", json!({})).unwrap();
+        assert!(s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops()})).is_err());
+        assert!(fill(&mut s, "A1")["gradient"].is_null());
+    }
+
+    #[test]
+    fn paste_formats_carries_the_gradient_to_another_cell() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 90})).unwrap();
+        s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+        s.execute("edit.pasteSpecial", json!({"at": "B1", "what": "formats"})).unwrap();
+        assert_eq!(fill(&mut s, "B1")["gradient"], fill(&mut s, "A1")["gradient"]);
     }
 }
