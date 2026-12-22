@@ -30,6 +30,7 @@ mod pivot;
 mod pivot_model;
 mod python_part;
 mod read;
+mod rich_runs;
 mod richdata;
 mod sheet_read;
 mod sheet_write;

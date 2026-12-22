@@ -216,7 +216,7 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
             parsed.array = f.array.map(range);
             Some(Arc::new(parsed))
         });
-        sheet.cells.set(cell_ref(*at), Cell { value: value(&c.value), formula, style: style(c.format), py: None });
+        sheet.cells.set(cell_ref(*at), Cell { value: value(&c.value), formula, style: style(c.format), py: None, rich: None });
     }
     sheet.merges = s.merges.iter().map(|r| range(*r)).collect();
     if let Some(h) = s.default_row_height {

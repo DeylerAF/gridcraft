@@ -1,0 +1,170 @@
+//! Rich text cells: the formats of some parts of a cell's text (one word bold, one superscript)
+//! are read from shared and inline strings, kept, and written back as runs.
+
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{Cell, Color, RichRun, RichText, VertAlign};
+
+use super::minimal;
+use crate::package::Package;
+use crate::{read_xlsx, write_xlsx};
+
+/// Three runs: the first without `rPr`, a bold one with a theme colour, a name and an escape
+/// (`_x0041_` is `A`) with spaces at both edges kept by `xml:space`, and a superscript.
+const RICH_SST: &str = r#"<?xml version="1.0"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1"><si><r><t>Plain </t></r><r><rPr><b/><sz val="12"/><color theme="4" tint="-0.25"/><rFont val="Arial"/></rPr><t xml:space="preserve"> bold_x0041_ </t></r><r><rPr><vertAlign val="superscript"/><sz val="9"/></rPr><t>2</t></r></si></sst>"#;
+
+const RICH_BODY: &str = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c></row></sheetData>"#;
+
+const SST_RELS: &str = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>"#;
+
+fn at(a: &str) -> CellRef {
+    CellRef::parse(a).unwrap()
+}
+
+fn package(body: &str, sst: &str) -> Vec<u8> {
+    minimal(body, &[("xl/sharedStrings.xml", sst)], SST_RELS, "")
+}
+
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut pkg = Package::open(bytes).unwrap();
+    String::from_utf8(pkg.read(name).unwrap().unwrap()).unwrap()
+}
+
+fn texts(runs: &[RichRun]) -> Vec<&str> {
+    runs.iter().map(|r| r.text.as_str()).collect()
+}
+
+#[test]
+fn shared_string_runs_keep_their_fonts_and_join_to_the_text() -> Result<(), Box<dyn std::error::Error>> {
+    let (wb, report) = read_xlsx(&package(RICH_BODY, RICH_SST))?;
+    assert!(report.warnings.iter().all(|w| !w.contains("shared strings")), "{:?}", report.warnings);
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    // The escape decodes and the edge spaces stay, as rich_text() reads them.
+    assert_eq!(cell.value, Value::text("Plain  boldA 2"));
+    let runs = cell.rich_runs().ok_or("no runs")?;
+    assert_eq!(texts(runs), ["Plain ", " boldA ", "2"]);
+    assert_eq!(runs[0].font, None, "a run without rPr has the cell's own font");
+    let bold = runs[1].font.as_ref().ok_or("no font")?;
+    assert!(bold.bold && !bold.italic);
+    assert_eq!((bold.name.as_str(), bold.size), ("Arial", 12.0));
+    assert_eq!(bold.color, Color::Theme(4, -250));
+    let sup = runs[2].font.as_ref().ok_or("no font")?;
+    assert_eq!((sup.vert, sup.size), (VertAlign::Superscript, 9.0));
+    assert!(!sup.bold);
+    Ok(())
+}
+
+#[test]
+fn rich_runs_are_saved_and_read_back_the_same() -> Result<(), Box<dyn std::error::Error>> {
+    let (wb, _) = read_xlsx(&package(RICH_BODY, RICH_SST))?;
+    let before = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?.rich_runs().ok_or("no runs")?.to_vec();
+    let bytes = write_xlsx(&wb)?;
+    let (back, _) = read_xlsx(&bytes)?;
+    let after = back.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(after.value, Value::text("Plain  boldA 2"));
+    assert_eq!(after.rich_runs().ok_or("no runs after save")?, before.as_slice());
+    // And a second save writes the same string table.
+    let again = part(&write_xlsx(&back)?, "xl/sharedStrings.xml");
+    assert_eq!(again, part(&bytes, "xl/sharedStrings.xml"));
+    Ok(())
+}
+
+/// Whether `parts` occur in `s` one after another.
+fn in_order(s: &str, parts: &[&str]) -> bool {
+    let mut from = 0;
+    for p in parts {
+        match s[from..].find(p) {
+            Some(i) => from += i + p.len(),
+            None => return false,
+        }
+    }
+    true
+}
+
+#[test]
+fn the_runs_are_written_in_excels_property_order() -> Result<(), Box<dyn std::error::Error>> {
+    let (wb, _) = read_xlsx(&package(RICH_BODY, RICH_SST))?;
+    let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
+    // The plain run has no rPr. The bold run lists b, sz, color, rFont, family; the superscript run
+    // vertAlign, sz, color, rFont, family: Excel's order of CT_RPrElt children.
+    assert!(sst.contains("<r><t xml:space=\"preserve\">Plain </t></r>"), "{sst}");
+    assert!(in_order(&sst, &["<rPr><b/>", "<sz val=\"12\"/>", "<color theme=\"4\"", "<rFont val=\"Arial\"/>", "<family"]), "{sst}");
+    assert!(
+        in_order(&sst, &["<rPr><vertAlign val=\"superscript\"/>", "<sz val=\"9\"/>", "<color theme=\"1\"/>", "<rFont val=\"Calibri\"/>"]),
+        "{sst}"
+    );
+    assert!(sst.contains(r#"<t xml:space="preserve"> boldA </t>"#), "{sst}");
+    Ok(())
+}
+
+#[test]
+fn a_string_without_a_run_with_rpr_is_plain() -> Result<(), Box<dyn std::error::Error>> {
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><t>one</t></r><r><t> two</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("one two"));
+    assert!(cell.rich.is_none() && cell.rich_runs().is_none());
+    Ok(())
+}
+
+#[test]
+fn an_escape_split_by_a_run_boundary_keeps_the_text_and_drops_the_formats() -> Result<(), Box<dyn std::error::Error>> {
+    // The escape `_x0041_` spans two runs: the text reads it as `A`, the runs cannot, so the cell
+    // keeps its text plain.
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>x_x00</t></r><r><t>41_</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("xA"));
+    assert!(cell.rich_runs().is_none());
+    Ok(())
+}
+
+#[test]
+fn inline_string_runs_keep_their_fonts() -> Result<(), Box<dyn std::error::Error>> {
+    let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><i/></rPr><t>it</t></r><r><t>al</t></r></is></c></row></sheetData>"#;
+    let bytes = minimal(body, &[], "", "");
+    let (wb, _) = read_xlsx(&bytes)?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("ital"));
+    let runs = cell.rich_runs().ok_or("no runs")?;
+    assert_eq!(texts(runs), ["it", "al"]);
+    assert!(runs[0].font.as_ref().is_some_and(|f| f.italic));
+    assert_eq!(runs[1].font, None);
+    Ok(())
+}
+
+#[test]
+fn same_text_with_other_runs_is_a_second_string() -> Result<(), Box<dyn std::error::Error>> {
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="2" uniqueCount="1"><si><t>ab</t></si></sst>"#;
+    let body = r#"<sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>0</v></c></row></sheetData>"#;
+    let (mut wb, _) = read_xlsx(&package(body, sst))?;
+    let sheet = wb.sheet_mut(0).ok_or("no sheet")?;
+    let bold = gridcraft_model::Font { bold: true, ..Default::default() };
+    let rich = RichText::from_runs(vec![RichRun { text: "a".into(), font: Some(bold) }, RichRun { text: "b".into(), font: None }]);
+    let mut cell = Cell::value(Value::text("ab"));
+    cell.rich = rich;
+    sheet.cells.set(at("B1"), cell);
+    let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
+    assert!(sst.contains(r#"count="2" uniqueCount="2""#), "{sst}");
+    assert!(sst.contains("<si><t>ab</t></si>"), "the plain string stays plain: {sst}");
+    assert!(sst.contains("<r><rPr><b/>"), "{sst}");
+    // The rich string reads back with its run.
+    let (back, _) = read_xlsx(&write_xlsx(&wb)?)?;
+    let sheet = back.sheet(0).ok_or("no sheet")?;
+    assert_eq!(sheet.cell(at("A1")).and_then(|c| c.rich_runs()), None);
+    assert_eq!(sheet.cell(at("B1")).and_then(|c| c.rich_runs()).map(|r| texts(r).join("|")), Some("a|b".to_string()));
+    Ok(())
+}
+
+#[test]
+fn a_cell_whose_runs_no_longer_join_its_value_is_saved_plain() -> Result<(), Box<dyn std::error::Error>> {
+    // Runs left behind by a replaced value never reach the file.
+    let (mut wb, _) = read_xlsx(&package(RICH_BODY, RICH_SST))?;
+    let sheet = wb.sheet_mut(0).ok_or("no sheet")?;
+    let mut cell = sheet.cell(at("A1")).cloned().ok_or("no A1")?;
+    cell.value = Value::text("xyz");
+    sheet.cells.set(at("A1"), cell);
+    let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
+    assert!(sst.contains("<si><t>xyz</t></si>"), "{sst}");
+    assert!(!sst.contains("<rPr>"), "{sst}");
+    Ok(())
+}

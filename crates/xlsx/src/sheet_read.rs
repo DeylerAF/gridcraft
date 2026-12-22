@@ -920,6 +920,13 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     // Text longer than Excel allows is kept whole, since cutting it would lose the user's data at
     // the next save; it is counted for the warning as the cell is read (see below).
     let mut long = false;
+    // The formats of the text's parts, for a string that has some; kept only when the cell holds
+    // that text as its value (see the end of this function).
+    let rich = match &c.value {
+        CraftValue::Shared(i) => cx.sst_rich.get(&(*i as usize)).cloned(),
+        CraftValue::Inline(s) => crate::rich_runs::from_inline(&s.runs, &s.text, &cx.palette),
+        _ => None,
+    };
     let value = match &c.value {
         CraftValue::Empty => Value::Empty,
         CraftValue::Shared(i) => match cx.sst.get(*i as usize).and_then(Option::as_ref) {
@@ -1028,7 +1035,8 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     if long && formula.as_ref().is_none_or(|f| f.expr.is_none()) && matches!(value, Value::Text(_)) {
         st.long = st.long.saturating_add(1);
     }
-    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style, py });
+    let rich = rich.filter(|_| formula.is_none() && py.is_none() && matches!(value, Value::Text(_)));
+    sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style, py, rich });
 }
 
 fn read_craft_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &CraftFormula, pos: CellRef, dynamic: bool) -> Option<Formula> {
@@ -1347,6 +1355,7 @@ mod tests {
             pkg,
             report: Default::default(),
             sst: vec![],
+            sst_rich: Default::default(),
             long_strings: Default::default(),
             phonetics: vec![],
             xf_map: vec![],

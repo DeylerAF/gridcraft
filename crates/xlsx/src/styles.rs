@@ -65,7 +65,7 @@ pub fn read_font(e: &El, palette: &[u32]) -> Font {
 
 /// The format reader owns SpreadsheetML spelling and presence; the app owns its font limits,
 /// palette and theme defaults, and conversion to the model's enums.
-fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
+pub(crate) fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
     let def = Font::default();
     let color = match f.color.map(|c| (c.source, c.tint)) {
         Some((craft_xlsx::ColorSource::Theme(t), tint)) if t <= 11 => Color::Theme(t as u8, (tint * 1000.0).round().clamp(-1000.0, 1000.0) as i16),
@@ -473,9 +473,24 @@ pub fn color_attrs(c: &Color) -> String {
     }
 }
 
+/// A run's own font (`rPr`) as a shared string item writes it: the children in Excel's order, the
+/// name as `rFont`.
+pub(crate) fn run_props_xml(f: &Font) -> String {
+    let mut s = String::new();
+    font_el(f, None, f.minor, true).write_xml(&mut s);
+    s
+}
+
 /// `minor`: the font follows the theme's body font (`<scheme val="minor"/>`). `dxf`: a
 /// differential format's font, which writes only what it states.
 fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
+    let mut s = String::new();
+    font_el(f, dxf, minor, false).write_xml(&mut s);
+    s
+}
+
+/// A font as an element: `<font>` in styles.xml, or `<rPr>` (`run`) for a run of rich text.
+fn font_el(f: &Font, dxf: Option<&DxfStated>, minor: bool, run: bool) -> craft_xml::El {
     let stated = dxf.cloned().unwrap_or_default();
     let flag = |on: bool, off: bool| if on { Some(true) } else { off.then_some(false) };
     let def = Font::default();
@@ -522,7 +537,7 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
         charset: if dxf.is_none() { f.charset.map(u32::from) } else { None },
         scheme,
     };
-    let mut font = shared.to_el("font", false);
+    let mut font = shared.to_el(if run { "rPr" } else { "font" }, run);
     // The model preserves an unrecognized differential scheme as opaque text.
     if dxf.is_some()
         && scheme.is_none()
@@ -530,9 +545,7 @@ fn font_xml(f: &Font, dxf: Option<&DxfStated>, minor: bool) -> String {
     {
         font.push(craft_xml::El::new("scheme").with_attr("val", raw));
     }
-    let mut s = String::new();
-    font.write_xml(&mut s);
-    s
+    font
 }
 
 fn fill_xml(f: &Fill, dxf: bool) -> String {

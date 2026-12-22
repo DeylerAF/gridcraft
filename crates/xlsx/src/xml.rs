@@ -714,7 +714,14 @@ pub fn t_el(s: &str) -> String {
 /// own (§18.4.8's `CT_SharedStringItem` allows it without any `rPh`), so a string whose runs were
 /// all dropped still keeps its settings.
 pub fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
-    let mut s = t_el(text);
+    si_body_with(text, t_el(text), phonetic)
+}
+
+/// [`si_body`] for a string whose first part is `first` (its `<t>`, or its runs, see
+/// [`rich_runs::runs_xml`](crate::rich_runs::runs_xml)) instead of a plain `<t>`; `text` is the
+/// text both show.
+pub(crate) fn si_body_with(text: &str, first: String, phonetic: Option<&PhoneticString>) -> String {
+    let mut s = first;
     let Some(p) = phonetic else { return s };
     // The model is public and restored from GridCraft JSON too, so the reader's checks are not the
     // only way data gets here: validate again and write only what the schema allows (§18.4.6: an
