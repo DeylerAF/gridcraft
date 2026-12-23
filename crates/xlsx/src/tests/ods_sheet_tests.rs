@@ -212,7 +212,7 @@ fn libreoffice_keeps_the_tab_colour_direction_and_visibility_of_written_sheets()
         let back = if format == "ods" { read_ods(&bytes).expect("a readable ODS").0 } else { crate::read_xlsx(&bytes).expect("a readable XLSX").0 };
         let shape: Vec<_> = back.sheets.iter().map(|s| (s.name.clone(), s.right_to_left, s.visibility, s.tab_color)).collect();
         assert_eq!(shape[0], ("Plain".into(), false, Visibility::Visible, Some(Color::Rgb(0x3366cc))), "{format}: {shape:?}");
-        assert_eq!(shape[1].1, true, "{format}: the right-to-left sheet stays right to left: {shape:?}");
+        assert!(shape[1].1, "{format}: the right-to-left sheet stays right to left: {shape:?}");
         assert_eq!(shape[1].2, Visibility::Visible, "{format}: {shape:?}");
         assert_eq!(shape[2].2, Visibility::Hidden, "{format}: the hidden sheet stays hidden: {shape:?}");
     }

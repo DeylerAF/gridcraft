@@ -83,10 +83,14 @@ fn read_group(el: &El, out: &mut Vec<Sparkline>, sheets: &SheetMap, budget: &mut
     if members == 0 {
         return Ok(());
     }
-    if members == 1 && minimum.is_none() && maximum.is_none() && empty == Some(SparklineEmpty::Gap) && display_hidden.is_none() {
-        if let Some(only) = out.get_mut(start) {
-            only.group = None;
-        }
+    if members == 1
+        && minimum.is_none()
+        && maximum.is_none()
+        && empty == Some(SparklineEmpty::Gap)
+        && display_hidden.is_none()
+        && let Some(only) = out.get_mut(start)
+    {
+        only.group = None;
     }
     if settings_not_kept(el) {
         counts.sparkline_settings += 1;
