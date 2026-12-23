@@ -22,6 +22,7 @@ craft-cfb = { workspace = true }
 craft-csv = { workspace = true }
 craft-drawingml = { workspace = true }
 craft-math = { workspace = true }
+craft-odf = { git = "https://github.com/storytold/craft-libs", rev = "d525cf04982a102cd219b437c96f4823b831d436", version = "0.1.0" }
 craft-ods = { workspace = true }
 craft-offcrypto = { workspace = true }
 craft-opc = { workspace = true }

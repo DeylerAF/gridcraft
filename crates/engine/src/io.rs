@@ -1,4 +1,5 @@
-//! Opening and saving files: XLSX, legacy XLS import, XLSB and ODS data import, SYLK import, CSV/TSV, JSON (debug), HTML export.
+//! Opening and saving files: XLSX, legacy XLS import, XLSB import, ODS spreadsheets (read and written),
+//! SYLK import, CSV/TSV, JSON (debug), HTML export.
 
 use std::fmt::Write as _;
 
@@ -81,6 +82,9 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 /// the text it holds, with no number, date or boolean conversion (identifiers such as GTINs, SKUs
 /// and ZIP codes survive). It does not apply to other formats.
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    if gridcraft_xlsx::is_encrypted_ods(bytes) {
+        return open_encrypted_ods(name, bytes, password, csv_as_text);
+    }
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
         let (mut wb, warnings) = open_plain(name, bytes, csv_as_text)?;
         fit_imported_rows(&mut wb);
@@ -96,6 +100,19 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
     if gridcraft_xlsx::sniff(&plain) == gridcraft_xlsx::Format::Encrypted {
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
+    let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
+    fit_imported_rows(&mut wb);
+    warnings.insert(0, DECRYPTED_NOTICE.into());
+    Ok((wb, warnings))
+}
+
+/// An encrypted ODS file: its password is asked for, then the plain package is opened as usual.
+/// The file keeps its own name and format, so the same messages as an encrypted workbook apply.
+fn open_encrypted_ods(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
+    let Some(password) = password else {
+        return Err(EngineError::Other(format!("'{name}' {PASSWORD_REQUIRED}")));
+    };
+    let plain = gridcraft_xlsx::decrypt_ods(bytes, password).map_err(|e| EngineError::Other(decrypt_message(name, e)))?;
     let (mut wb, mut warnings) = open_plain(name, &plain, csv_as_text)?;
     fit_imported_rows(&mut wb);
     warnings.insert(0, DECRYPTED_NOTICE.into());
@@ -578,7 +595,7 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
-        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
+        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .ods, .csv, .tsv, .json or .html.")));
     };
     save_bytes_as(wb, path, kind)
 }
@@ -604,7 +621,7 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
         FileKind::Xlsb => Err(EngineError::Other("XLSB is supported for data import only. Save as .xlsx or another supported export format.".into())),
-        FileKind::Ods => Err(EngineError::Other("ODS is supported for data import only. Save as .xlsx or another supported export format.".into())),
+        FileKind::Ods => ods_report(wb).map(|(bytes, _)| bytes),
         FileKind::Sylk => {
             Err(EngineError::Other("SYLK (.slk) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
@@ -613,6 +630,41 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         FileKind::Tsv => wb.sheet(sheet).map(|sh| csv(wb, sh, None)).transpose().map(Option::unwrap_or_default),
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
+    }
+}
+
+/// [`save_bytes`] with the warnings its encoding returns: what the file cannot hold. Only the ODS
+/// writer returns any; the other formats return none.
+pub fn save_bytes_report(wb: &Workbook, path: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    match FileKind::from_path(path) {
+        Some(kind) => save_bytes_as_report(wb, path, kind),
+        None => save_bytes(wb, path).map(|bytes| (bytes, Vec::new())),
+    }
+}
+
+/// [`save_bytes_as`] with the warnings its encoding returns (see [`save_bytes_report`]).
+pub fn save_bytes_as_report(wb: &Workbook, path: &str, kind: FileKind) -> Result<(Vec<u8>, Vec<String>)> {
+    match kind {
+        FileKind::Ods => ods_report(wb),
+        _ => save_bytes_as(wb, path, kind).map(|bytes| (bytes, Vec::new())),
+    }
+}
+
+/// What writing `wb` as .ods would leave out: the warnings of the ODS writer, without the bytes.
+pub fn ods_warnings(wb: &Workbook) -> Result<Vec<String>> {
+    ods_report(wb).map(|(_, warnings)| warnings)
+}
+
+/// The ODS file of `wb` and its warnings. A cell's text is the one the program displays, as in CSV.
+fn ods_report(wb: &Workbook) -> Result<(Vec<u8>, Vec<String>)> {
+    gridcraft_xlsx::write_ods_report(wb, &|sh, c| crate::display::value_text(wb, sh, c)).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// [`save_file_bytes`] with the warnings its encoding returns (see [`save_bytes_report`]).
+pub fn save_file_bytes_report(wb: &Workbook, path: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    match source_dir(path).and_then(|f| gridcraft_xlsx::rebase_links(wb, &f)) {
+        Some(rebased) => save_bytes_report(&rebased, path),
+        None => save_bytes_report(wb, path),
     }
 }
 

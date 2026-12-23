@@ -20,6 +20,11 @@ pub fn encrypt_workbook_standard(package: &[u8], password: &str) -> Vec<u8> {
 
 /// A version 3 compound file (512-byte sectors) holding `streams` under the root: streams under
 /// 4096 bytes in the mini stream, larger ones in regular sectors.
+/// An ODS package encrypted with `password` (craft-odf's ODF encryption).
+pub fn encrypt_ods(package: &[u8], password: &str) -> Vec<u8> {
+    craft_odf::crypt::encrypt(package, password).expect("an ODS package can be encrypted")
+}
+
 pub fn compound_file(streams: &[(&str, &[u8])]) -> Vec<u8> {
     craft_cfb::write_streams(craft_cfb::Version::V3, streams).unwrap()
 }

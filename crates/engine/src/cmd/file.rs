@@ -11,10 +11,10 @@ pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb and ods data import, csv, tsv, txt, json)", always, open),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
-        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
-        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb import, ods spreadsheets, ots templates as a new document based on them, csv, tsv, txt, json)", always, open),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .ods/.csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
+        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .ods, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
+        cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|ods|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
         cmd!(noundo "file.exportHtml", "Save as Web Page", ["File", "Export"], None, "{path}", has_doc, |s, p| export(s, p, "html")),
@@ -60,7 +60,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
-    let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
+    // An encrypted ODS sniffs as an ODS (its mimetype is plain); only its manifest says it is encrypted.
+    let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted || gridcraft_xlsx::is_encrypted_ods(&bytes);
     let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
@@ -83,9 +84,15 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         Some(path) => crate::io::source_path(path),
         None => Some(std::path::PathBuf::from(&name)),
     };
-    let imported =
-        matches!(crate::io::FileKind::from_path(&name), Some(crate::io::FileKind::Ods | crate::io::FileKind::Xlsb | crate::io::FileKind::Xls))
-            || matches!(gridcraft_xlsx::sniff(&bytes), gridcraft_xlsx::Format::Ods | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Xls);
+    // An ODS spreadsheet named .ods is the document itself: Save writes it back as .ods. Every other
+    // spreadsheet (an .ots template, ODS content under another name) is an import: Save asks for a file.
+    let by_name = crate::io::FileKind::from_path(&name);
+    let sniffed = gridcraft_xlsx::sniff(&bytes);
+    let native_ods = !encrypted && by_name == Some(crate::io::FileKind::Ods) && sniffed == gridcraft_xlsx::Format::Ods;
+    let imported = !encrypted
+        && !native_ods
+        && (matches!(by_name, Some(crate::io::FileKind::Ods | crate::io::FileKind::Xlsb | crate::io::FileKind::Xls))
+            || matches!(sniffed, gridcraft_xlsx::Format::Ods | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Xls));
     let title = if imported {
         format!("{} (imported).xlsx", std::path::Path::new(&name).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Book"))
     } else {
@@ -103,6 +110,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    if native_ods {
+        doc.ods_read_losses = warnings.iter().filter(|w| *w != crate::io::DECRYPTED_NOTICE).cloned().collect();
+    }
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
@@ -155,9 +165,9 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let kind = save_kind(d, &path);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
-    let bytes = match kind {
-        Some(kind) => crate::io::save_bytes_as(wb, &path, kind)?,
-        None => crate::io::save_bytes(wb, &path)?,
+    let (bytes, warnings) = match kind {
+        Some(kind) => crate::io::save_bytes_as_report(wb, &path, kind)?,
+        None => crate::io::save_bytes_report(wb, &path)?,
     };
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,
@@ -167,8 +177,13 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if kind == Some(crate::io::FileKind::Xlsx) {
         d.distinct_disclosed = distinct;
     }
-    // Only a full-fidelity format clears the dirty flag and becomes the document's file.
-    if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json)) {
+    // A workbook format clears the dirty flag and becomes the document's file; for an ODS file the
+    // warnings name what it could not hold.
+    if kind == Some(crate::io::FileKind::Ods) {
+        // The file now holds what the document holds: what opening it left out is gone from it.
+        d.ods_read_losses.clear();
+    }
+    if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json | crate::io::FileKind::Ods)) {
         // The new file is the workbook's own now, so `CELL("filename")` reports it (#1489). Set
         // before the `saved` snapshot, or the workbook would read as dirty the moment it was
         // saved; and only when it changes, so an ordinary Save does not clone the workbook.
@@ -182,7 +197,11 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if distinct_notice {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    let mut result = json!({"path": path, "bytes": bytes.len()});
+    if !warnings.is_empty() {
+        result["warnings"] = json!(warnings);
+    }
+    Ok(result)
 }
 
 /// The format saving `d` at `path` writes: the document's own file keeps the format its content
@@ -224,11 +243,15 @@ fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     d.sync_view_selection();
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
-    let bytes = crate::io::save_bytes(&d.wb, &name)?;
+    let (bytes, warnings) = crate::io::save_bytes_report(&d.wb, &name)?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }
-    Ok(json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()}))
+    let mut result = json!({"name": name, "base64": crate::io::base64_encode(&bytes), "bytes": bytes.len()});
+    if !warnings.is_empty() {
+        result["warnings"] = json!(warnings);
+    }
+    Ok(result)
 }
 
 /// File › Close closes the active window; the workbook closes with its last window.

@@ -1939,3 +1939,87 @@ fn html_export_spans_a_merge_over_the_rows_the_table_keeps() {
     assert_eq!(shown.split_off(4), after(3), "{shown:?}");
     assert_eq!(shown.len(), 4, "A1:B4 as a browser lays it out: {shown:?}");
 }
+
+#[test]
+fn an_ods_save_returns_the_warnings_of_what_the_file_cannot_hold() {
+    use gridcraft_core::Value;
+    use gridcraft_model::{Cell, NumFmt, StyleId};
+    let mut book = Workbook::new();
+    // A scientific format is not translated: the value stays, the format is named as lost.
+    let scientific = book.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("0.0E+00"));
+    let sheet = book.sheet_mut(0).unwrap();
+    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::Number(1500.0), formula: None, style: scientific, py: None });
+    let (bytes, warnings) = save_bytes_report(&book, "book.ods").unwrap();
+    assert!(warnings.iter().any(|w| w.contains("number format")), "{warnings:?}");
+    let (opened, _) = open_bytes("book.ods", &bytes).unwrap();
+    assert_eq!(opened.sheet(0).unwrap().value(CellRef::new(0, 0)), Value::Number(1500.0));
+    // A workbook the file holds in full has no warnings.
+    let (_, none) = save_bytes_report(&Workbook::new(), "empty.ods").unwrap();
+    assert!(none.is_empty(), "{none:?}");
+}
+
+#[test]
+fn an_ods_save_keeps_the_spaces_at_the_edges_of_a_text() {
+    use gridcraft_core::Value;
+    use gridcraft_model::{Cell, StyleId};
+    let texts = [" one", "one ", " ", "  two  ", "a\n  b"];
+    let mut book = Workbook::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (row, text) in texts.iter().enumerate() {
+        sheet.cells.set(CellRef::new(row as u32, 0), Cell { value: Value::text(*text), formula: None, style: StyleId::DEFAULT, py: None });
+    }
+    let (bytes, warnings) = save_bytes_report(&book, "book.ods").unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (opened, _) = open_bytes("book.ods", &bytes).unwrap();
+    for (row, text) in texts.iter().enumerate() {
+        assert_eq!(opened.sheet(0).unwrap().value(CellRef::new(row as u32, 0)), Value::text(*text), "row {row}");
+    }
+}
+
+#[test]
+fn encode_workbook_as_ods_reopens_with_its_values() {
+    use gridcraft_core::Value;
+    let mut session = crate::Session::new();
+    session.new_workbook();
+    session.execute("cell.set", serde_json::json!({"cell": "A1", "input": "41"})).unwrap();
+    session.execute("cell.set", serde_json::json!({"cell": "A2", "input": "=A1+1"})).unwrap();
+    let encoded = session.execute("file.saveBytes", serde_json::json!({"format": "ods"})).unwrap();
+    assert!(encoded.get("warnings").is_none(), "{encoded}");
+    let name = "book.ods";
+    let bytes = base64_decode(encoded["base64"].as_str().unwrap()).unwrap();
+    let (opened, _) = open_bytes(name, &bytes).unwrap();
+    assert_eq!(opened.sheet(0).unwrap().value(CellRef::new(1, 0)), Value::Number(42.0));
+}
+
+#[test]
+fn an_encrypted_ods_asks_for_its_password_and_opens_with_it() {
+    let mut wb = gridcraft_model::Workbook::new();
+    let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+    let cell =
+        gridcraft_model::Cell { value: gridcraft_core::Value::text("hidden"), formula: None, style: gridcraft_model::StyleId::DEFAULT, py: None };
+    sheet.cells.set(gridcraft_core::CellRef::new(0, 0), cell);
+    let plain = gridcraft_xlsx::write_ods(&wb).expect("the workbook is written");
+    let file = gridcraft_xlsx::testing::encrypt_ods(&plain, "Pass1234");
+
+    let msg = open_bytes_with_password("book.ods", &file, None).unwrap_err().to_string();
+    assert!(msg.contains(PASSWORD_REQUIRED), "got: {msg}");
+    let msg = open_bytes_with_password("book.ods", &file, Some("nope")).unwrap_err().to_string();
+    assert!(msg.contains(WRONG_PASSWORD), "got: {msg}");
+    let (opened, warnings) = open_bytes_with_password("book.ods", &file, Some("Pass1234")).expect("the right password opens it");
+    assert_eq!(warnings.first().map(String::as_str), Some(DECRYPTED_NOTICE));
+    assert_eq!(opened.sheets[0].cell(gridcraft_core::CellRef::new(0, 0)).map(|c| c.value.clone()), Some(gridcraft_core::Value::text("hidden")));
+}
+
+/// The CLI's convert names what the ODS format cannot hold, as the engine's save does: the writer's
+/// warnings come back with the bytes, and a format that keeps everything returns none.
+#[test]
+fn saving_as_ods_returns_what_the_format_cannot_hold() {
+    use gridcraft_model::Orientation;
+    let mut book = Workbook::new();
+    book.sheet_mut(0).unwrap().print.orientation = Orientation::Landscape;
+    let (bytes, warnings) = save_file_bytes_report(&book, "out.ods").unwrap();
+    assert!(!bytes.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("print settings")), "{warnings:?}");
+    let (_, none) = save_file_bytes_report(&Workbook::new(), "out.ods").unwrap();
+    assert!(none.is_empty(), "{none:?}");
+}

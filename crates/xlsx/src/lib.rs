@@ -1,4 +1,4 @@
-//! GridCraft file formats: XLSX (transitional and strict) and CSV import/export, plus XLSB and ODS data import
+//! GridCraft file formats: XLSX (transitional and strict) and CSV import/export, plus XLSB import and ODS read and write
 //! and legacy Excel 97-2003 `.xls` (BIFF8) import, and password-encrypted workbooks (Agile and Standard encryption).
 //!
 //! Clean-room implementation from ECMA-376 / ISO/IEC 29500 and observed behaviour. All entry
@@ -55,7 +55,7 @@ use gridcraft_model::{CalcSettings, Workbook};
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
-pub use ods::read_ods;
+pub use ods::{decrypt_ods, is_encrypted_ods, read_ods, write_ods, write_ods_report};
 pub use package::MAX_PART;
 pub use passthrough::{native_chart_sheet_omissions, native_workbook, rebase_links};
 pub use pivot_model::{

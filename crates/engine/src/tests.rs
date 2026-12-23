@@ -4170,7 +4170,7 @@ fn ods_fixture() -> Vec<u8> {
         ),
         (
             "content.xml",
-            r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.3"><office:body><office:spreadsheet><table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="42" table:formula="of:=SUM([.B1:.B2])"/><table:table-cell office:value-type="string"><text:p>Original data</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#,
+            r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.3"><office:body><office:spreadsheet><table:content-validations><table:content-validation table:name="v1" table:condition="of:cell-content-is-whole-number()" table:allow-empty-cell="true"/></table:content-validations><table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="42" table:formula="of:=40+2"/><table:table-cell office:value-type="string"><text:p>Original data</text:p></table:table-cell></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>"#,
         ),
     ] {
         zip.start_file(name, options).unwrap();
@@ -4189,10 +4189,13 @@ fn ods_import_keeps_cached_values_and_reports_limits() {
         assert!(!r["warnings"].as_array().unwrap().is_empty());
         assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Message(_))));
         assert!(s.doc().unwrap().path.is_none());
-        assert!(s.doc().unwrap().display_title().ends_with(".xlsx"));
+        // An .ods opened from bytes keeps its name; any other spreadsheet is an import (.xlsx).
+        assert!(s.doc().unwrap().display_title().ends_with(if name == "source.ods" { ".ods" } else { ".xlsx" }));
         assert_eq!(v(&s, "A1"), Value::Number(42.0));
         assert_eq!(v(&s, "B1"), Value::from("Original data"));
-        assert!(s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.is_none());
+        // The formula is read now, and its cached value is kept.
+        let a1 = s.doc().unwrap().wb.active().unwrap().cell(CellRef::parse("A1").unwrap()).unwrap().formula.clone();
+        assert!(a1.is_some_and(|f| f.text.contains("40+2")));
         let saved = s.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
         s.execute("file.open", json!({"name": "imported.xlsx", "base64": saved["base64"]})).unwrap();
         assert_eq!(v(&s, "A1"), Value::Number(42.0));
@@ -4201,30 +4204,94 @@ fn ods_import_keeps_cached_values_and_reports_limits() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn ods_import_never_reuses_source_as_save_target() {
+fn an_opened_ods_saves_as_ods_and_an_import_never_reuses_its_source() {
     let nonce = unique_nonce();
     let dir = std::env::temp_dir().join(format!("gridcraft-ods-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let bytes = ods_fixture();
-    for name in ["source.ods", "disguised.xlsx"] {
-        let path = dir.join(name);
-        std::fs::write(&path, &bytes).unwrap();
-        let mut s = s();
-        s.execute("file.open", json!({"path": path})).unwrap();
-        s.take_ui_requests();
-        s.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
-        s.execute("file.save", json!({})).unwrap();
-        assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")));
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(s.execute("file.saveAs", json!({"path": dir.join("source.ods")})).is_err());
-        assert!(s.execute("file.saveBytes", json!({"format": "ods"})).is_err());
-        let output = dir.join("converted.xlsx");
-        s.execute("file.saveAs", json!({"path": output})).unwrap();
-        assert!(!s.doc().unwrap().is_dirty());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        s.execute("file.open", json!({"name": "converted.xlsx", "base64": crate::io::base64_encode(&std::fs::read(output).unwrap())})).unwrap();
-        assert_eq!(v(&s, "A1"), Value::Number(43.0));
-    }
+
+    // An .ods spreadsheet is the document: Save writes it back to its own file as .ods.
+    let source = dir.join("source.ods");
+    std::fs::write(&source, &bytes).unwrap();
+    let mut native = s();
+    native.execute("file.open", json!({"path": source})).unwrap();
+    native.take_ui_requests();
+    native.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    // The engine raises no dialog for an in-place Save: the interface asks first from the save losses,
+    // which name what opening the file left out (see saving_an_opened_ods_over_itself_names_what_it_drops).
+    native.execute("file.save", json!({})).unwrap();
+    assert!(!native.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))), "Save raises no dialog of its own");
+    assert!(!native.doc().unwrap().is_dirty());
+    assert_ne!(std::fs::read(&source).unwrap(), bytes);
+    let mut reopened = s();
+    reopened.execute("file.open", json!({"name": "source.ods", "base64": crate::io::base64_encode(&std::fs::read(&source).unwrap())})).unwrap();
+    assert_eq!(v(&reopened, "A1"), Value::Number(43.0));
+
+    // The same spreadsheet under another name is an import: Save asks for a file and never writes
+    // over the source, and Save As may write an .ods.
+    let disguised = dir.join("disguised.xlsx");
+    std::fs::write(&disguised, &bytes).unwrap();
+    let mut import = s();
+    import.execute("file.open", json!({"path": disguised})).unwrap();
+    import.take_ui_requests();
+    import.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    import.execute("file.save", json!({})).unwrap();
+    assert!(import.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")));
+    assert_eq!(std::fs::read(&disguised).unwrap(), bytes);
+    let output = dir.join("converted.ods");
+    import.execute("file.saveAs", json!({"path": output})).unwrap();
+    assert!(!import.doc().unwrap().is_dirty());
+    assert_eq!(std::fs::read(&disguised).unwrap(), bytes);
+    let mut copy = s();
+    copy.execute("file.open", json!({"name": "converted.ods", "base64": crate::io::base64_encode(&std::fs::read(output).unwrap())})).unwrap();
+    assert_eq!(v(&copy, "A1"), Value::Number(43.0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An in-place Save of an opened .ods drops what opening it left out. The save result names it, and the
+/// next save names only what the writer cannot hold, because the file now holds what the document does.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn saving_an_opened_ods_over_itself_names_what_it_drops() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-ods-losses-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("source.ods");
+    std::fs::write(&source, ods_fixture()).unwrap();
+    let mut s = s();
+    s.execute("file.open", json!({"path": source})).unwrap();
+    s.take_ui_requests();
+    let losses = crate::cmd::file::save_losses(&s, "file.save", &json!({}));
+    assert!(losses.messages().iter().any(|m| m.contains("were not read")), "the save names what opening left out: {:?}", losses.messages());
+    let saved = s.execute("file.save", json!({})).unwrap();
+    let warnings = saved["warnings"].as_array().expect("the save result warns");
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Saving as .ods loses"))), "{warnings:?}");
+    let again = crate::cmd::file::save_losses(&s, "file.save", &json!({}));
+    assert!(!again.messages().iter().any(|m| m.contains("were not read")), "the file holds what the document holds now");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An encrypted .ods opened with its password is not the file Save writes over: the file has no path,
+/// Save asks for a new file, and the encrypted original stays as it was.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_encrypted_ods_opened_with_its_password_is_never_saved_over_the_original() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-ods-encrypted-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("secret.ods");
+    let encrypted = gridcraft_xlsx::testing::encrypt_ods(&ods_fixture(), "Pass1234");
+    std::fs::write(&file, &encrypted).unwrap();
+    let mut s = s();
+    let opened = s.execute("file.open", json!({"path": file, "password": "Pass1234"})).unwrap();
+    assert!(opened["warnings"].as_array().is_some_and(|w| w.iter().any(|x| x.as_str() == Some(crate::io::DECRYPTED_NOTICE))));
+    assert!(s.doc().unwrap().path.is_none(), "a decrypted .ods has no file of its own to save to");
+    s.take_ui_requests();
+    s.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")), "Save asks for a new file");
+    assert_eq!(std::fs::read(&file).unwrap(), encrypted, "the encrypted original is untouched");
+    assert!(gridcraft_xlsx::is_encrypted_ods(&std::fs::read(&file).unwrap()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

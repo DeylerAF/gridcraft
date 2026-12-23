@@ -1,5 +1,8 @@
 //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
 
+/// LibreOffice keeps one profile per run, so the tests that start it take this lock in turn.
+pub(crate) static LIBREOFFICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 mod array_export;
 mod cellmetadata;
 mod chart_book_names;
@@ -28,7 +31,18 @@ mod locale_numfmt;
 mod malformed;
 mod multilevel_category_roundtrip;
 mod note_box;
+mod ods_encrypted_tests;
+mod ods_everything_tests;
+mod ods_formula_tests;
+mod ods_indent_cursor_tests;
+mod ods_line_tests;
+mod ods_objects_tests;
+mod ods_roundtrip_tests;
+mod ods_sheet_tests;
+mod ods_style_tests;
 mod ods_tests;
+mod ods_validation_tests;
+mod ods_write_tests;
 mod package_check;
 mod page_order;
 mod passthrough_tests;

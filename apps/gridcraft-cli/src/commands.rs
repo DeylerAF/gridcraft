@@ -206,11 +206,18 @@ fn convert(a: &ConvertArgs, io: &mut Io) -> Result<(), CliError> {
         errln!(io, "wrote {out} ({} bytes, {} pages)", result["bytes"], result["pages"]);
         return Ok(());
     }
-    for warning in gridcraft_engine::cmd::file::save_losses(&s, "file.save", &json!({"path": out})).messages() {
+    // What the format cannot hold: the losses known before the save, then the ones the writer reports.
+    let mut warnings = gridcraft_engine::cmd::file::save_losses(&s, "file.save", &json!({"path": out})).messages();
+    let d = s.doc().map_err(CliError::engine)?;
+    let (bytes, written) = gridcraft_engine::io::save_file_bytes_report(&d.wb, out).map_err(CliError::engine)?;
+    for warning in written {
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+    for warning in warnings {
         errln!(io, "Warning: {warning}");
     }
-    let d = s.doc().map_err(CliError::engine)?;
-    let bytes = gridcraft_engine::io::save_file_bytes(&d.wb, out).map_err(CliError::engine)?;
     gridcraft_engine::io::write_file(out, &bytes).map_err(CliError::engine)?;
     errln!(io, "wrote {out} ({} bytes)", bytes.len());
     Ok(())

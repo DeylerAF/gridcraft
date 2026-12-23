@@ -1,22 +1,61 @@
-# Importing OpenDocument spreadsheets
+# OpenDocument spreadsheets
 
-Open an `.ods` file with File → Open, drag it onto GridCraft, or pass it to the CLI. GridCraft
-imports worksheet data into a new workbook and shows a warning describing the conversion limits.
+GridCraft opens and saves OpenDocument spreadsheets (`.ods`). Open one with File → Open, drag it
+onto GridCraft, or pass it to the CLI. An `.ods` file is the document itself: Save writes it back
+to the same file as `.ods`, and Save As offers `.ods` among its types. `file.saveBytes` with
+`format: "ods"` returns the same file.
 
-The import reads sheets, numbers, text, booleans, supported dates/times, repeated cells/rows and
-merged cells. Formula cells become their **last saved results**, not live formulas. These results
-may be out of date if the source application did not recalculate before saving. Unsupported or
-missing values retain available display text and produce a warning.
+An OpenDocument spreadsheet template (`.ots`) opens as a new document based on it. Save then asks
+for a file, as it does for any other import. The flat XML form (`.fods`) is neither opened nor
+saved.
 
-This is data import, not full ODS compatibility. Source formatting, formulas, charts, images,
-names and other workbook features are not preserved. GridCraft does not write ODS files.
+## What is read
 
-Save opens Save As and suggests a new `.xlsx` file. The source ODS file is not used as the
-workbook's save destination; requests to save to `.ods` return an error.
+Sheets, numbers, text, booleans, dates and times, repeated cells and rows, merged cells, column
+widths and row heights, hidden and grouped rows and columns, cell styles (font, fill, borders,
+alignment, number format, protection), data validations, pictures, charts and drawn shapes, names,
+notes, hyperlinks, frozen panes, zoom, gridlines, tab colours, hidden sheets and the active sheet.
+
+A formula GridCraft reads becomes a live formula. A formula it does not read keeps its **last
+saved result**, which may be out of date if the source application did not recalculate before
+saving. A value that cannot be read keeps its displayed text and produces a warning. The import
+report lists, one warning per kind, what was left out.
+
+## What is written
+
+The same set of workbook features: values with their displayed text, formulas in OpenFormula form,
+number formats where they translate to a data style, cell styles, column widths, row heights,
+hidden and grouped lines, repeated cells and rows, merges, names (workbook and sheet scope), notes,
+hyperlinks, frozen and split panes, zoom, gridlines, the active sheet, tab colours, hidden sheets,
+data validations, pictures, charts and drawn shapes.
+
+`file.save`, `file.saveAs` and `file.saveBytes` return a `warnings` list naming what the file cannot
+hold yet:
+
+- sparklines, PivotTables, slicers, form controls, pictures in cells and objects kept from an XLSX
+  file;
+- icons, ink, WordArt and equations; treemap, sunburst and box-and-whisker charts; pictures in a
+  format the file does not hold; objects under merged cells (histogram, Pareto, waterfall, funnel
+  and stock charts are written as the nearest chart kind);
+- conditional formats, tables and filters;
+- print settings;
+- sheet view options: headings, shown formulas, hidden zeros, outline symbols, summary position
+  and page breaks;
+- formulas the file cannot express, which are written as their values;
+- number formats with no data-style equivalent, which keep their value and text;
+- pattern fills, which keep only the pattern's colour;
+- characters XML cannot hold, which are left out and counted.
+
+Very hidden sheets are written as hidden, and threaded comments are written as notes.
+
+## Example
 
 ```sh
 gridcraft-cli info source.ods
 gridcraft-cli convert source.ods imported.xlsx
+gridcraft-cli convert book.xlsx copy.ods
 ```
 
-CLI import warnings go to stderr, leaving structured output on stdout available for scripts.
+CLI warnings go to stderr, leaving structured output on stdout available for scripts. `convert` to
+`.ods` prints the workbook's own pre-save warnings only; the writer's list (formulas written as
+values, formats left out) is not printed there yet.

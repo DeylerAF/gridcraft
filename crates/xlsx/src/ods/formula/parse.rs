@@ -1,0 +1,220 @@
+//! The formula tree of OpenFormula tokens, read by precedence climbing and built in the engine's
+//! terms. OpenFormula binds its reference operators tightest (`!` intersection, then `~` union),
+//! then the prefix signs, `%`, `^`, `*` `/`, `+` `-`, `&` and the comparisons, as Excel does.
+
+use std::sync::Arc;
+
+use gridcraft_formula::{BinOp, Expr, UnOp};
+
+use super::Refused;
+use super::lex::Tok;
+use super::refs;
+use crate::ods::SheetMap;
+
+/// Deepest nesting the parser follows (parentheses, arguments, operands).
+const MAX_DEPTH: usize = 128;
+
+/// Binding powers. Higher binds tighter; each binary operator is left associative.
+const COMPARE_BP: u8 = 10;
+const CONCAT_BP: u8 = 20;
+const ADD_BP: u8 = 30;
+const MUL_BP: u8 = 40;
+const POW_BP: u8 = 50;
+const PERCENT_BP: u8 = 60;
+const NEGATE_BP: u8 = 70;
+const UNION_BP: u8 = 80;
+const INTERSECT_BP: u8 = 90;
+
+/// The function-name prefixes that spell a function the engine knows by its plain name.
+const PREFIXES: [&str; 6] = ["COM.MICROSOFT.", "ORG.OPENOFFICE.", "ORG.LIBREOFFICE.", "COM.SUN.STAR.SHEET.ADDIN.", "_XLFN.", "LEGACY."];
+
+/// An operator after an operand.
+#[derive(Clone, Copy)]
+enum Infix {
+    Binary(BinOp),
+    Percent,
+}
+
+/// The infix operator a token is, and its binding power.
+fn infix(t: &Tok) -> Option<(Infix, u8)> {
+    Some(match t {
+        Tok::Eq => (Infix::Binary(BinOp::Eq), COMPARE_BP),
+        Tok::Ne => (Infix::Binary(BinOp::Ne), COMPARE_BP),
+        Tok::Lt => (Infix::Binary(BinOp::Lt), COMPARE_BP),
+        Tok::Gt => (Infix::Binary(BinOp::Gt), COMPARE_BP),
+        Tok::Le => (Infix::Binary(BinOp::Le), COMPARE_BP),
+        Tok::Ge => (Infix::Binary(BinOp::Ge), COMPARE_BP),
+        Tok::Amp => (Infix::Binary(BinOp::Concat), CONCAT_BP),
+        Tok::Plus => (Infix::Binary(BinOp::Add), ADD_BP),
+        Tok::Minus => (Infix::Binary(BinOp::Sub), ADD_BP),
+        Tok::Star => (Infix::Binary(BinOp::Mul), MUL_BP),
+        Tok::Slash => (Infix::Binary(BinOp::Div), MUL_BP),
+        Tok::Caret => (Infix::Binary(BinOp::Pow), POW_BP),
+        Tok::Percent => (Infix::Percent, PERCENT_BP),
+        Tok::Tilde => (Infix::Binary(BinOp::Union), UNION_BP),
+        Tok::Bang => (Infix::Binary(BinOp::Intersect), INTERSECT_BP),
+        _ => return None,
+    })
+}
+
+/// The engine's name of an OpenFormula function: upper case, without the prefixes that other
+/// suites add to it.
+pub(super) fn function_name(raw: &str) -> String {
+    let mut name = raw.to_ascii_uppercase();
+    while let Some(rest) = PREFIXES.iter().find_map(|p| name.strip_prefix(p)).map(str::to_string) {
+        name = rest;
+    }
+    name
+}
+
+/// A literal, as an inline array holds it.
+fn is_literal(e: &Expr) -> bool {
+    match e {
+        Expr::Number(_) | Expr::Text(_) | Expr::Bool(_) | Expr::Error(_) => true,
+        Expr::Unary(UnOp::Neg | UnOp::Plus, inner) => matches!(**inner, Expr::Number(_)),
+        _ => false,
+    }
+}
+
+/// Reads a token list as one formula body.
+pub(super) struct Parser<'a> {
+    toks: Vec<Tok>,
+    pos: usize,
+    depth: usize,
+    sheets: &'a SheetMap,
+}
+
+impl<'a> Parser<'a> {
+    pub(super) fn new(toks: Vec<Tok>, sheets: &'a SheetMap) -> Parser<'a> {
+        Parser { toks, pos: 0, depth: 0, sheets }
+    }
+
+    /// The whole body: one expression, and nothing after it.
+    pub(super) fn finish(mut self) -> Result<Expr, Refused> {
+        let e = self.expr(0)?;
+        if self.pos == self.toks.len() { Ok(e) } else { Err(Refused::Syntax) }
+    }
+
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn bump(&mut self) -> Option<Tok> {
+        let tok = self.toks.get(self.pos).cloned();
+        self.pos += 1;
+        tok
+    }
+
+    fn eat(&mut self, want: &Tok) -> bool {
+        if self.peek() == Some(want) {
+            self.pos += 1;
+            return true;
+        }
+        false
+    }
+
+    /// An expression whose operators all bind tighter than `min_bp`.
+    fn expr(&mut self, min_bp: u8) -> Result<Expr, Refused> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(Refused::Syntax);
+        }
+        let mut lhs = self.prefix()?;
+        while let Some((op, bp)) = self.peek().and_then(infix) {
+            if bp < min_bp {
+                break;
+            }
+            self.pos += 1;
+            lhs = match op {
+                Infix::Percent => Expr::Unary(UnOp::Percent, Box::new(lhs)),
+                Infix::Binary(op) => {
+                    let rhs = self.expr(bp + 1)?;
+                    let e = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
+                    // A union is written with parentheses, so an argument list reads it as one argument.
+                    if matches!(op, BinOp::Union) { Expr::Paren(Box::new(e)) } else { e }
+                }
+            };
+        }
+        self.depth -= 1;
+        Ok(lhs)
+    }
+
+    fn prefix(&mut self) -> Result<Expr, Refused> {
+        let tok = self.bump().ok_or(Refused::Syntax)?;
+        Ok(match tok {
+            Tok::Number(n) => Expr::Number(n),
+            Tok::Text(s) => Expr::Text(Arc::from(s)),
+            Tok::Error(e) => Expr::Error(e),
+            Tok::Ref(body) => refs::reference(&body, self.sheets)?,
+            Tok::Name(name) => self.name(name)?,
+            Tok::Open => {
+                let e = self.expr(0)?;
+                if !self.eat(&Tok::Close) {
+                    return Err(Refused::Syntax);
+                }
+                Expr::Paren(Box::new(e))
+            }
+            Tok::OpenBrace => self.array()?,
+            Tok::Minus => Expr::Unary(UnOp::Neg, Box::new(self.expr(NEGATE_BP)?)),
+            Tok::Plus => Expr::Unary(UnOp::Plus, Box::new(self.expr(NEGATE_BP)?)),
+            _ => return Err(Refused::Syntax),
+        })
+    }
+
+    /// A function call, a defined name, or a logical constant.
+    fn name(&mut self, name: String) -> Result<Expr, Refused> {
+        if self.eat(&Tok::Open) {
+            let args = self.args()?;
+            return Ok(Expr::Call(function_name(&name), args));
+        }
+        Ok(match name.to_ascii_uppercase().as_str() {
+            "TRUE" => Expr::Bool(true),
+            "FALSE" => Expr::Bool(false),
+            _ => Expr::Name(name),
+        })
+    }
+
+    /// The arguments of a call, after its `(`, up to and including the `)`. An empty argument
+    /// is an omitted one.
+    fn args(&mut self) -> Result<Vec<Expr>, Refused> {
+        let mut args = Vec::new();
+        if self.eat(&Tok::Close) {
+            return Ok(args);
+        }
+        loop {
+            if matches!(self.peek(), Some(Tok::Semi | Tok::Close)) {
+                args.push(Expr::Missing);
+            } else {
+                args.push(self.expr(0)?);
+            }
+            match self.bump() {
+                Some(Tok::Semi) => {}
+                Some(Tok::Close) => return Ok(args),
+                _ => return Err(Refused::Syntax),
+            }
+        }
+    }
+
+    /// An inline array after its `{`: `;` between columns, `|` between rows, rows of equal length.
+    fn array(&mut self) -> Result<Expr, Refused> {
+        let mut rows: Vec<Vec<Expr>> = vec![Vec::new()];
+        loop {
+            let item = self.expr(0)?;
+            if !is_literal(&item) {
+                return Err(Refused::Syntax);
+            }
+            rows.last_mut().ok_or(Refused::Syntax)?.push(item);
+            match self.bump() {
+                Some(Tok::Semi) => {}
+                Some(Tok::Bar) => rows.push(Vec::new()),
+                Some(Tok::CloseBrace) => break,
+                _ => return Err(Refused::Syntax),
+            }
+        }
+        let width = rows.first().map_or(0, Vec::len);
+        if width == 0 || rows.iter().any(|r| r.len() != width) {
+            return Err(Refused::Syntax);
+        }
+        Ok(Expr::Array(rows))
+    }
+}

@@ -13,6 +13,9 @@ const MAX_NAMES: usize = 10;
 /// identify the exact sheets affected, regardless of tab order.
 #[derive(Clone, Debug, Default)]
 pub struct SaveLosses {
+    /// What an .ods save loses, as the messages the warnings give: what opening the file left out and
+    /// what the ODS writer cannot hold.
+    ods: Vec<String>,
     /// The sheets left out of whole-workbook printing: their identity and name, in tab order.
     excluded: Vec<(u64, String)>,
     /// Source sheet id and name of each chart sheet the native format cannot retain.
@@ -26,6 +29,7 @@ impl PartialEq for SaveLosses {
     fn eq(&self, other: &SaveLosses) -> bool {
         let worksheets = |entries: &[(u64, String)]| entries.iter().map(|(uid, _)| *uid).collect::<std::collections::BTreeSet<_>>();
         worksheets(&self.excluded) == worksheets(&other.excluded)
+            && self.ods == other.ods
             && self.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
                 == other.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
             && self.unsupported_external_charts.iter().collect::<std::collections::BTreeSet<_>>()
@@ -35,7 +39,7 @@ impl PartialEq for SaveLosses {
 
 impl SaveLosses {
     pub fn is_empty(&self) -> bool {
-        self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty()
+        self.ods.is_empty() && self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty()
     }
 
     /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
@@ -46,6 +50,9 @@ impl SaveLosses {
     /// What to tell the user, one message for each kind of loss.
     pub fn messages(&self) -> Vec<String> {
         let mut messages = Vec::new();
+        if !self.ods.is_empty() {
+            messages.push(format!("Saving as .ods loses content GridCraft did not keep or the format cannot hold: {}", self.ods.join(" ")));
+        }
         if !self.excluded.is_empty() {
             let list = sheet_list(&self.excluded);
             let alternative = if self.native_alternative {
@@ -91,12 +98,27 @@ pub fn save_losses(s: &Session, id: &str, p: &Json) -> SaveLosses {
     let own = d.path.as_deref().filter(|_| id != "file.saveAs");
     let Some(path) = str_param(p, "path").or(own) else { return SaveLosses::default() };
     let kind = super::save_kind(d, path);
+    if kind == Some(FileKind::Ods) {
+        return ods_losses(d);
+    }
     if kind == Some(FileKind::Json)
         && let Some(rebased) = crate::io::source_dir(path).and_then(|dir| gridcraft_xlsx::rebase_links(&d.wb, &dir))
     {
         return format_losses(&rebased, kind);
     }
     format_losses(&d.wb, kind)
+}
+
+/// What saving the document as .ods loses: what opening its file left out (`ods_read_losses`, which
+/// the document no longer holds once an .ods save wrote it), and what the ODS writer cannot hold.
+fn ods_losses(d: &crate::DocState) -> SaveLosses {
+    let mut ods = d.ods_read_losses.clone();
+    for warning in crate::io::ods_warnings(&d.wb).unwrap_or_default() {
+        if !ods.contains(&warning) {
+            ods.push(warning);
+        }
+    }
+    SaveLosses { ods, ..SaveLosses::default() }
 }
 
 /// What encoding the active workbook as .xlsx (a download) would lose.
@@ -146,9 +168,17 @@ pub(super) fn reported_bytes(s: &mut Session, p: &Json, save: fn(&mut Session, &
     with_warnings(save(s, p)?, losses)
 }
 
+/// Adds what a save loses to its `warnings`, after any the save itself returned (each message once).
 fn with_warnings(mut r: Json, losses: SaveLosses) -> Result<Json> {
-    if let Some(o) = r.as_object_mut().filter(|_| !losses.is_empty()) {
-        o.insert("warnings".into(), json!(losses.messages()));
+    let messages = losses.messages();
+    if let Some(o) = r.as_object_mut().filter(|_| !messages.is_empty()) {
+        let mut all: Vec<Json> = o.get("warnings").and_then(Json::as_array).cloned().unwrap_or_default();
+        for message in messages {
+            if !all.iter().any(|w| w.as_str() == Some(message.as_str())) {
+                all.push(json!(message));
+            }
+        }
+        o.insert("warnings".into(), Json::Array(all));
     }
     Ok(r)
 }

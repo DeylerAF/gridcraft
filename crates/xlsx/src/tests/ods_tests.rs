@@ -40,7 +40,7 @@ fn ods_namespace_declaration_bomb_is_rejected() {
 }
 
 #[test]
-fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
+fn ods_typed_values_and_formula_caches_are_kept_and_survive_xlsx() {
     let bytes = row(r#"
         <table:table-cell office:value-type="float" office:value="42.5"/>
         <table:table-cell office:value-type="boolean" office:boolean-value="true"/>
@@ -54,7 +54,7 @@ fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
         <table:table-cell office:value-type="boolean" office:boolean-value="0"/>
     "#);
     let (wb, report) = read_ods(&bytes).unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains("data-only") && w.contains("will not recalculate")));
+    assert!(!report.warnings.iter().any(|w| w.contains("data-only")), "the data-only import is gone");
     assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
     let expected = [
         Value::Number(42.5),
@@ -68,13 +68,15 @@ fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
         text("unavailable"),
         Value::Bool(false),
     ];
+    // Columns 5 to 7 hold formulas (their saved results are the cached values); the rest are constants.
     for (c, value) in expected.iter().enumerate() {
         assert_eq!(&wb.sheets[0].value(CellRef::new(0, c as u32)), value);
-        assert!(wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.is_none());
+        assert_eq!(wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.is_some(), (5..=7).contains(&c), "column {c}");
     }
     let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     for (c, value) in expected.iter().enumerate() {
         assert_eq!(&reopened.sheets[0].value(CellRef::new(0, c as u32)), value);
+        assert_eq!(reopened.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.is_some(), (5..=7).contains(&c), "reopened column {c}");
     }
 }
 
@@ -147,7 +149,8 @@ fn ods_dates_and_durations_use_formats_and_unsupported_values_stay_text() {
     }
     assert_eq!(wb.styles.get(s.cell(CellRef::new(0, 0)).unwrap().style).num_fmt.as_str(), "yyyy-mm-dd");
     assert_eq!(wb.styles.get(s.cell(CellRef::new(0, 2)).unwrap().style).num_fmt.as_str(), "[h]:mm:ss.000");
-    assert_eq!(report.warnings.len(), 2);
+    assert_eq!(report.warnings.len(), 1);
+    assert!(report.warnings[0].contains("unsupported"));
 }
 
 #[test]
@@ -213,10 +216,10 @@ fn ods_expansion_bounds_stop_small_repeat_bombs() {
         "x".repeat(1024)
     );
     assert!(matches!(read_ods(&ods(&text)), Err(IoError::TooLarge(_))));
-    // One row of cells each just under the 1 MiB cell limit, past 64 MiB in all: refused while
-    // the row is read, before it holds them all. The row's end is never reached.
+    // One row of cells each just under the 1 MiB cell limit, past 64 MiB in all: refused while the
+    // row is captured, at the cell that passes the limit, before the row holds them all.
     let long = format!(r#"<table:table-cell office:value-type="string" office:string-value="{}"/>"#, "x".repeat(1024 * 1024 - 1));
-    let cells = ods(&format!(r#"<table:table table:name="Data"><table:table-row>{}"#, long.repeat(65)));
+    let cells = ods(&format!(r#"<table:table table:name="Data"><table:table-row>{}</table:table-row></table:table>"#, long.repeat(65)));
     assert!(matches!(read_ods(&cells), Err(IoError::TooLarge(_))));
     // A row repeated once more than its cells' text allows is refused too, and one that fits reads.
     let cell = format!(r#"<table:table-cell office:value-type="string" office:string-value="{}"/>"#, "y".repeat(1024));
@@ -256,8 +259,10 @@ fn ods_extension_error_cache_never_imports_its_placeholder_zero() {
         r#"<table:table-cell xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" calcext:value-type="error" office:value-type="float" office:value="0" table:formula="of:=1/0"><text:p>#DIV/0!</text:p></table:table-cell>"#,
     );
     let (wb, report) = read_ods(&bytes).unwrap();
-    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), text("#DIV/0!"));
-    assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
+    // The engine reads the formula; its saved error is the cached value, never the placeholder 0.
+    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Div0));
+    assert!(wb.sheets[0].cell(CellRef::new(0, 0)).is_some_and(|c| c.formula.is_some()));
+    assert!(!report.warnings.iter().any(|w| w.contains("unsupported or missing")));
 }
 
 #[test]
@@ -276,4 +281,46 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
         r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576"><table:table-cell/></table:table-row><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
     );
     assert!(matches!(read_ods(&late), Err(IoError::TooLarge(_))));
+}
+
+#[test]
+fn ods_deep_nesting_is_refused_or_read_without_overflowing_the_stack() {
+    // A cell whose text is 20 000 spans deep: the reader must answer, not recurse until it crashes.
+    let depth = 20_000;
+    let inner = "x";
+    let nested = format!("{}{inner}{}", "<text:span>".repeat(depth), "</text:span>".repeat(depth));
+    let body = format!(r#"<table:table-cell office:value-type="string"><text:p>{nested}</text:p></table:table-cell>"#);
+    let bytes = row(&body);
+    match read_ods(&bytes) {
+        Ok((wb, _)) => assert!(wb.sheets.len() == 1),
+        Err(e) => assert!(matches!(e, IoError::Format(_) | IoError::Xml(_) | IoError::TooLarge(_)), "{e:?}"),
+    }
+}
+
+/// The validation the repeated-cell tests refer to (`v1`), defined as the file would define it.
+const VALIDATED: &str = r#"<table:content-validations><table:content-validation table:name="v1" table:condition="of:cell-content-is-whole-number()" table:allow-empty-cell="true"/></table:content-validations>"#;
+
+/// Repeated blank cells over repeated rows are read within the read's limits. A run of validated blank
+/// cells is kept as one piece with its copies counted, so the copies are placed within the read's
+/// limits instead of one by one for every row.
+#[test]
+fn ods_repeated_blank_cells_over_repeated_rows_are_read_in_bounded_work() {
+    let bytes = ods(&format!(
+        r#"{VALIDATED}<table:table table:name="Data"><table:table-row table:number-rows-repeated="3000"><table:table-cell table:content-validation-name="v1" table:number-columns-repeated="16384"/></table:table-row></table:table>"#
+    ));
+    let (wb, report) = read_ods(&bytes).expect("the read is within its limits");
+    assert!(wb.sheets[0].cells.is_empty(), "blank cells with no style are not stored");
+    assert!(report.warnings.iter().any(|w| w.contains("validations")), "the validations past the limit are reported: {:?}", report.warnings);
+}
+
+/// A row that would place more cells than one read allows is refused before any of them is placed: 51
+/// validated cells on each of a million rows is more than 50 million placements.
+#[test]
+fn ods_rows_repeating_more_cell_placements_than_one_read_allows_are_refused() {
+    let cell = r#"<table:table-cell table:content-validation-name="v1"/>"#;
+    let bytes = ods(&format!(
+        r#"{VALIDATED}<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576">{}</table:table-row></table:table>"#,
+        cell.repeat(51)
+    ));
+    assert!(matches!(read_ods(&bytes), Err(IoError::TooLarge(_))));
 }
