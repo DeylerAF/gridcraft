@@ -1,5 +1,6 @@
-//! Cell text as ODF paragraphs. Lines are paragraphs; a run of spaces is a space plus `text:s`, a
-//! tab is `text:tab`, and the characters XML 1.0 cannot hold are left out and counted.
+//! Cell text as ODF paragraphs. Lines are paragraphs; a run of spaces is a space plus `text:s` (the spaces
+//! at a paragraph's edges are all `text:s`), a tab is `text:tab`, and the characters XML 1.0 cannot hold are
+//! left out and counted.
 
 use craft_xml::{esc, esc_attr, is_xml_char};
 
@@ -60,30 +61,46 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+/// The inside of a `text:p` for a text that is not a cell's (a chart's title or label, a validation message):
+/// its spaces and tabs are written as cell text writes them, so the spaces at its edges survive. A line break
+/// stays a literal one, as these texts have always been written.
+pub(super) fn inline_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    runs(&mut out, text, &mut TextLosses::default());
+    out
+}
+
 /// The runs of one line: escaped text, spaces as `text:s`, tabs as `text:tab`.
 fn runs(out: &mut String, line: &str, losses: &mut TextLosses) {
     let mut spaces = 0usize;
+    let mut started = false;
     for c in line.chars() {
         if c == ' ' {
             spaces += 1;
             continue;
         }
-        flush_spaces(out, &mut spaces);
+        flush_spaces(out, &mut spaces, !started);
+        started = true;
         match c {
             '\t' => out.push_str("<text:tab/>"),
             c if !is_xml_char(c) => losses.dropped += 1,
             c => out.push_str(&esc(c.encode_utf8(&mut [0; 4]))),
         }
     }
-    flush_spaces(out, &mut spaces);
+    // The spaces at the end of the line are at the end of the paragraph.
+    flush_spaces(out, &mut spaces, true);
 }
 
-/// `n` spaces: one literal space, then `text:s` for the rest (ODF collapses plain runs).
-fn flush_spaces(out: &mut String, spaces: &mut usize) {
-    match *spaces {
-        0 => {}
-        1 => out.push(' '),
-        n => out.push_str(&format!(" <text:s text:c=\"{}\"/>", n - 1)),
+/// `n` spaces. Inside a line: one literal space, then `text:s` for the rest (ODF collapses plain runs). At
+/// the edge of a line (`edge`) every space is a `text:s`: this crate's reader drops a literal space at a
+/// paragraph's edge (the ODF white-space rule), while a `text:s` is kept, and LibreOffice keeps both.
+fn flush_spaces(out: &mut String, spaces: &mut usize, edge: bool) {
+    match (*spaces, edge) {
+        (0, _) => {}
+        (1, true) => out.push_str("<text:s/>"),
+        (n, true) => out.push_str(&format!("<text:s text:c=\"{n}\"/>")),
+        (1, false) => out.push(' '),
+        (n, false) => out.push_str(&format!(" <text:s text:c=\"{}\"/>", n - 1)),
     }
     *spaces = 0;
 }
@@ -111,6 +128,22 @@ mod tests {
         let (xml, losses) = para("a<b>&c\t  d   e", None);
         assert_eq!(xml, "<text:p>a&lt;b&gt;&amp;c<text:tab/> <text:s text:c=\"1\"/>d <text:s text:c=\"2\"/>e</text:p>");
         assert_eq!(losses.dropped, 0);
+    }
+
+    #[test]
+    fn spaces_at_the_edges_of_a_line_are_text_spaces() {
+        assert_eq!(para(" one", None).0, "<text:p><text:s/>one</text:p>");
+        assert_eq!(para("one ", None).0, "<text:p>one<text:s/></text:p>");
+        assert_eq!(para("  two  ", None).0, "<text:p><text:s text:c=\"2\"/>two<text:s text:c=\"2\"/></text:p>");
+        assert_eq!(para(" ", None).0, "<text:p><text:s/></text:p>");
+        assert_eq!(para("  ", None).0, "<text:p><text:s text:c=\"2\"/></text:p>");
+    }
+
+    #[test]
+    fn inline_text_writes_its_spaces_and_tabs_as_cell_text_does() {
+        assert_eq!(inline_text(" Sales "), "<text:s/>Sales<text:s/>");
+        assert_eq!(inline_text("a  b\tc<"), "a <text:s text:c=\"1\"/>b<text:tab/>c&lt;");
+        assert_eq!(inline_text("a\nb"), "a\nb");
     }
 
     #[test]

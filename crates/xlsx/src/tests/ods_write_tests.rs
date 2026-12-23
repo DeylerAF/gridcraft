@@ -476,3 +476,50 @@ fn carriage_returns_read_back_as_line_feeds_and_are_reported() {
     assert_eq!(back.sheets[0].cells.get(at(0, 0)).map(|c| c.value.clone()), Some(Value::text("a\nb\nc")));
     assert!(warnings.iter().any(|w| w.contains("2 carriage return(s)")), "{warnings:?}");
 }
+
+/// A space at either end of a cell's text, a lone space and a run inside a text read back as they were
+/// written. ODF readers drop a literal space at the edge of a paragraph, so the writer must not rely on one.
+#[test]
+fn edge_spaces_read_back_as_written() {
+    let texts: [&str; 6] = [" one", "one ", " ", "  two  ", "a  b", "a\n  b"];
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Sheet1");
+    for (row, text) in texts.iter().copied().enumerate() {
+        put(&mut s, row as u32, 0, Value::text(text), StyleId::DEFAULT);
+    }
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (back, _) = read_ods(&write_ods(&wb).expect("written")).expect("reads back");
+    for (row, text) in texts.iter().enumerate() {
+        assert_eq!(back.sheets[0].cells.get(at(row as u32, 0)).map(|c| c.value.clone()), Some(Value::text(*text)), "row {row}");
+    }
+}
+
+/// LibreOffice reads the edge spaces the writer wrote as they were written. Needs the scratch directory
+/// (see `scratch`); without it the test says so and passes.
+#[test]
+fn libreoffice_reads_the_edge_spaces_the_writer_wrote() {
+    let Some(scratch) = scratch() else {
+        eprintln!("skipped: GRIDCRAFT_ODS_SCRATCH is not set");
+        return;
+    };
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let texts: [&str; 5] = [" one", "one ", " ", "  two  ", "a  b"];
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Sheet1");
+    for (row, text) in texts.iter().copied().enumerate() {
+        put(&mut s, row as u32, 0, Value::text(text), StyleId::DEFAULT);
+    }
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let written = scratch.join("edge-spaces.ods");
+    fs::write(&written, write_ods(&wb).expect("written")).expect("the scratch file is written");
+    let Some(csv) = soffice(&scratch, "csv", &written) else {
+        eprintln!("skipped: soffice could not convert the written file to csv");
+        return;
+    };
+    let lines: Vec<String> = fs::read_to_string(&csv).expect("the csv").lines().map(str::to_string).collect();
+    for (row, text) in texts.iter().enumerate() {
+        assert_eq!(lines.get(row).map(String::as_str), Some(*text), "LibreOffice reads row {row}");
+    }
+}

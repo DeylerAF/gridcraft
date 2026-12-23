@@ -4,11 +4,12 @@
 //! the chart follows them. The kinds the file has no class for are written as the nearest class and
 //! named in the warnings; treemap, sunburst and box-and-whisker charts are left out.
 
-use craft_xml::{esc, esc_attr};
+use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, RangeRef, Value, split_sheet};
 use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Workbook};
 
 use super::Ctx;
+use super::text::inline_text;
 
 /// Most cells one chart's cached table holds; the rest of a longer range is left out of the cache.
 const MAX_CACHED: usize = 100_000;
@@ -216,7 +217,7 @@ fn content_xml(wb: &Workbook, chart: &Chart, kinds: &[ChartKind]) -> (String, Ve
 /// The `chart:title` of a chart or an axis, or nothing when it has none.
 fn title_xml(text: Option<&str>) -> String {
     match text {
-        Some(t) if !t.is_empty() => format!("<chart:title><text:p>{}</text:p></chart:title>", esc(t)),
+        Some(t) if !t.is_empty() => format!("<chart:title><text:p>{}</text:p></chart:title>", inline_text(t)),
         _ => String::new(),
     }
 }
@@ -295,7 +296,7 @@ fn cached(value: Option<&Value>) -> String {
         Some(Value::Number(n)) if n.is_finite() => {
             format!("<table:table-cell office:value-type=\"float\" office:value=\"{n}\"><text:p>{n}</text:p></table:table-cell>")
         }
-        Some(Value::Text(t)) => format!("<table:table-cell office:value-type=\"string\"><text:p>{}</text:p></table:table-cell>", esc(t)),
+        Some(Value::Text(t)) => format!("<table:table-cell office:value-type=\"string\"><text:p>{}</text:p></table:table-cell>", inline_text(t)),
         Some(Value::Bool(b)) => {
             let word = if *b { "TRUE" } else { "FALSE" };
             format!("<table:table-cell office:value-type=\"boolean\" office:boolean-value=\"{b}\"><text:p>{word}</text:p></table:table-cell>")

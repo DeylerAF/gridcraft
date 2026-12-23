@@ -226,6 +226,22 @@ fn a_validation_survives_a_round_trip_through_the_writer() {
     assert_eq!(custom.ranges, vec![RangeRef::new(CellRef::new(1, 3), CellRef::new(3, 3))]);
 }
 
+/// The messages of a validation keep the spaces at their edges: they are written as text spaces.
+#[test]
+fn a_validation_message_keeps_the_spaces_at_its_edges() {
+    let mut list = one_range(ValidationKind::List, CfOperator::Between, "\"yes,no\"", RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1)));
+    list.show_input = true;
+    list.input_title = "Pick".into();
+    list.input_message = " Choose one ".into();
+    list.show_error = true;
+    list.error_title = "Oops".into();
+    list.error_message = "Only yes or no ".into();
+    let wb = workbook(vec![list], &[(0, 0, 1.0)]);
+    let (back, _) = read_ods(&write_ods(&wb).expect("the workbook is written")).expect("the written file reads back");
+    let found = back.sheets[0].validations.first().expect("the list is read back");
+    assert_eq!((found.input_message.as_str(), found.error_message.as_str()), (" Choose one ", "Only yes or no "));
+}
+
 #[test]
 fn a_list_range_survives_a_round_trip_as_its_source() {
     let range = one_range(ValidationKind::List, CfOperator::Between, "=$A$1:$A$3", RangeRef::new(CellRef::new(1, 2), CellRef::new(2, 2)));

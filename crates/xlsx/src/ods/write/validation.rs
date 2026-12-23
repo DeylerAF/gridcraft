@@ -8,12 +8,13 @@
 
 use std::collections::BTreeMap;
 
-use craft_xml::{esc, esc_attr};
+use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{CfOperator, ErrorStyle, Sheet, Validation, ValidationKind, Workbook};
 
 use super::Ctx;
 use super::formula::formula_text;
+use super::text::inline_text;
 
 /// The most blank cells the validations of one sheet are written on. A rule over a whole column
 /// would otherwise write a cell for every row of the grid; past the limit the cells are left out
@@ -89,7 +90,7 @@ fn definition(name: &str, v: &Validation, sheet: &str, base: CellRef) -> Option<
             "<table:help-message table:title=\"{}\" table:display=\"{}\"><text:p>{}</text:p></table:help-message>",
             esc_attr(&v.input_title),
             v.show_input,
-            esc(&v.input_message)
+            inline_text(&v.input_message)
         ));
     }
     if v.show_error || !v.error_title.is_empty() || !v.error_message.is_empty() {
@@ -113,7 +114,7 @@ fn error_message(v: &Validation) -> String {
         "<table:error-message table:message-type=\"{style}\" table:title=\"{}\" table:display=\"{}\"><text:p>{}</text:p></table:error-message>",
         esc_attr(&v.error_title),
         v.show_error,
-        esc(&v.error_message)
+        inline_text(&v.error_message)
     )
 }
 

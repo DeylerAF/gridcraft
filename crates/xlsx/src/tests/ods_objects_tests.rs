@@ -447,6 +447,16 @@ fn charts_are_written_and_read_back_with_their_kinds_series_and_titles() {
     }
 }
 
+/// A chart title keeps the spaces at its edges: the title is written as text spaces.
+#[test]
+fn a_chart_title_keeps_the_spaces_at_its_edges() {
+    let mut s = data_sheet("Charts");
+    s.charts.push(chart(1, ChartKind::ColumnClustered, "F6", Some(" Sales "), vec![series("Plan", "Charts!$A$2:$A$4", "Charts!$B$2:$B$4")]));
+    let (back, _) = read_ods(&write_ods(&workbook(vec![s])).expect("the workbook is written")).expect("the written file reads back");
+    let read = back.sheets[0].charts.first().expect("the chart is read back");
+    assert_eq!(read.title.as_deref(), Some(" Sales "));
+}
+
 #[test]
 fn a_chart_with_no_content_or_an_unknown_class_is_left_out_and_reported() {
     let frame = |folder: &str| format!("<draw:frame svg:width=\"2in\" svg:height=\"1in\"><draw:object xlink:href=\"./{folder}\"/></draw:frame>");
