@@ -45,6 +45,9 @@ const MAX_POSITION: u32 = 1_048_576;
 /// Most attributes of a properties part kept in `extra`, and the longest kept value.
 const MAX_EXTRA: usize = 32;
 const MAX_EXTRA_VALUE: usize = 1_024;
+/// The most bytes (names and values) of unmodelled attributes kept for all of a sheet's controls.
+/// Each control keeps its own copy, so controls that name one part would multiply it.
+const MAX_EXTRA_BYTES: usize = 1 << 20;
 /// Most attributes of a caption's font kept, and the longest kept value.
 const MAX_FONT: usize = 16;
 
@@ -155,6 +158,17 @@ fn positions_text(sel: &[u32]) -> String {
 /// Whether `k` can be an attribute or element name we write back (letters, digits, `_`).
 fn safe_name(k: &str) -> bool {
     !k.is_empty() && k.len() <= 64 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Keeps `p`'s unmodelled attributes only while the sheet's total, `kept`, stays within
+/// [`MAX_EXTRA_BYTES`]; a control past it is read without them.
+fn cap_extra(p: &mut Props, kept: &mut usize) {
+    let n: usize = p.extra.iter().map(|(k, v)| k.len() + v.len()).sum();
+    if kept.saturating_add(n) > MAX_EXTRA_BYTES {
+        p.extra.clear();
+    } else {
+        *kept += n;
+    }
 }
 
 /// The attributes the model reads from a properties part. Any other attribute is kept in `extra`.
@@ -834,6 +848,8 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
     // otherwise spend it on that part alone. A part that fails to read, or isn't a
     // `formControlPr`, is remembered as nothing and not read again.
     let mut props_by_part: HashMap<&str, Option<Props>> = HashMap::new();
+    // The unmodelled attributes kept so far, over all the sheet's controls (see `cap_extra`).
+    let mut extra_kept = 0usize;
     // Every shape the sheet lists, read here or not.
     let mut listed: HashSet<u64> = HashSet::new();
     for ctl in controls.map(controls_in).unwrap_or_default() {
@@ -889,6 +905,7 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
         let anchor =
             pr.and_then(|pr| pr.child("anchor")).and_then(|a| anchor_from_markers(a, sheet)).or_else(|| shape.and_then(|s| vml_anchor(s, sheet)));
         let Some(anchor) = anchor else { continue };
+        cap_extra(&mut p, &mut extra_kept);
         let id = cx.next_object_id();
         sheet.controls.push(build(p, kind, anchor, ctl.attr("name"), id));
         read.insert(n);
@@ -902,8 +919,9 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
             continue;
         }
         let modelled = n.filter(|_| sheet.controls.len() < MAX_CONTROLS).and_then(|n| {
-            let p = props_from_vml(s)?;
+            let mut p = props_from_vml(s)?;
             let (kind, anchor) = (p.kind?, vml_anchor(s, sheet)?);
+            cap_extra(&mut p, &mut extra_kept);
             let id = cx.next_object_id();
             sheet.controls.push(build(p, kind, anchor, None, id));
             read.insert(n);

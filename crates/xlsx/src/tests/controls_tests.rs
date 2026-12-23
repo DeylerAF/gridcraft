@@ -2,9 +2,7 @@
 //! only VML or with odd values give valid controls.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{
-    Anchor, AnchorMode, CheckState, Comment, ControlAction, ControlKind, FormControl, ListSelection, MacroInput, Sheet, Workbook,
-};
+use gridcraft_model::{Anchor, AnchorMode, CheckState, Comment, ControlAction, ControlKind, FormControl, ListSelection, MacroInput, Sheet, Workbook};
 
 use super::minimal;
 use crate::package::Package;
@@ -1014,3 +1012,35 @@ fn a_missing_properties_part_falls_back_to_the_vml_drawing() {
     assert!(write_xlsx(&back).is_ok());
 }
 
+/// Controls that name one properties part with 32 unmodelled attributes of 1 KiB each would each
+/// keep a copy of them: 10,000 controls keep about 330 MB. The sheet keeps at most 1 MiB of them
+/// in all, and every control is still read.
+#[test]
+fn unmodelled_attributes_kept_for_a_sheet_are_capped_in_all() {
+    let n = 10_000;
+    let mut controls = String::from(r#"<controls xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">"#);
+    for i in 0..n {
+        let _ = std::fmt::Write::write_fmt(
+            &mut controls,
+            format_args!(
+                r#"<control shapeId="{}" r:id="rIdA" name="c{i}"><controlPr><anchor><from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{i}</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor></controlPr></control>"#,
+                2000 + i,
+                i + 1
+            ),
+        );
+    }
+    controls.push_str("</controls>");
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/a.xml"/></Relationships>"#;
+    let extra: String = (0..32).map(|k| format!(r#" k{k:02}="{}""#, "x".repeat(1024))).collect();
+    let prop_a = format!(
+        r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Scroll" fmlaLink="$B$1" min="0" max="200" inc="5" page="20" val="45"{extra}/>"#
+    );
+    let bytes =
+        minimal(&format!("<sheetData/>{controls}"), &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/ctrlProps/a.xml", &prop_a)], "", "");
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.controls.len(), n, "every control is still read");
+    let kept: usize = sh.controls.iter().flat_map(|c| c.extra.iter()).map(|(k, v)| k.len() + v.len()).sum();
+    assert!(kept <= 1 << 20, "{kept} bytes of unmodelled attributes kept");
+    assert!(sh.controls.iter().any(|c| c.extra.len() == 32), "the first controls keep their attributes");
+}
