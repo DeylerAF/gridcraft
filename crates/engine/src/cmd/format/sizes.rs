@@ -1,6 +1,7 @@
 use super::{
     CellRef, EngineError, Json, RangeRef, Result, Session, StyleId, bad, edit, f64_param, parse_lines, split_sheet, str_param, target_sheet,
 };
+use crate::cmd::rich_width;
 
 // ---------------------------------------------------------------- sizes
 
@@ -221,7 +222,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
             }
             for (first, last) in runs {
                 let span = RangeRef::new(CellRef::new(u.start.row, first), CellRef::new(u.end.row, last));
-                for (cell, _) in sh.cells.iter_range(span) {
+                for (cell, stored) in sh.cells.iter_range(span) {
                     if !cols.contains(&cell.col) {
                         continue;
                     }
@@ -235,8 +236,17 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                     let table_font = sh.table_at(cell).map(|t| crate::tables::table_cell_style(&cx.wb, si, t, cell).font);
                     let font = table_font.as_ref().unwrap_or(&st.font);
                     let text = crate::display::cell_text(&cx.wb, sh, cell);
+                    let runs = stored.rich.as_ref().and_then(|_| crate::display::rich_runs(&cx.wb, sh, cell, None));
                     for line in text.lines() {
                         let w = match &measure {
+                            // each part in its own letters
+                            measure if runs.is_some() => {
+                                let of = |part: &str, font: &gridcraft_model::Font| match measure {
+                                    Some(m) => m(part, font, true),
+                                    None => approx_text_width(part, font.size, font.bold),
+                                };
+                                rich_width::width(runs.as_deref().unwrap_or_default(), rich_width::offset(&text, line), line, of)
+                            }
                             Some(m) => {
                                 let known = measured.entry((id, font.bold)).or_default();
                                 match known.get(line) {

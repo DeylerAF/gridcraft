@@ -30,6 +30,7 @@ pub mod whatif;
 pub mod wordart;
 
 mod name_readers;
+mod rich_width;
 
 use gridcraft_calc::Key;
 use gridcraft_core::{CellRef, RangeRef};
@@ -757,8 +758,7 @@ fn same_content(a: Option<&gridcraft_model::Cell>, b: Option<&gridcraft_model::C
 /// words (egui's LayoutJob), so dividing the total width by the column width undercounts: each
 /// drawn line ends early at the last word that fits. A word wider than the column breaks
 /// mid-word, the way egui does. (#1969)
-fn wrapped_line_count(line: &str, width: f32, size: f32, bold: bool) -> f32 {
-    let word_w = |w: &str| crate::cmd::format::approx_text_width(w, size, bold);
+fn wrapped_line_count(line: &str, width: f32, word_w: impl Fn(&str) -> f32) -> f32 {
     let space_w = word_w(" ");
     let mut lines = 1.0f32;
     let mut used = 0.0f32;
@@ -887,7 +887,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     // Fast path: rows of default-size, unwrapped content keep the default height.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
-        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap
+        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap && cell.rich.is_none()
     });
     if plain {
         if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
@@ -922,7 +922,9 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             continue;
         }
         let st = wb.styles.get(cell.style);
-        let size = st.font.size;
+        // A text with formats of its parts is as tall as its largest letters.
+        let runs = cell.rich.as_ref().and_then(|_| crate::display::rich_runs(wb, sh, at, None));
+        let size = runs.as_deref().map_or(st.font.size, rich_width::largest);
         // Scaled from an 11pt row's height, not the sheet's default: a sheet whose default
         // already fits a bigger font (21pt rows for 16pt text) would otherwise scale it twice.
         let line = (size * 1.8).round().max(gridcraft_model::DEFAULT_ROW_HEIGHT * size / gridcraft_model::DEFAULT_FONT_SIZE);
@@ -931,8 +933,13 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             // Each explicit line break starts a new line, and the column width can fold it further.
             if st.align.wrap && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
                 let text = crate::display::cell_text(wb, sh, at);
-                let w = sh.col_width(c).max(1.0) - 6.0;
-                lines = text.lines().map(|l| wrapped_line_count(l, w.max(1.0), size, st.font.bold)).sum::<f32>().max(1.0);
+                let w = (sh.col_width(c).max(1.0) - 6.0).max(1.0);
+                let approx = |w: &str, font: &gridcraft_model::Font| crate::cmd::format::approx_text_width(w, font.size, font.bold);
+                let word_w = |word: &str| match &runs {
+                    Some(runs) if word != " " => rich_width::width(runs, rich_width::offset(&text, word), word, approx),
+                    _ => approx(word, &st.font),
+                };
+                lines = text.lines().map(|l| wrapped_line_count(l, w, word_w)).sum::<f32>().max(1.0);
             }
         } else if st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE {
             continue;
