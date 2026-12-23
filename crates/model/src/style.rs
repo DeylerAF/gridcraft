@@ -370,6 +370,14 @@ impl GradientKind {
             GradientKind::Linear { .. } => None,
         }
     }
+    /// The inner rectangle of a path gradient as its edges `[x0, x1, y0, y1]`, each a fraction of the
+    /// cell (`0..=1`), as print takes it: a pair of insets that cross collapses to their middle.
+    /// `None` for a linear gradient.
+    pub fn inner_rect(&self) -> Option<[f64; 4]> {
+        let [left, right, top, bottom] = self.insets()?;
+        let ((x0, x1), (y0, y1)) = (inner_span(left, 1.0 - right), inner_span(top, 1.0 - bottom));
+        Some([x0, x1, y0, y1])
+    }
 }
 
 impl GradientFill {
@@ -1096,6 +1104,16 @@ mod tests {
         let box_ = black_to_white(GradientKind::path([0.25; 4]));
         assert_eq!(box_.color_at(&th, 30.0, 12.0, 100.0, 40.0), Some([0, 0, 0]));
         assert_eq!(box_.color_at(&th, 10.0, 20.0, 100.0, 40.0), Some([153, 153, 153]), "15 of the 25 units to the edge");
+    }
+
+    #[test]
+    fn inner_rect_is_the_cell_for_zero_insets_and_collapses_crossing_insets() {
+        assert_eq!(GradientKind::path([0.0; 4]).inner_rect(), Some([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(GradientKind::path([0.25; 4]).inner_rect(), Some([0.25, 0.75, 0.25, 0.75]));
+        assert_eq!(GradientKind::path([0.5; 4]).inner_rect(), Some([0.5, 0.5, 0.5, 0.5]));
+        // Left and right insets that cross leave the middle of the width, as print places them.
+        assert_eq!(GradientKind::path([0.75, 0.75, 0.0, 0.0]).inner_rect(), Some([0.5, 0.5, 0.0, 1.0]));
+        assert_eq!(GradientKind::linear(90.0).inner_rect(), None);
     }
 
     #[test]
