@@ -607,6 +607,12 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     };
     if let Some(c) = sel.and_then(|s| s.active_cell.as_deref()).and_then(CellRef::parse) {
         sheet.view_active = c;
+        // A single range that holds the active cell is the selection; any other is the active cell alone.
+        let range = match sel.map(|s| s.sqref.as_slice()) {
+            Some([r]) => Some(to_range_ref(*r)),
+            _ => None,
+        };
+        sheet.view_range = range.filter(|r| r.contains(c) && *r != RangeRef::cell(c));
     }
 }
 

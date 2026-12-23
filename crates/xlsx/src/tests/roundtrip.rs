@@ -1721,6 +1721,38 @@ fn scroll_position_round_trips_with_and_without_frozen_panes() {
     assert!(xml.contains(r#"topLeftCell="A2""#), "{xml}");
 }
 
+/// The selection a sheet was left with is saved as its one range (`sqref`), with the active cell
+/// first; a range that does not hold the active cell, or several ranges, are saved as the cell alone.
+#[test]
+fn selected_range_round_trips_with_its_active_cell() {
+    let mut wb = Workbook::new();
+    let s = wb.sheet_mut(0).unwrap();
+    s.view_active = at("C3");
+    s.view_range = Some(rr("C3:D4"));
+    let bytes = write_xlsx(&wb).unwrap();
+    let (xml, _) = sheet1_xml(&bytes);
+    assert!(xml.contains(r#"<selection activeCell="C3" sqref="C3:D4"/>"#), "{xml}");
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert_eq!((s.view_active, s.view_range), (at("C3"), Some(rr("C3:D4"))));
+
+    // A range that does not hold the active cell is not kept.
+    wb.sheet_mut(0).unwrap().view_range = Some(rr("E1:F2"));
+    let (xml, _) = sheet1_xml(&write_xlsx(&wb).unwrap());
+    assert!(xml.contains(r#"<selection activeCell="C3" sqref="C3"/>"#), "{xml}");
+
+    // A file whose selection is several ranges opens with the active cell alone.
+    let input = super::minimal(
+        r#"<sheetViews><sheetView workbookViewId="0"><selection activeCell="B2" sqref="A1:B2 C3:D4"/></sheetView></sheetViews><sheetData/>"#,
+        &[],
+        "",
+        "",
+    );
+    let (back, _) = read_xlsx(&input).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert_eq!((s.view_active, s.view_range), (at("B2"), None));
+}
+
 #[test]
 fn unfrozen_split_panes_survive_xlsx_save() {
     for state in [r#" state="split""#, ""] {

@@ -324,7 +324,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         pane: pane.as_ref().and_then(|pane| pane.active_pane.clone()),
         active_cell: Some(sheet.view_active.a1()),
         active_cell_id: None,
-        sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
+        sqref: vec![to_craft_range(sheet.view_range.filter(|r| r.contains(sheet.view_active)).unwrap_or(RangeRef::cell(sheet.view_active)))],
         ..Default::default()
     };
     use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
