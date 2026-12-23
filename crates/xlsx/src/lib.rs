@@ -56,8 +56,8 @@ use gridcraft_model::{CalcSettings, Workbook};
 pub use as_written::Shown;
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{
-    MAX_CSV_BYTES, decode_text, read_csv, read_csv_as_written, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns,
-    write_tsv,
+    MAX_CSV_BYTES, decode_text, read_csv, read_csv_as_written, read_csv_with_report, sniff_delimiter, write_csv, write_csv_limited,
+    write_csv_with_min_columns, write_tsv,
 };
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::{decrypt_ods, is_encrypted_ods, read_ods, write_ods, write_ods_report};
