@@ -317,6 +317,12 @@ impl<'a> Reader<'a> {
         if end > MAX_ROWS {
             return Err(IoError::TooLarge(format!("content in a row past row {MAX_ROWS}")));
         }
+        // Every piece is placed on every row of the repeat, so the work is counted over the whole read.
+        let work = (pieces.len() as u64).saturating_mul(u64::from(end - first));
+        self.budget.placements = self.budget.placements.saturating_add(work);
+        if self.budget.placements > super::MAX_PLACEMENTS {
+            return Err(IoError::TooLarge(format!("the rows repeat more than {} cell placements", super::MAX_PLACEMENTS)));
+        }
         for row in first..end {
             let shift = row - first;
             for piece in &pieces {
@@ -355,10 +361,35 @@ fn store_lines(lines: &mut BTreeMap<u32, LineInfo>, range: std::ops::Range<u32>,
     }
 }
 
-/// Puts one piece of a row at `row` (the row `shift` below the first copy of the row).
 /// A blank cell: no value and no formula, only the style it states.
-fn is_blank(cell: &Cell) -> bool {
+pub(super) fn is_blank(cell: &Cell) -> bool {
     matches!(cell.value, Value::Empty) && cell.formula.is_none()
+}
+
+/// Places a run of blank cells: `piece.copies` cells from its column, on `row`. Each copy is charged to
+/// the same limits as a single blank cell, but the run is placed in one step: the copies the limits keep
+/// are stored and the rest are only counted, so the work is bounded by the limits, not by the repeats.
+fn place_blank_run(state: &mut SheetState, row: u32, piece: &Piece, budget: &mut Budget) {
+    let copies = piece.copies;
+    if let Some(name) = &piece.validation {
+        let room = validation::MAX_VALIDATED_CELLS.saturating_sub(budget.validated);
+        let kept = room.min(u64::from(copies)) as u32;
+        budget.validated += u64::from(kept);
+        budget.validated_dropped += u64::from(copies - kept);
+        if kept > 0 {
+            let cells = state.validated.entry(name.clone()).or_default();
+            cells.extend((0..kept).map(|k| CellRef::new(row, piece.col.saturating_add(k))));
+        }
+    }
+    if let Some(cell) = &piece.cell {
+        let before = budget.blank_styled;
+        budget.blank_styled = before.saturating_add(u64::from(copies));
+        let kept = super::MAX_BLANK_STYLED.saturating_sub(before).min(u64::from(copies)) as u32;
+        budget.blank_dropped += u64::from(copies - kept);
+        for k in 0..kept {
+            state.sheet.set_cell(CellRef::new(row, piece.col.saturating_add(k)), cell.clone());
+        }
+    }
 }
 
 /// Charges one placed cell against its limit and tells whether it is kept. A cell with content
@@ -381,7 +412,12 @@ fn charge_cell(budget: &mut Budget, blank: bool) -> Result<bool, IoError> {
     Ok(true)
 }
 
+/// Puts one piece of a row at `row` (the row `shift` below the first copy of the row).
 fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &mut Budget) -> Result<(), IoError> {
+    if piece.copies > 1 {
+        place_blank_run(state, row, piece, budget);
+        return Ok(());
+    }
     if let Some(name) = &piece.validation {
         // Past the limit a cell is not kept, and the validation it is under is counted as unread.
         if budget.validated < validation::MAX_VALIDATED_CELLS {

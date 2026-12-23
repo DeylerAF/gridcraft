@@ -35,6 +35,9 @@ const MAX_CELLS: u64 = 1_000_000;
 const MAX_BLANK_STYLED: u64 = 200_000;
 /// Merged ranges one read keeps, over all sheets.
 const MAX_MERGES: u64 = 100_000;
+/// Cell placements one read makes over all rows: each piece of a row, placed once on every row it repeats
+/// on. Past it the read is refused, since the work grows with rows times pieces and not with what is kept.
+const MAX_PLACEMENTS: u64 = 50_000_000;
 /// Bytes of cell text and formula text one read keeps, over all sheets.
 const MAX_TEXT: u64 = 64 << 20;
 /// Bytes of one cell's text, and of one attribute value.

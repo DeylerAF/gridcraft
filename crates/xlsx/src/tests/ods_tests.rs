@@ -296,3 +296,31 @@ fn ods_deep_nesting_is_refused_or_read_without_overflowing_the_stack() {
         Err(e) => assert!(matches!(e, IoError::Format(_) | IoError::Xml(_) | IoError::TooLarge(_)), "{e:?}"),
     }
 }
+
+/// The validation the repeated-cell tests refer to (`v1`), defined as the file would define it.
+const VALIDATED: &str = r#"<table:content-validations><table:content-validation table:name="v1" table:condition="of:cell-content-is-whole-number()" table:allow-empty-cell="true"/></table:content-validations>"#;
+
+/// Repeated blank cells over repeated rows are read within the read's limits. A run of validated blank
+/// cells is kept as one piece with its copies counted, so the copies are placed within the read's
+/// limits instead of one by one for every row.
+#[test]
+fn ods_repeated_blank_cells_over_repeated_rows_are_read_in_bounded_work() {
+    let bytes = ods(&format!(
+        r#"{VALIDATED}<table:table table:name="Data"><table:table-row table:number-rows-repeated="3000"><table:table-cell table:content-validation-name="v1" table:number-columns-repeated="16384"/></table:table-row></table:table>"#
+    ));
+    let (wb, report) = read_ods(&bytes).expect("the read is within its limits");
+    assert!(wb.sheets[0].cells.is_empty(), "blank cells with no style are not stored");
+    assert!(report.warnings.iter().any(|w| w.contains("validations")), "the validations past the limit are reported: {:?}", report.warnings);
+}
+
+/// A row that would place more cells than one read allows is refused before any of them is placed: 51
+/// validated cells on each of a million rows is more than 50 million placements.
+#[test]
+fn ods_rows_repeating_more_cell_placements_than_one_read_allows_are_refused() {
+    let cell = r#"<table:table-cell table:content-validation-name="v1"/>"#;
+    let bytes = ods(&format!(
+        r#"{VALIDATED}<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576">{}</table:table-row></table:table>"#,
+        cell.repeat(51)
+    ));
+    assert!(matches!(read_ods(&bytes), Err(IoError::TooLarge(_))));
+}

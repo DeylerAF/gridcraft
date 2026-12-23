@@ -9,7 +9,7 @@ use gridcraft_core::{CellError, MAX_COLS, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, NumFmt, StyleId, StyleTable};
 
-use super::content::stored_text;
+use super::content::{is_blank, stored_text};
 use super::formula::{self, Refused};
 use super::styles::CellStyles;
 use super::xml::{attr, count, displayed_text};
@@ -52,6 +52,8 @@ pub(super) struct Budget {
     pub(super) blank_styled: u64,
     /// Blank styled cells past the limit, which are not kept.
     pub(super) blank_dropped: u64,
+    /// Pieces placed, each once on every row it repeats on, over the whole read.
+    pub(super) placements: u64,
 }
 
 /// The borrows a row's cells need.
@@ -82,6 +84,9 @@ pub(super) struct Piece {
     pub(super) note: Option<Comment>,
     /// The hyperlink of the cell, when it has one.
     pub(super) link: Option<Hyperlink>,
+    /// How many consecutive columns the piece stands for, from `col`. A run of blank cells is one piece
+    /// for all its copies; every other piece is one cell.
+    pub(super) copies: u32,
 }
 
 /// The pieces of a row, repeated columns included. A cell with content, a merge, a note or a link
@@ -106,34 +111,46 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         let validation = if covered { None } else { attr(el, "table:content-validation-name")?.map(str::to_string) };
         let link = if covered { None } else { hyperlink(el, cx) };
         if template.is_some() || merged || note.is_some() || link.is_some() || validation.is_some() {
-            let per_copy = template.as_ref().map_or(0, stored_text).saturating_add(extra_text(note.as_ref(), link.as_ref()));
-            for k in 0..repeat {
-                let at = col.saturating_add(k);
-                let last = at.saturating_add(cols_span.max(1) - 1);
-                if at >= MAX_COLS || (merged && last >= MAX_COLS) {
-                    if template.is_some() || merged {
-                        return Err(IoError::TooLarge(format!("cell content or a merge past column {MAX_COLS}")));
+            if !merged && note.is_none() && link.is_none() && template.as_ref().is_none_or(is_blank) {
+                // A run of blank cells is one piece: its copies are placed within the read's limits, not one by one.
+                let copies = repeat.min(MAX_COLS.saturating_sub(col));
+                if copies < repeat && template.is_some() {
+                    return Err(IoError::TooLarge(format!("cell content or a merge past column {MAX_COLS}")));
+                }
+                if copies > 0 {
+                    out.push(Piece { validation, col, cols_span: 1, rows_span: 1, matrix: None, cell: template, note: None, link: None, copies });
+                }
+            } else {
+                let per_copy = template.as_ref().map_or(0, stored_text).saturating_add(extra_text(note.as_ref(), link.as_ref()));
+                for k in 0..repeat {
+                    let at = col.saturating_add(k);
+                    let last = at.saturating_add(cols_span.max(1) - 1);
+                    if at >= MAX_COLS || (merged && last >= MAX_COLS) {
+                        if template.is_some() || merged {
+                            return Err(IoError::TooLarge(format!("cell content or a merge past column {MAX_COLS}")));
+                        }
+                        break;
                     }
-                    break;
+                    row_text = row_text.saturating_add(per_copy);
+                    if row_text > MAX_TEXT {
+                        return Err(IoError::TooLarge(format!("the spreadsheet's text is longer than {MAX_TEXT} bytes")));
+                    }
+                    let cell = template.as_ref().map(|t| shift_cell(t, 0, k));
+                    let (cols_span, rows_span) = if merged { (cols_span, rows_span) } else { (1, 1) };
+                    // A matrix formula is set in its anchor cell only; the copies are not matrices.
+                    let matrix = if k == 0 { matrix } else { None };
+                    out.push(Piece {
+                        validation: validation.clone(),
+                        col: at,
+                        cols_span,
+                        rows_span,
+                        matrix,
+                        cell,
+                        note: note.clone(),
+                        link: link.clone(),
+                        copies: 1,
+                    });
                 }
-                row_text = row_text.saturating_add(per_copy);
-                if row_text > MAX_TEXT {
-                    return Err(IoError::TooLarge(format!("the spreadsheet's text is longer than {MAX_TEXT} bytes")));
-                }
-                let cell = template.as_ref().map(|t| shift_cell(t, 0, k));
-                let (cols_span, rows_span) = if merged { (cols_span, rows_span) } else { (1, 1) };
-                // A matrix formula is set in its anchor cell only; the copies are not matrices.
-                let matrix = if k == 0 { matrix } else { None };
-                out.push(Piece {
-                    validation: validation.clone(),
-                    col: at,
-                    cols_span,
-                    rows_span,
-                    matrix,
-                    cell,
-                    note: note.clone(),
-                    link: link.clone(),
-                });
             }
         }
         col = col.saturating_add(repeat);

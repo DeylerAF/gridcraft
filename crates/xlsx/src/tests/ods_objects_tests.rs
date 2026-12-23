@@ -681,3 +681,23 @@ fn a_drawing_in_a_cell_adds_no_text_or_link_to_the_cell() {
     assert_eq!(sheet.value(at("A1")), Value::Empty, "the cell holds no text of the drawing");
     assert!(sheet.hyperlinks.is_empty(), "the link of the drawing is not the cell's");
 }
+
+/// Frames that show one picture share its bytes: the picture is inflated once, however many frames name
+/// it, and whatever spelling its path has.
+#[test]
+fn frames_that_show_one_picture_share_its_bytes() {
+    let frame = |href: &str| {
+        format!("<draw:frame svg:width=\"1in\" svg:height=\"1in\" svg:x=\"0in\" svg:y=\"0in\"><draw:image xlink:href=\"{href}\"/></draw:frame>")
+    };
+    let body = format!(
+        "<table:table table:name=\"Sheet1\"><table:table-row><table:table-cell>{}{}{}</table:table-cell></table:table-row></table:table>",
+        frame("Pictures/one.png"),
+        frame("./Pictures/one.png"),
+        frame("Pictures/one.png")
+    );
+    let bytes = package(&body, &[("Pictures/one.png", png(2, 2, [0x20, 0x40, 0x60]))]);
+    let (back, _) = read_ods(&bytes).expect("the pictures read");
+    let images = &back.sheets[0].images;
+    assert_eq!(images.len(), 3, "each frame is a picture");
+    assert!(images.iter().all(|i| std::sync::Arc::ptr_eq(&i.data, &images[0].data)), "the frames share one copy of the bytes");
+}

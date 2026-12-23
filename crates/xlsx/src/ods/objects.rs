@@ -138,6 +138,7 @@ pub(super) fn attach(
 ) -> Result<(), IoError> {
     let mut unread = read.unread;
     let mut kept = 0usize;
+    let mut pictures = picture::Pictures::default();
     for (index, objects) in read.sheets {
         let Some(slot) = wb.sheets.get_mut(index) else { continue };
         let sheet = Arc::make_mut(slot);
@@ -166,10 +167,10 @@ pub(super) fn attach(
                 mode: AnchorMode::MoveAndSize,
             };
             match object.body {
-                Body::Picture { href, alt } => match picture::load(package, &href) {
+                Body::Picture { href, alt } => match pictures.load(package, &href) {
                     Some((mime, data)) => {
                         kept += 1;
-                        sheet.images.push(Image { id, anchor, data: Arc::new(data), mime, alt });
+                        sheet.images.push(Image { id, anchor, data, mime, alt });
                     }
                     None => unread += 1,
                 },
