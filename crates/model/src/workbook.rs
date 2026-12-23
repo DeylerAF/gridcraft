@@ -432,6 +432,19 @@ pub struct PhoneticString {
     pub props: Option<PhoneticProps>,
 }
 
+/// How a text file writes its values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextForm {
+    /// The region whose marks its numbers have, and the sign between their thousands.
+    pub region: &'static gridcraft_core::Region,
+    pub group: char,
+    /// How it writes TRUE and FALSE.
+    pub booleans: [&'static str; 2],
+    /// The file has more than the sheet: rows, columns or parts of a text were left out, and a save over it
+    /// would lose them.
+    pub cut: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workbook {
     pub sheets: Vec<Arc<Sheet>>,
@@ -493,6 +506,10 @@ pub struct Workbook {
     /// separator back (a `;` file stays a `;` file). `None` = not read from CSV: CSV saves use `,`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csv_delimiter: Option<u8>,
+    /// How the text file this workbook was read from writes its values, when it was read as written: a
+    /// CSV or TSV save writes them the same way.
+    #[serde(skip)]
+    pub text_form: Option<TextForm>,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
     #[serde(default, skip_serializing_if = "crate::macros::Macros::is_empty", skip_deserializing)]
@@ -875,6 +892,7 @@ impl Workbook {
             phonetics: vec![],
             vba_project: None,
             csv_delimiter: None,
+            text_form: None,
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),

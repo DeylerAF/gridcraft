@@ -82,7 +82,7 @@ pub fn open_bytes_with_password(name: &str, bytes: &[u8], password: Option<&str>
 /// the text it holds, with no number, date or boolean conversion (identifiers such as GTINs, SKUs
 /// and ZIP codes survive). It does not apply to other formats.
 pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_text: bool) -> Result<(Workbook, Vec<String>)> {
-    open_bytes_csv(name, bytes, password, CsvRead { as_text: csv_as_text, region: None })
+    open_bytes_csv(name, bytes, password, CsvRead { as_text: csv_as_text, ..CsvRead::default() })
 }
 
 /// How a CSV, TSV or TXT file is read on open: as text, or as typed input, with the numbers read
@@ -91,6 +91,19 @@ pub fn open_bytes_with(name: &str, bytes: &[u8], password: Option<&str>, csv_as_
 pub struct CsvRead {
     pub as_text: bool,
     pub region: Option<&'static Region>,
+    /// Each field keeps how the file writes it, and the file says its separator and its decimal mark; the
+    /// region is the person's, for what the file does not say (`csvAsWritten`).
+    pub as_written: Option<&'static Region>,
+}
+
+/// Reads a text file as `csv_read` says.
+fn read_text(bytes: &[u8], delimiter: u8, csv_read: CsvRead) -> Result<(Workbook, gridcraft_xlsx::ReadReport)> {
+    let opts = gridcraft_xlsx::CsvOptions { delimiter, parse_values: !csv_read.as_text, region: csv_read.region, ..Default::default() };
+    match csv_read.as_written.filter(|_| !csv_read.as_text) {
+        Some(own) => gridcraft_xlsx::read_csv_as_written(bytes, &opts, own, &crate::display::constant_text),
+        None => gridcraft_xlsx::read_csv_with_report(bytes, &opts),
+    }
+    .map_err(|e| EngineError::Other(e.to_string()))
 }
 
 /// [`open_bytes_with`] with the CSV reading given: [`CsvRead`] says whether the fields are text
@@ -426,17 +439,14 @@ fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, 
             Ok((wb, warnings))
         }
         Some(FileKind::Tsv) => {
-            let opts =
-                gridcraft_xlsx::CsvOptions { delimiter: b'\t', parse_values: !csv_read.as_text, region: csv_read.region, ..Default::default() };
-            let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            let (mut wb, report) = read_text(bytes, b'\t', csv_read)?;
             // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
             wb.csv_delimiter = None;
             rename_first_sheet(&mut wb, name);
             Ok((wb, report.warnings))
         }
         _ => {
-            let opts = gridcraft_xlsx::CsvOptions { delimiter: 0, parse_values: !csv_read.as_text, region: csv_read.region, ..Default::default() };
-            let (mut wb, report) = gridcraft_xlsx::read_csv_with_report(bytes, &opts).map_err(|e| EngineError::Other(e.to_string()))?;
+            let (mut wb, report) = read_text(bytes, 0, csv_read)?;
             if let Some(sh) = wb.sheet_mut(0)
                 && report.fields > sh.used_range().map_or(1, |range| range.end.col + 1)
             {
@@ -727,8 +737,13 @@ pub fn source_path(path: &str) -> Option<std::path::PathBuf> {
 /// the same value (every integer below 1e16 exactly, so long identifiers survive); small numbers
 /// that `&` writes in scientific notation as their 15 digits in full.
 /// `delimiter` `None` writes a tab-separated file (`.tsv`, `.txt`).
+/// A workbook read from a text file as it is written is written the same way: its decimal mark, its words
+/// for TRUE and FALSE, and every digit of its numbers.
 fn csv(wb: &Workbook, sh: &Sheet, delimiter: Option<u8>) -> Result<Vec<u8>> {
-    let text = |c| crate::display::value_text(wb, sh, c);
+    let text = |c| match &wb.text_form {
+        Some(form) => crate::display::written_text(wb, sh, c, form),
+        None => crate::display::value_text(wb, sh, c),
+    };
     match delimiter {
         Some(d) => gridcraft_xlsx::write_csv_with_min_columns(sh, d, sh.csv_min_columns, text),
         None => gridcraft_xlsx::write_tsv(sh, text),

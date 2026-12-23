@@ -48,6 +48,7 @@ mod table_convert_to_range;
 mod table_resize_overlap;
 mod table_style_looks;
 mod table_total_row_last_row;
+mod text_files;
 mod trace_error;
 mod trace_error_order;
 mod workbook_author;

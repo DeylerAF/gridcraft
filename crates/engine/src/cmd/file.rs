@@ -11,7 +11,7 @@ pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion, and {csvRegional?: bool} to read a csv/tsv/txt in the session's region (its list separator and decimal mark, `1.234,5` and `;` for es-ES; without it the file is read as en-US) (xlsx, xlsm, xls import, xlsb import, ods spreadsheets, ots templates as a new document based on them, csv, tsv, txt, json)", always, open),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion, and {csvRegional?: bool} to read a csv/tsv/txt in the session's region (its list separator and decimal mark, `1.234,5` and `;` for es-ES; without it the file is read as en-US), or {csvAsWritten?: bool} to read each field as the file writes it: the file says its separator and its decimal mark, a number or a date keeps the way it is written, what would lose something (`007`, `3-4`, more than 15 digits) stays text, and a save as csv/tsv writes it all back the same way (xlsx, xlsm, xls import, xlsb import, ods spreadsheets, ots templates as a new document based on them, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .ods/.csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
         cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, csvRegional?: bool (a csv/tsv is written with the session's region's list separator and decimal mark; default en-US)} (.xlsx, .ods, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|ods|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
@@ -80,6 +80,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         let csv_read = crate::io::CsvRead {
             as_text: bool_param(p, "csvAsText").unwrap_or(false),
             region: (bool_param(p, "csvRegional") == Some(true)).then(|| s.region()),
+            as_written: (bool_param(p, "csvAsWritten") == Some(true)).then(|| s.region()),
         };
         crate::io::open_bytes_csv(&name, &bytes, str_param(p, "password"), csv_read)?
     };

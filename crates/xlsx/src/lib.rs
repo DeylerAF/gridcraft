@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 mod array_formula;
+mod as_written;
 mod chart;
 mod chartex;
 mod controls;
@@ -52,8 +53,12 @@ mod tests;
 use gridcraft_core::DateSystem;
 use gridcraft_model::{CalcSettings, Workbook};
 
+pub use as_written::Shown;
 pub use crypto::{DecryptError, check_encryption, decrypt};
-pub use csv::{MAX_CSV_BYTES, decode_text, read_csv, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns, write_tsv};
+pub use csv::{
+    MAX_CSV_BYTES, decode_text, read_csv, read_csv_as_written, read_csv_with_report, write_csv, write_csv_limited, write_csv_with_min_columns,
+    write_tsv,
+};
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
 pub use ods::{decrypt_ods, is_encrypted_ods, read_ods, write_ods, write_ods_report};
 pub use package::MAX_PART;
@@ -98,8 +103,8 @@ pub struct ReadReport {
     /// included, which a paste covers. The sheet's used range holds only the non-empty cells.
     pub records: u32,
     pub fields: u32,
-    /// A CSV read: the text has records past a sheet's last row, or fields past its last column,
-    /// which were left out.
+    /// A CSV read: the text has records past a sheet's last row, fields past its last column, or a field
+    /// longer than a cell holds, which were left out.
     pub truncated: bool,
 }
 

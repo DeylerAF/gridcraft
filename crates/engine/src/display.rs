@@ -275,6 +275,52 @@ pub fn value_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) 
     with_fill_space(gridcraft_numfmt::format_value_full_in(&sheet.value(c), &parsed(style.num_fmt.as_str()), wb.date_system, region))
 }
 
+/// The text of `c` in the text file its workbook was read from, as that file writes its values.
+pub(crate) fn written_text(wb: &Workbook, sheet: &Sheet, c: CellRef, form: &gridcraft_model::TextForm) -> String {
+    let code = &wb.styles.get(sheet.style_id(c)).num_fmt;
+    match sheet.value(c) {
+        Value::Bool(is) => form.booleans.get(usize::from(!is)).copied().unwrap_or_default().to_string(),
+        value => {
+            let constant = sheet.cell(c).is_some_and(|cell| cell.formula.is_none());
+            let text = if constant {
+                constant_text_in(&value, code.as_str(), wb.date_system, form.region)
+            } else {
+                with_fill_space(gridcraft_numfmt::format_value_full_in(&value, &parsed(code.as_str()), wb.date_system, form.region))
+            };
+            if form.group == form.region.group || !matches!(value, Value::Number(_)) {
+                text
+            } else {
+                text.replace(form.region.group, &form.group.to_string())
+            }
+        }
+    }
+}
+
+/// The text of a value nobody calculated through a format, in a region, with every digit it has: a file that
+/// says `0.30000000000000004` keeps them. (A calculated 0.1 + 0.2 is written as 0.3.)
+pub(crate) fn constant_text(value: &Value, code: &str, region: &Region) -> String {
+    constant_text_in(value, code, gridcraft_core::DateSystem::D1900, region)
+}
+
+/// The digits of a number that needs more than 15, as other programs write them: the fewest that read back as
+/// it, the last one rounded to even.
+fn all_digits(n: f64) -> String {
+    let magnitude: i32 = format!("{n:e}").split_once('e').and_then(|(_, size)| size.parse().ok()).unwrap_or(0);
+    let decimals = [15, 16].into_iter().filter_map(|most: i32| usize::try_from(most - magnitude).ok());
+    decimals.map(|decimals| format!("{n:.decimals$}")).find(|text| text.parse() == Ok(n)).unwrap_or_else(|| n.to_string())
+}
+
+fn constant_text_in(value: &Value, code: &str, sys: gridcraft_core::DateSystem, region: &Region) -> String {
+    let format = parsed(code);
+    if let Value::Number(n) = value
+        && format.is_general()
+        && gridcraft_core::number_to_text(*n).parse::<f64>().is_ok_and(|read| read != *n)
+    {
+        return all_digits(*n).replace('.', &region.decimal.to_string());
+    }
+    with_fill_space(gridcraft_numfmt::format_value_full_in(value, &format, sys, region))
+}
+
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
 /// through the cell's number format.
 pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {

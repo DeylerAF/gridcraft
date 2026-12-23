@@ -2,13 +2,16 @@
 //! sniffing, the record parser and field quoting are `craft-csv`'s; this module turns records into
 //! typed cells (with each column's date order) and writes a sheet.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
 use gridcraft_core::parse::{Parsed, parse_input, parse_input_in};
+use gridcraft_core::region::DateOrder;
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Region, Value, col_to_letters};
-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, TextForm, Workbook};
 
+use crate::as_written::{BOOLEANS, Column, Reader, Shown, is_padded, region_of};
 use crate::{CsvOptions, IoError, ReadReport};
 
 /// The largest CSV or tab-separated file written (bytes).
@@ -334,6 +337,17 @@ pub fn read_csv(bytes: &[u8], opts: &CsvOptions) -> Result<Workbook, IoError> {
 /// [`read_csv`], with the warnings an open shows: a column whose date order had to be guessed,
 /// or whose dates stayed text because it holds both orders.
 pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook, ReadReport), IoError> {
+    read(bytes, opts, None)
+}
+
+/// [`read_csv_with_report`] with each field read as the file writes it (see `as_written`): its separator and
+/// its decimal mark are found in the text, whatever `opts.region` says, and `own` is the region of a file that
+/// does not tell. `shown` gives the text a save writes for a value.
+pub fn read_csv_as_written(bytes: &[u8], opts: &CsvOptions, own: &'static Region, shown: Shown) -> Result<(Workbook, ReadReport), IoError> {
+    read(bytes, &CsvOptions { region: None, ..opts.clone() }, Some((own, shown)))
+}
+
+fn read(bytes: &[u8], opts: &CsvOptions, as_written: Option<(&'static Region, Shown)>) -> Result<(Workbook, ReadReport), IoError> {
     let text = decode_text(bytes);
     let quote = if opts.quote == 0 { '"' } else { opts.quote as char };
     let mut wb = Workbook::new();
@@ -365,13 +379,24 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             (text.as_str(), Some(delim), Some(quote))
         }
     };
+    let named = delim;
     let (delim, quote) = stand_ins(body, delim, quote)?;
-    let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system, opts.region) } else { vec![] };
+    let sample = if opts.parse_values { sample_records(body, delim, quote) } else { vec![] };
+    let own = as_written.map(|(own, _)| own);
+    let found = own.map(|own| region_of(&sample, named, own));
+    let region = found.map(|(region, _)| region).or(opts.region);
+    // the order of a day and its month is a matter of the person's region when no date of the column says it
+    let date_columns = infer_date_rules(&sample, opts.date_system, own.or(opts.region));
+    let padded: Vec<bool> = (0..date_columns.len())
+        .map(|col| sample.iter().filter_map(|row| row.get(col)).any(|field| is_padded(field) && numeric_date(field, opts.date_system).is_some()))
+        .collect();
+    let reader = as_written.zip(found).map(|((_, shown), (region, group))| Reader { sys: opts.date_system, region, group, shown });
+    let mut booleans = None;
     let mut report = ReadReport::default();
     date_warnings(&date_columns, &mut report);
     let mut sheet = Sheet::new("Sheet1");
     let mut styles = std::mem::take(&mut wb.styles);
-    let mut fmt_cache: Vec<(&'static str, StyleId)> = vec![];
+    let mut fmt_cache: Vec<(Cow<'static, str>, StyleId)> = vec![];
     let mut row: u32 = 0;
     // The bounding box of the non-empty cells, which is the sheet's used range.
     let mut used: Option<(u32, u32, u32, u32)> = None;
@@ -394,24 +419,45 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             if f.is_empty() {
                 continue;
             }
+            if f.len() > gridcraft_core::value::MAX_TEXT_CHARS && f.encode_utf16().count() > gridcraft_core::value::MAX_TEXT_CHARS {
+                report.truncated = true;
+            }
             let pos = CellRef::new(row, col as u32);
             let (r0, c0, c1) = used.map_or((row, col as u32, col as u32), |(r0, c0, _, c1)| (r0, c0.min(col as u32), c1.max(col as u32)));
             used = Some((r0, c0, row, c1));
             let cell = if opts.parse_values {
                 let rule = date_columns.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
-                let p = read_field(&f, opts.date_system, rule, opts.region);
-                let style = match p.format {
+                let typed = |text: &str| read_field(text, opts.date_system, rule, region);
+                let (value, code) = match &reader {
+                    Some(reader) => {
+                        let day_first = rule == DateRule::DayFirst || rule == DateRule::NoDates && reader.region.date_order == DateOrder::Dmy;
+                        let (value, code) = reader.read(&f, Column { day_first, padded: padded.get(col).copied().unwrap_or_default() }, &typed);
+                        match value {
+                            // a file has one way to write them: what is written another way is a text
+                            Value::Bool(_) => {
+                                let form = BOOLEANS.into_iter().find(|names| names.contains(&f.as_str()));
+                                if form.is_some() && *booleans.get_or_insert(form) == form { (value, code) } else { (Value::text(f.as_str()), None) }
+                            }
+                            _ => (value, code),
+                        }
+                    }
+                    None => {
+                        let p = typed(&f);
+                        (p.value, p.format.map(Cow::Borrowed))
+                    }
+                };
+                let style = match code {
                     Some(code) => match fmt_cache.iter().find(|(c, _)| *c == code) {
                         Some((_, id)) => *id,
                         None => {
-                            let id = styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(code));
+                            let id = styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new(&code));
                             fmt_cache.push((code, id));
                             id
                         }
                     },
                     None => StyleId::DEFAULT,
                 };
-                Cell { value: gridcraft_core::cap_value(p.value), formula: None, style, py: None, rich: None }
+                Cell { value: gridcraft_core::cap_value(value), formula: None, style, py: None, rich: None }
             } else {
                 Cell::value(Value::Text(Arc::from(gridcraft_core::cap_text(f))))
             };
@@ -432,6 +478,9 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     }
     wb.styles = styles;
     wb.sheets = vec![Arc::new(sheet)];
+    if let Some((region, group)) = found {
+        wb.text_form = Some(TextForm { region, group, booleans: booleans.flatten().unwrap_or(BOOLEANS[0]), cut: report.truncated });
+    }
     report.records = row;
     report.fields = u32::try_from(widest).unwrap_or(MAX_COLS);
     Ok((wb, report))
