@@ -115,6 +115,28 @@ fn a_font_command_on_the_cell_keeps_each_run_its_own_formats() {
 }
 
 #[test]
+fn undo_of_a_font_command_on_the_cell_brings_its_runs_back() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    let before = runs_on(&s, 0, "A1");
+    s.execute("home.italic", json!({"range": "A1", "on": true})).unwrap();
+    assert_ne!(runs_on(&s, 0, "A1"), before, "the command changed the runs");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(runs_on(&s, 0, "A1"), before);
+}
+
+#[test]
+fn undo_of_a_format_text_command_brings_its_runs_back() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    let before = runs_on(&s, 0, "A1");
+    s.execute("cell.formatText", json!({"cell": "A1", "start": 1, "end": 3, "bold": false})).unwrap();
+    assert_ne!(runs_on(&s, 0, "A1"), before, "the command changed the runs");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(runs_on(&s, 0, "A1"), before);
+}
+
+#[test]
 fn clear_formats_takes_the_runs_away_and_undo_brings_them_back() {
     let mut s = s();
     put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
