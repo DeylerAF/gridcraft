@@ -6,9 +6,12 @@
 //! zoom, gridlines) and `meta.xml` (the document properties). What the file cannot hold is left
 //! out, and [`write_ods_report`] names it in the warnings it returns.
 
+mod chart;
 mod content;
 mod formula;
 mod numfmt;
+mod objects;
+mod shape;
 mod styles;
 mod text;
 mod validation;
@@ -24,6 +27,8 @@ use crate::IoError;
 
 /// The media type of a spreadsheet package, which is also its first entry.
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
+/// The media type of a chart object's folder.
+const CHART_MIME: &str = "application/vnd.oasis.opendocument.chart";
 const XML_DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
 /// What one write needs: the workbook, the display text of each cell, and what it has built.
@@ -37,6 +42,8 @@ pub(super) struct Ctx<'a> {
     validations_written: BTreeSet<(usize, usize)>,
     /// The validation name of each position of the sheet being written that carries one.
     cell_validation: BTreeMap<CellRef, String>,
+    /// The package parts of the pictures, charts and shapes.
+    parts: objects::Parts,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -70,6 +77,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         losses: Losses::default(),
         validations_written: BTreeSet::new(),
         cell_validation: BTreeMap::new(),
+        parts: objects::Parts::default(),
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);
@@ -83,8 +91,22 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     pkg.file("styles.xml", "text/xml", styles_xml().as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta_xml(wb).as_bytes());
+    for (path, (media, data)) in &ctx.parts.pictures {
+        pkg.stored(path, media, data.as_slice());
+    }
+    for (index, content) in ctx.parts.charts.iter().enumerate() {
+        let folder = format!("Object {}", index + 1);
+        pkg.folder(&format!("{folder}/"), CHART_MIME);
+        pkg.file(&format!("{folder}/content.xml"), "text/xml", content.as_bytes());
+        pkg.file(&format!("{folder}/styles.xml"), "text/xml", chart_styles_xml().as_bytes());
+    }
     let bytes = pkg.finish().map_err(map_odf)?;
     Ok((bytes, warnings(&ctx.losses)))
+}
+
+/// `styles.xml` of a chart object: an empty style set, which the object needs to load.
+fn chart_styles_xml() -> String {
+    format!("{XML_DECL}<office:document-styles{ns} office:version=\"1.3\"><office:styles/></office:document-styles>", ns = namespaces())
 }
 
 /// The namespace declarations every part carries, from the reader's table of prefixes.
@@ -95,13 +117,15 @@ fn namespaces() -> String {
 /// `content.xml`: the fonts and automatic styles the sheets use, then the sheets themselves.
 fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
     let fonts: String = ctx.autos.fonts.iter().map(|f| font_face(f)).collect();
+    // The arrow-head marker of a line lives with the automatic styles of the document.
+    let autos = ctx.autos.xml() + &objects::marker_xml(&ctx.parts);
     format!(
         "{XML_DECL}<office:document-content{ns} office:version=\"1.3\"><office:scripts/>\
          <office:font-face-decls>{fonts}</office:font-face-decls>\
          <office:automatic-styles>{autos}</office:automatic-styles>\
          <office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>",
         ns = namespaces(),
-        autos = ctx.autos.xml(),
+        autos = autos,
     )
 }
 

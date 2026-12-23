@@ -12,6 +12,7 @@ use super::MAX_LINES;
 use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::formula;
+use super::objects;
 use super::styles::CellStyles;
 use super::validation;
 use super::views::{TableView, Views};
@@ -41,6 +42,8 @@ enum Keep {
     Validations,
     /// `calcext:conditional-formats`.
     Conditional,
+    /// `table:shapes`: the objects that sit on the sheet.
+    Shapes,
 }
 
 /// The sheet being read.
@@ -54,6 +57,8 @@ struct SheetState {
     validated: BTreeMap<String, Vec<CellRef>>,
     /// The default cell style of each column, by its start: its end and the style.
     col_defaults: BTreeMap<u32, (u32, String)>,
+    /// The objects of the sheet, read from its rows and its `table:shapes`.
+    objects: Vec<objects::Pending>,
 }
 
 /// The reader's state over the whole document.
@@ -78,6 +83,8 @@ pub(super) struct Reader<'a> {
     definitions: BTreeMap<String, validation::Definition>,
     /// The validated cells of each sheet, by the sheet's index, joined once the document is read.
     validated: Vec<(usize, BTreeMap<String, Vec<CellRef>>)>,
+    /// The pictures, charts and shapes read so far, by sheet, and the ones left out.
+    pub(super) objects: objects::Read,
 }
 
 impl<'a> Reader<'a> {
@@ -99,6 +106,7 @@ impl<'a> Reader<'a> {
             views,
             definitions: BTreeMap::new(),
             validated: Vec::new(),
+            objects: objects::Read::default(),
         }
     }
 
@@ -129,6 +137,7 @@ impl<'a> Reader<'a> {
             "table:database-ranges" => Some(Keep::Database),
             "table:content-validations" => Some(Keep::Validations),
             "calcext:conditional-formats" if self.sheet.is_some() => Some(Keep::Conditional),
+            "table:shapes" if self.sheet.is_some() => Some(Keep::Shapes),
             _ => None,
         }
     }
@@ -155,7 +164,7 @@ impl<'a> Reader<'a> {
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
-        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new(), validated: BTreeMap::new() });
+        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new(), validated: BTreeMap::new(), objects: Vec::new() });
         Ok(())
     }
 
@@ -183,6 +192,9 @@ impl<'a> Reader<'a> {
             if !state.validated.is_empty() {
                 self.validated.push((index, state.validated));
             }
+            if !state.objects.is_empty() {
+                self.objects.sheets.push((index, state.objects));
+            }
             self.wb.sheets.push(Arc::new(state.sheet));
         }
     }
@@ -198,6 +210,12 @@ impl<'a> Reader<'a> {
         match keep {
             Keep::Row => self.row(&el),
             Keep::Column => self.column(&el),
+            Keep::Shapes => {
+                if let Some(state) = self.sheet.as_mut() {
+                    objects::sheet_objects(&el, &mut state.objects, &mut self.objects.unread, &self.styles);
+                }
+                Ok(())
+            }
             Keep::Named => self.names(&el),
             Keep::Validations => {
                 self.definitions = validation::read_block(&el, self.sheets, &mut self.counts.unread_blocks)?;
@@ -275,6 +293,7 @@ impl<'a> Reader<'a> {
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
         let end = first.saturating_add(repeat);
+        objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread, &self.styles)?;
         let pieces = {
             let mut cx = RowCx {
                 map: self.sheets,

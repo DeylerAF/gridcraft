@@ -1,0 +1,208 @@
+//! The pictures, charts and shapes of a sheet, as `content.xml` gives them. The reader keeps each
+//! object as a [`Pending`]: its anchor cell, its offset and size in pixels, and what it refers to.
+//! The package is open only after the sheets are read, so [`attach`] resolves the pictures (and,
+//! later, the charts) against it and puts the objects into the sheets.
+//!
+//! An object inside a cell is a frame in that cell's element, and its `svg:x` and `svg:y` are from
+//! the cell's top-left corner. An object on the sheet itself (`table:shapes`) has its `svg:x` and
+//! `svg:y` from the sheet's top-left corner, and is placed in the cell that holds that point.
+
+mod chart;
+mod picture;
+mod shape;
+
+use std::sync::Arc;
+
+use craft_xml::El;
+use gridcraft_core::{CellRef, MAX_COLS};
+use gridcraft_model::{Anchor, AnchorMode, Image, Shape, Workbook};
+
+use super::SheetMap;
+use super::styles::CellStyles;
+use super::xml::count;
+use crate::{IoError, ReadReport};
+
+/// Objects one read keeps, over all sheets.
+const MAX_OBJECTS: usize = 100_000;
+/// The largest size, in pixels, of an object or of its offset: a larger one is not a real object.
+const MAX_PX: f64 = 1_000_000.0;
+
+/// An object the sheets hold, before its package parts are read.
+pub(super) struct Pending {
+    /// The cell that holds the object, or `None` for an object on the sheet, whose `x` and `y` are
+    /// then from the sheet's top-left corner.
+    pub(super) cell: Option<CellRef>,
+    /// The offset from the cell (or the sheet's corner), and the size, in pixels at 96 dpi.
+    pub(super) x: f64,
+    pub(super) y: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    pub(super) body: Body,
+}
+
+/// What an object is, and where its content is in the package.
+pub(super) enum Body {
+    /// A picture: the package's path (or `./` path) of its bytes, and its description.
+    Picture { href: String, alt: String },
+    /// A chart: the package folder of its object (`./Object 1`).
+    Chart { href: String },
+    /// A drawn shape, read in full from its element.
+    Shape(Box<shape::Draft>),
+}
+
+/// The objects one read keeps, by sheet index, and the objects it could not read.
+#[derive(Default)]
+pub(super) struct Read {
+    pub(super) sheets: Vec<(usize, Vec<Pending>)>,
+    /// Objects the reader left out: a frame with no size, a kind it does not read, or a part the
+    /// package does not hold.
+    pub(super) unread: u64,
+}
+
+/// The objects in the cells of one row, which sits at `at`. Only the row's own cells are read;
+/// the copies a repeated row stands for hold no objects of their own.
+pub(super) fn row_objects(row: &El, at: u32, out: &mut Vec<Pending>, unread: &mut u64, styles: &CellStyles) -> Result<(), IoError> {
+    let mut col = 0u32;
+    for cell in row.elements() {
+        if !matches!(cell.name.as_str(), "table:table-cell" | "table:covered-table-cell") {
+            continue;
+        }
+        let repeat = count(cell, "table:number-columns-repeated")?;
+        for child in cell.elements().filter(|c| c.name.starts_with("draw:")) {
+            if let Some(pending) = read_object(child, Some(CellRef::new(at, col)), unread, styles) {
+                out.push(pending);
+            }
+        }
+        col = col.saturating_add(repeat).min(MAX_COLS);
+    }
+    Ok(())
+}
+
+/// The objects of a `table:shapes` element, which sits on the sheet and has no cell of its own.
+pub(super) fn sheet_objects(shapes: &El, out: &mut Vec<Pending>, unread: &mut u64, styles: &CellStyles) {
+    for child in shapes.elements().filter(|c| c.name.starts_with("draw:")) {
+        if let Some(pending) = read_object(child, None, unread, styles) {
+            out.push(pending);
+        }
+    }
+}
+
+/// One object element as a [`Pending`]. An object with no size, or of a kind the reader does not
+/// read, is `None` and counted in `unread`.
+fn read_object(el: &El, cell: Option<CellRef>, unread: &mut u64, styles: &CellStyles) -> Option<Pending> {
+    if let Some(placed) = shape::read(el, styles) {
+        return Some(Pending {
+            cell,
+            x: placed.x,
+            y: placed.y,
+            width: placed.width,
+            height: placed.height,
+            body: Body::Shape(Box::new(placed.draft)),
+        });
+    }
+    let size = (px(el, "svg:width"), px(el, "svg:height"));
+    let (Some(width), Some(height)) = size else {
+        *unread += 1;
+        return None;
+    };
+    let x = px(el, "svg:x").unwrap_or(0.0);
+    let y = px(el, "svg:y").unwrap_or(0.0);
+    let body = match el.name.as_str() {
+        "draw:frame" => chart::body(el).or_else(|| picture::body(el)),
+        _ => None,
+    };
+    let Some(body) = body.filter(|_| width > 0.0 && height > 0.0) else {
+        *unread += 1;
+        return None;
+    };
+    Some(Pending { cell, x, y, width, height, body })
+}
+
+/// An attribute of length `name` in pixels, or `None` when it is absent, is not a length, or is
+/// not within [`MAX_PX`]. A length is in ODF units (`cm`, `mm`, `in`, `pt`, `pc`, `px`).
+fn px(el: &El, name: &str) -> Option<f64> {
+    let pt = craft_odf::units::length_pt(el.attr(name)?)?;
+    let px = pt * 96.0 / 72.0;
+    (px.is_finite() && px.abs() <= MAX_PX).then_some(px)
+}
+
+/// Puts the objects of each sheet into the workbook. A picture is read from the package; a
+/// picture that is missing, or not a format the workbook keeps, is counted in `unread`. The
+/// report names what was left out.
+pub(super) fn attach(
+    package: &mut craft_odf::Package<'_>,
+    wb: &mut Workbook,
+    map: &SheetMap,
+    read: Read,
+    report: &mut ReadReport,
+) -> Result<(), IoError> {
+    let mut unread = read.unread;
+    let mut kept = 0usize;
+    for (index, objects) in read.sheets {
+        let Some(slot) = wb.sheets.get_mut(index) else { continue };
+        let sheet = Arc::make_mut(slot);
+        let mut next_id = 1u32;
+        for object in objects {
+            if kept >= MAX_OBJECTS {
+                unread += 1;
+                continue;
+            }
+            let id = next_id;
+            next_id += 1;
+            let (cell, dx, dy) = match object.cell {
+                Some(cell) => (cell, object.x, object.y),
+                None => {
+                    let row = sheet.row_at(object.y.max(0.0));
+                    let col = sheet.col_at(object.x.max(0.0));
+                    (CellRef::new(row, col), object.x - sheet.col_left(col), object.y - sheet.row_top(row))
+                }
+            };
+            let anchor = Anchor {
+                cell,
+                dx: dx as f32,
+                dy: dy as f32,
+                width: object.width as f32,
+                height: object.height as f32,
+                mode: AnchorMode::MoveAndSize,
+            };
+            match object.body {
+                Body::Picture { href, alt } => match picture::load(package, &href) {
+                    Some((mime, data)) => {
+                        kept += 1;
+                        sheet.images.push(Image { id, anchor, data: Arc::new(data), mime, alt });
+                    }
+                    None => unread += 1,
+                },
+                Body::Shape(draft) => {
+                    kept += 1;
+                    let draft = *draft;
+                    sheet.shapes.push(Shape {
+                        id,
+                        kind: draft.kind,
+                        anchor,
+                        fill: draft.fill,
+                        line: draft.line,
+                        text: draft.text,
+                        format: draft.format,
+                        rotation: draft.rotation,
+                        geometry: draft.geometry,
+                        math: Default::default(),
+                    });
+                }
+                Body::Chart { href } => match chart::load(package, &href, map) {
+                    Some(mut chart) => {
+                        kept += 1;
+                        chart.id = id;
+                        chart.anchor = anchor;
+                        sheet.charts.push(chart);
+                    }
+                    None => unread += 1,
+                },
+            }
+        }
+    }
+    if unread > 0 {
+        report.warn(format!("{unread} pictures, charts or shapes were not read: a part is missing, or the kind is not supported."));
+    }
+    Ok(())
+}

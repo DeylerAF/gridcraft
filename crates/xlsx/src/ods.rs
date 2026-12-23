@@ -6,6 +6,7 @@ mod cell;
 mod content;
 mod encrypted;
 pub(crate) mod formula;
+mod objects;
 mod styles;
 mod validation;
 mod views;
@@ -106,7 +107,9 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     views.resolve(&ods_names);
     let mut reader = content::Reader::new(&finals, &map, styles::CellStyles::new(styles_xml.as_ref(), &scan.styles), views);
     content::read(&content, &mut reader)?;
-    let (wb, mut report) = reader.finish();
+    let objects = std::mem::take(&mut reader.objects);
+    let (mut wb, mut report) = reader.finish();
+    objects::attach(&mut package, &mut wb, &map, objects, &mut report)?;
     if settings_failed {
         report.warn("settings.xml could not be read; the views of the sheets were left out.");
     }

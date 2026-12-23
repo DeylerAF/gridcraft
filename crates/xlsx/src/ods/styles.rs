@@ -31,6 +31,12 @@ impl CellStyles {
         CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
     }
 
+    /// The properties of a style of `family` (`graphic` or `paragraph`) with `name`; no name is the
+    /// family's default. A drawn object's fill, outline and text come from these.
+    pub(super) fn drawing(&self, family: &str, name: Option<&str>) -> Properties {
+        self.styles.resolve(family, name)
+    }
+
     /// The style of a cell with the cell style `name`; no name is the default style.
     pub(super) fn id(&mut self, name: Option<&str>, table: &mut StyleTable) -> StyleId {
         let Some(name) = name else { return StyleId::DEFAULT };
