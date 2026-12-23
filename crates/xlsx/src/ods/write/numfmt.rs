@@ -55,7 +55,7 @@ pub(super) fn translate(code: &str) -> Option<DataStyle> {
     if nf.is_general() || secs.iter().any(|s| s.invalid) {
         return None;
     }
-    let plan = clauses(&nf)?;
+    let plan = clauses(&nf, nf.text_section_index().is_some())?;
     // A text section is the main style; every number clause is then a map. Otherwise the last
     // clause is the main style and the others are maps.
     let (main_idx, maps) = match nf.text_section_index() {
@@ -80,8 +80,10 @@ pub(super) fn translate(code: &str) -> Option<DataStyle> {
 }
 
 /// The numeric clauses in the order the engine tests them: the condition and the section it
-/// selects. `None` is the else: every value the clauses before it do not select.
-fn clauses(nf: &NumberFormat) -> Option<Vec<(Option<Cond>, usize)>> {
+/// selects. `None` is the else: every value the clauses before it do not select. `text` says the
+/// code has a text section, which takes no number: two conditions then need no else, but only when
+/// they select every number (the engine shows the others as General, which a clause cannot).
+fn clauses(nf: &NumberFormat, text: bool) -> Option<Vec<(Option<Cond>, usize)>> {
     let k = nf.number_section_count().min(3);
     let cond_at = |i: usize| if i < k { nf.sections().get(i).and_then(|s| s.cond) } else { None };
     let (c0, c1) = (cond_at(0), cond_at(1));
@@ -96,10 +98,25 @@ fn clauses(nf: &NumberFormat) -> Option<Vec<(Option<Cond>, usize)>> {
     }
     match (c0, c1, k) {
         (Some(a), Some(b), 3) => Some(vec![(Some(a), 0), (Some(b), 1), (None, 2)]),
+        (Some(a), Some(b), 2) if text && covers_every_number(&[a, b]) => Some(vec![(Some(a), 0), (Some(b), 1)]),
         (Some(a), None, 2 | 3) => Some(vec![(Some(a), 0), (None, 1)]),
         (None, Some(b), 2 | 3) => Some(vec![(Some(b), 1), (None, 0)]),
         _ => None,
     }
+}
+
+/// Whether some condition holds for every number. A condition changes its truth only at its own
+/// value, so testing each value, each gap between two values and the two ends is enough. The
+/// halves of a gap are taken apart so that the midpoint never overflows.
+fn covers_every_number(conds: &[Cond]) -> bool {
+    let mut at: Vec<f64> = conds.iter().map(|c| c.value).filter(|v| v.is_finite()).collect();
+    at.sort_by(f64::total_cmp);
+    at.dedup();
+    let mut probes = at.clone();
+    probes.extend(at.windows(2).map(|w| w[0] / 2.0 + w[1] / 2.0));
+    probes.push(at.first().map_or(0.0, |v| v - 1.0));
+    probes.push(at.last().map_or(0.0, |v| v + 1.0));
+    probes.iter().all(|&p| conds.iter().any(|c| c.test(p)))
 }
 
 /// The ODF condition of a clause; `None` (the else) is every number.
@@ -154,8 +171,8 @@ fn text_piece(sec: &Section) -> Option<Piece> {
 
 fn number_piece(sec: &Section) -> Option<Piece> {
     let has_symbol = sec.toks.iter().any(|t| matches!(t, Tok::Symbol { .. }));
-    let currency = sec.currency || has_symbol;
-    if sec.has_at || sec.percent > 1 || sec.ampm || (sec.percent > 0 && currency) {
+    let symbol_style = sec.currency || has_symbol;
+    if sec.has_at || sec.percent > 1 || sec.ampm || (sec.percent > 0 && symbol_style) {
         return None;
     }
     // General is the standard number: it takes no placeholder of its own.
@@ -163,6 +180,10 @@ fn number_piece(sec: &Section) -> Option<Piece> {
     if (general && sec.toks.iter().any(is_core)) || sec.toks.iter().any(|t| matches!(t, Tok::At | Tok::Date(_))) {
         return None;
     }
+    // LibreOffice does not show a fraction or a scientific number inside a currency style (the
+    // digits come out wrong). Such a section is a number style with its symbol as text: the
+    // value and its display are the same, only the cell's value type is not currency.
+    let currency = symbol_style && !(sec.fraction || sec.exp);
     let element = match (currency, sec.percent > 0) {
         (true, _) => "currency-style",
         (false, true) => "percentage-style",
@@ -231,7 +252,7 @@ fn currency_symbol_xml(text: &str, lcid: Option<u32>) -> String {
 /// The core of a number: a fraction, a scientific number or a plain number with its digits.
 fn core_xml(sec: &Section, core: &[Tok]) -> Option<String> {
     if sec.fraction {
-        fraction_xml(core)
+        fraction_xml(core, sec.thousands)
     } else if sec.exp {
         scientific_xml(core)
     } else {
@@ -273,19 +294,29 @@ fn digits_xml(sec: &Section, core: &[Tok]) -> Option<String> {
     Some(if embedded.is_empty() { format!("<number:number{attrs}/>") } else { format!("<number:number{attrs}>{embedded}</number:number>") })
 }
 
-/// The integer part of a number: its embedded text, its zero and `?` placeholders.
+/// The integer part of a number: its embedded text, its zero and `?` placeholders. A `0` with an
+/// optional `#` or `?` to its right (`0#`, `##0\-####`) is refused: ODF's minimum digit count
+/// counts only the forced digits, so LibreOffice drops the forced zero that is left of the
+/// optional digits (it shows `1` for `0#`, where the engine shows `01`).
 fn integer_xml(int: &[Tok]) -> Option<(String, usize, usize)> {
     let places = int.iter().filter(|t| matches!(t, Tok::Digit(_))).count();
     let (mut seen, mut zeros, mut questions) = (0usize, 0usize, 0usize);
+    let mut forced_before = false;
     let mut embedded = String::new();
     for t in int {
         match t {
             Tok::Digit(c) => {
                 seen += 1;
                 match c {
-                    '0' => zeros += 1,
+                    '0' => {
+                        zeros += 1;
+                        forced_before = true;
+                    }
                     '?' => questions += 1,
                     _ => {}
+                }
+                if forced_before && *c != '0' {
+                    return None;
                 }
             }
             t if t.is_literal() => {
@@ -340,8 +371,9 @@ fn scientific_xml(core: &[Tok]) -> Option<String> {
 }
 
 /// `# ?/?` and `?/8`: the whole part (when a space separates it), the numerator and the
-/// denominator, which is either a fixed number or a run of placeholders.
-fn fraction_xml(core: &[Tok]) -> Option<String> {
+/// denominator, which is either a fixed number or a run of placeholders. A grouped whole part
+/// (`#,##0 ?/?`) carries the grouping on the fraction: LibreOffice reads it there only.
+fn fraction_xml(core: &[Tok], thousands: bool) -> Option<String> {
     let s = core.iter().position(|t| matches!(t, Tok::Slash))?;
     let before = core.get(..s)?;
     let after = core.get(s + 1..)?;
@@ -351,9 +383,10 @@ fn fraction_xml(core: &[Tok]) -> Option<String> {
         return None;
     }
     let whole = whole_part_attr(before.get(..start)?)?;
+    let grouping = if thousands && !whole.is_empty() { " number:grouping=\"true\"" } else { "" };
     let denominator = denominator_attrs(after)?;
     let n = numerator.len();
-    Some(format!("<number:fraction{whole} number:min-numerator-digits=\"{n}\" number:max-numerator-digits=\"{n}\"{denominator}/>"))
+    Some(format!("<number:fraction{whole}{grouping} number:min-numerator-digits=\"{n}\" number:max-numerator-digits=\"{n}\"{denominator}/>"))
 }
 
 /// The whole part of a fraction: its digits and the one space that separates them from the
@@ -404,7 +437,9 @@ fn date_piece(sec: &Section) -> Option<Piece> {
                 time_fields.extend(elapsed_flag(*part));
                 inner.push_str(&xml);
             }
-            _ => inner.push_str(&literal_xml(t, true)?),
+            // A symbol in a date or time style is plain text: LibreOffice reads a currency symbol
+            // inside a date style as the name of a field (`[$€-407]yyyy` shows `€YYYY`).
+            _ => inner.push_str(&literal_xml(t, false)?),
         }
     }
     let (element, attrs) = if sec.needs_date {
@@ -561,5 +596,52 @@ mod tests {
         for code in ["[>100]0", "[>1]0;[>2]0", "0%%", "#,##0,,,,,,,,", "0.00e+00"] {
             assert!(translate(code).is_none(), "{code} should be refused");
         }
+    }
+
+    #[test]
+    fn a_symbol_in_a_date_is_text_because_a_currency_symbol_in_a_date_style_shows_field_names() {
+        for code in ["[$€-407]yyyy-mm-dd", "[$$-409]mmm d, yyyy", "[$€-407]hh:mm", "[$£-809]dd/mm/yyyy;@"] {
+            let d = translate(code).expect("written");
+            assert!(!d.main.element.is_empty(), "{code}");
+            assert!(!d.main.inner.contains("currency-symbol") && !d.clauses.iter().any(|c| c.1.inner.contains("currency-symbol")), "{code}");
+        }
+        assert!(translate("[$€-407]yyyy-mm-dd").expect("written").main.inner.contains("<number:text>€</number:text>"));
+    }
+
+    #[test]
+    fn a_currency_with_a_fraction_or_a_scientific_part_is_a_number_style_with_its_symbol_as_text() {
+        for code in ["[$€-407]# ?/?", "[$$-409]# ?/?", "[$€-407]0.00E+00", "[$€-407]0 ?/2"] {
+            let d = translate(code).expect("written");
+            assert_eq!((d.main.element, d.kind), ("number-style", ValueKind::Float), "{code}");
+            assert!(!d.main.inner.contains("currency-symbol"), "{code}");
+        }
+        assert!(translate("[$€-407]# ?/?").expect("written").main.inner.contains("<number:text>€</number:text>"));
+        assert_eq!(translate("[$€-407]#,##0.00").expect("written").main.element, "currency-style");
+    }
+
+    #[test]
+    fn a_grouped_fraction_carries_its_grouping_on_the_fraction() {
+        let grouped = translate("#,##0 ?/?").expect("written");
+        assert!(grouped.main.inner.contains("<number:fraction") && grouped.main.inner.contains("number:grouping=\"true\""));
+        let plain = translate("# ?/?").expect("written");
+        assert!(!plain.main.inner.contains("grouping"));
+    }
+
+    #[test]
+    fn a_forced_zero_before_an_optional_digit_is_refused_as_libreoffice_loses_it() {
+        for code in ["0#", "00#", "0##", "0\\-#", "##0\\-####", "0\\-0#", "0#.0"] {
+            assert!(translate(code).is_none(), "{code} should be refused");
+        }
+        for code in ["#0", "000\\-0000", "#\\-0", "0\\-0", "0.0#", "# ##0"] {
+            assert!(translate(code).is_some(), "{code} should be written");
+        }
+    }
+
+    #[test]
+    fn a_conditional_section_before_a_text_section_maps_the_numbers_it_selects() {
+        let d = translate("[>=100]0;[<100]0.0;@").expect("written");
+        assert_eq!(d.main.element, "text-style");
+        assert_eq!(conditions(&d), ["value()>=100", "value()<100"]);
+        assert!(translate("[>100]0;[<-100]0.0;@").is_none(), "numbers between -100 and 100 have no section");
     }
 }
