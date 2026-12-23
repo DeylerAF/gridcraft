@@ -4,6 +4,7 @@
 
 mod cell;
 mod content;
+mod database;
 mod encrypted;
 pub(crate) mod formula;
 mod objects;

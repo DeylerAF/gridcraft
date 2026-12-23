@@ -11,6 +11,7 @@ use gridcraft_model::{Cell, Sheet, StyleId, Workbook};
 use super::MAX_LINES;
 use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
+use super::database;
 use super::formula;
 use super::objects;
 use super::styles::CellStyles;
@@ -81,6 +82,8 @@ pub(super) struct Reader<'a> {
     views: Views,
     /// The validation definitions of `table:content-validations`, by name.
     definitions: BTreeMap<String, validation::Definition>,
+    /// The database ranges of `table:database-ranges`, applied once the cells are read.
+    database: Vec<database::Range>,
     /// The validated cells of each sheet, by the sheet's index, joined once the document is read.
     validated: Vec<(usize, BTreeMap<String, Vec<CellRef>>)>,
     /// The pictures, charts and shapes read so far, by sheet, and the ones left out.
@@ -105,6 +108,7 @@ impl<'a> Reader<'a> {
             row_groups: Vec::new(),
             views,
             definitions: BTreeMap::new(),
+            database: Vec::new(),
             validated: Vec::new(),
             objects: objects::Read::default(),
         }
@@ -221,7 +225,12 @@ impl<'a> Reader<'a> {
                 self.definitions = validation::read_block(&el, self.sheets, &mut self.counts.unread_blocks)?;
                 Ok(())
             }
-            Keep::Database | Keep::Conditional => {
+            Keep::Database => {
+                let ranges = database::read_block(&el, self.sheets, self.finals, &mut self.counts.unread_blocks)?;
+                self.database.extend(ranges);
+                Ok(())
+            }
+            Keep::Conditional => {
                 self.counts.unread_blocks += 1;
                 Ok(())
             }
@@ -567,6 +576,7 @@ impl Reader<'_> {
                 Arc::make_mut(sheet).validations = sheet_validations;
             }
         }
+        database::apply(&mut self.wb, std::mem::take(&mut self.database), &mut self.counts.unread_blocks);
         let c = &self.counts;
         if c.external > 0 {
             self.report.warn(format!("{} formulas refer to other documents; their saved results were kept.", c.external));

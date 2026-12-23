@@ -4,9 +4,15 @@
 use std::io::Read;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, Formula, Sheet, StyleId, Table, TableColumn, TotalsFn, Workbook};
+use gridcraft_model::{Cell, Color, FilterCriterion, Formula, Sheet, StyleId, Table, TableColumn, TotalsFn, Workbook};
 
+use super::make_zip;
 use crate::{read_ods, write_ods};
+
+const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
+const MANIFEST: &[u8] = br##"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"##;
+/// The namespaces LibreOffice declares on its content, with its own extensions.
+const NS: &str = r##"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0""##;
 
 fn at(row: u32, col: u32) -> CellRef {
     CellRef::new(row, col)
@@ -172,4 +178,190 @@ fn a_span_over_two_sheets_names_both_sheets() {
     wb.sheets.push(std::sync::Arc::new(second));
     let bytes = write_ods(&wb).expect("written");
     assert_eq!(formulas(&bytes), vec!["of:=SUM([$Tab.A1:$Second.A2])".to_string()]);
+}
+
+// ---------------------------------------------------------------- reading filters and tables
+
+/// The database ranges of LibreOffice 26.8's own output for an xlsx file with a value list and
+/// blanks, a top-two filter and a text filter with a background colour, trimmed to those three
+/// ranges and one named range with a totals row.
+const LO_RANGES: &str = r##"<table:database-ranges><table:database-range table:name="Sales" table:target-range-address="Tab.A1:Tab.C6" table:display-filter-buttons="true" calcext:contains-footer="true"/><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-or><table:filter-condition table:value="North" table:operator="=" table:field-number="0"><table:filter-set-item table:value="North"/><table:filter-set-item table:value="South"/></table:filter-condition><table:filter-condition table:data-type="number" table:value="66" table:operator="empty" table:field-number="0"/></table:filter-or></table:filter></table:database-range><table:database-range table:name="__Anonymous_Sheet_DB__1" table:target-range-address="Top.A1:Top.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-condition table:data-type="number" table:value="2" table:operator="top values" table:field-number="1"/></table:filter-and></table:filter></table:database-range><table:database-range table:name="__Anonymous_Sheet_DB__2" table:target-range-address="Colour.A1:Colour.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-condition table:value="N" table:operator="begins-with" table:field-number="0"/><table:filter-condition loext:data-type="background-color" table:value="#000000" table:operator="=" table:field-number="1"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"##;
+
+/// A six-row grid: a header, four data rows and a totals row, in columns Region, Units and Price.
+fn grid() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["Region", "Units", "Price"],
+        vec!["North", "1", "2"],
+        vec!["South", "2", "4"],
+        vec!["North", "3", "6"],
+        vec!["", "4", "8"],
+        vec!["Total", "10", "20"],
+    ]
+}
+
+/// A package of sheets (each a name and its text rows), with the database ranges `ranges` inside
+/// its calculation settings, as LibreOffice writes them.
+fn document(sheets: &[(&str, Vec<Vec<&str>>)], ranges: &str) -> Vec<u8> {
+    let mut body = String::new();
+    for (name, rows) in sheets {
+        body.push_str(&format!(r#"<table:table table:name="{name}">"#));
+        for row in rows {
+            body.push_str("<table:table-row>");
+            for cell in row {
+                if cell.is_empty() {
+                    body.push_str("<table:table-cell/>");
+                } else {
+                    body.push_str(&format!(r#"<table:table-cell office:value-type="string"><text:p>{cell}</text:p></table:table-cell>"#));
+                }
+            }
+            body.push_str("</table:table-row>");
+        }
+        body.push_str("</table:table>");
+    }
+    let content = format!(
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:spreadsheet><table:calculation-settings>{ranges}</table:calculation-settings>{body}</office:spreadsheet></office:body></office:document-content>"##
+    );
+    make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes())])
+}
+
+/// The workbook read from `document`, and the warnings of its read.
+fn read(sheets: &[(&str, Vec<Vec<&str>>)], ranges: &str) -> (Workbook, Vec<String>) {
+    let (wb, report) = read_ods(&document(sheets, ranges)).expect("a readable document");
+    (wb, report.warnings)
+}
+
+/// The four sheets of the LibreOffice fixture, each with the grid.
+fn lo_sheets() -> Vec<(&'static str, Vec<Vec<&'static str>>)> {
+    vec![("Lists", grid()), ("Top", grid()), ("Colour", grid()), ("Tab", grid())]
+}
+
+fn sheet_named<'w>(wb: &'w Workbook, name: &str) -> &'w Sheet {
+    wb.sheets.iter().find(|s| s.name == name).map(|s| s.as_ref()).expect("the sheet")
+}
+
+fn values(list: &[&str], blanks: bool) -> FilterCriterion {
+    FilterCriterion::Values {
+        values: list.iter().map(|v| v.to_string()).collect(),
+        blanks,
+        identities: Vec::new(),
+        dates: Vec::new(),
+        calendar_type: None,
+    }
+}
+
+#[test]
+fn libreoffice_filters_read_as_the_autofilter_of_their_sheet_and_the_table_of_the_named_range() {
+    let (wb, warnings) = read(&lo_sheets(), LO_RANGES);
+    assert!(warnings.is_empty(), "every range of the fixture is read: {warnings:?}");
+
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter of Lists");
+    assert_eq!(lists.range, RangeRef::new(at(0, 0), at(5, 2)));
+    assert_eq!(lists.criteria, vec![(0, values(&["North", "South"], true))]);
+
+    let top = sheet_named(&wb, "Top").autofilter.clone().expect("the AutoFilter of Top");
+    assert_eq!(top.criteria, vec![(1, FilterCriterion::Top10 { bottom: false, percent: false, count: 2 })]);
+
+    let colour = sheet_named(&wb, "Colour").autofilter.clone().expect("the AutoFilter of Colour");
+    let black = Color::from_hex("#000000").expect("a colour");
+    assert_eq!(
+        colour.criteria,
+        vec![(0, FilterCriterion::Custom { a: ("beginsWith".into(), "N".into()), b: None, and: false }), (1, FilterCriterion::FillColor(black))]
+    );
+
+    let tab = sheet_named(&wb, "Tab");
+    assert!(tab.autofilter.is_none(), "a named range is a table, not the AutoFilter");
+    assert_eq!(tab.tables.len(), 1);
+    let table = &tab.tables[0];
+    assert_eq!(table.name, "Sales");
+    assert_eq!(table.range, RangeRef::new(at(0, 0), at(5, 2)));
+    assert!(table.header_row && table.totals_row && table.filter_button);
+    let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Region", "Units", "Price"], "the header row names the columns");
+    assert!(table.style.is_empty(), "LibreOffice writes no table style, so none is invented");
+}
+
+#[test]
+fn a_criterion_past_the_range_or_in_a_nested_group_is_left_out_and_counted() {
+    let past = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-condition table:value="North" table:operator="=" table:field-number="7"/><table:filter-condition table:value="1" table:operator="=" table:field-number="1"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
+    let (wb, warnings) = read(&lo_sheets(), past);
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert_eq!(lists.criteria, vec![(1, values(&["1"], false))], "field 7 is outside three columns and is left out");
+    assert!(warnings.iter().any(|w| w.contains("database ranges")), "the left-out condition is reported: {warnings:?}");
+
+    let nested = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-or><table:filter-condition table:value="North" table:operator="=" table:field-number="0"/></table:filter-or></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
+    let (wb, warnings) = read(&lo_sheets(), nested);
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert!(lists.criteria.is_empty(), "a group inside a group is not read");
+    assert!(!warnings.is_empty());
+}
+
+#[test]
+fn a_value_list_of_the_cap_is_read_and_one_past_it_is_left_out() {
+    let items = |n: usize| -> String { (0..n).map(|i| format!(r#"<table:filter-set-item table:value="v{i}"/>"#)).collect() };
+    let ranges = |n: usize| {
+        format!(
+            r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-or><table:filter-condition table:value="v0" table:operator="=" table:field-number="0">{}</table:filter-condition></table:filter-or></table:filter></table:database-range></table:database-ranges>"#,
+            items(n)
+        )
+    };
+    let (wb, _) = read(&lo_sheets(), &ranges(10_000));
+    let read_list = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    match &read_list.criteria[..] {
+        [(0, FilterCriterion::Values { values, .. })] => assert_eq!(values.len(), 10_000),
+        other => panic!("the list of the cap is read: {other:?}"),
+    }
+    let (wb, warnings) = read(&lo_sheets(), &ranges(10_001));
+    let past = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert!(past.criteria.is_empty(), "a list one past the cap is left out, not cut short");
+    assert!(warnings.iter().any(|w| w.contains("database ranges")));
+}
+
+#[test]
+fn ranges_that_name_no_sheet_or_run_by_column_are_skipped() {
+    let ranges = r#"<table:database-ranges><table:database-range table:name="Lost" table:target-range-address="Missing.A1:Missing.C6"/><table:database-range table:name="Upright" table:target-range-address="Tab.A1:Tab.C6" table:orientation="column"/><table:database-range table:name="Sales" table:target-range-address="Tab.A1:Tab.C6"/><table:database-range table:name="sales" table:target-range-address="Tab.A1:Tab.C6"/></table:database-ranges>"#;
+    let (wb, warnings) = read(&lo_sheets(), ranges);
+    let tab = sheet_named(&wb, "Tab");
+    assert_eq!(tab.tables.len(), 1, "the second name with the same letters is not a second table");
+    assert_eq!(tab.tables[0].name, "Sales");
+    assert!(sheet_named(&wb, "Lists").autofilter.is_none());
+    assert!(warnings.iter().any(|w| w.contains("database ranges")));
+}
+
+#[test]
+fn a_repeated_header_name_gets_a_number_and_an_empty_one_gets_its_column_number() {
+    let mut rows = grid();
+    rows[0] = vec!["Region", "Region", ""];
+    let sheets = vec![("Lists", grid()), ("Top", grid()), ("Colour", grid()), ("Tab", rows)];
+    let (wb, _) = read(&sheets, LO_RANGES);
+    let names: Vec<&str> = sheet_named(&wb, "Tab").tables[0].columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Region", "Region2", "Column3"]);
+}
+
+#[test]
+fn a_value_with_wildcard_characters_is_literal_in_a_value_list_and_refused_in_a_wildcard_comparison() {
+    // A value list compares display text exactly, so `N*` is a literal value there.
+    let literal = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-condition table:value="N*" table:operator="=" table:field-number="0"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
+    let (wb, _) = read(&lo_sheets(), literal);
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert_eq!(lists.criteria, vec![(0, values(&["N*"], false))]);
+
+    // The model's `<>` honours wildcards, so an exact `!=` with `*` cannot be held.
+    let not_equal = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-condition table:value="N*" table:operator="!=" table:field-number="0"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
+    let (wb, _) = read(&lo_sheets(), not_equal);
+    assert!(sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter").criteria.is_empty());
+
+    // An unknown colour is not held either.
+
+    let colour = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-and><table:filter-condition loext:data-type="background-color" table:value="red" table:operator="=" table:field-number="0"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
+    let (wb, _) = read(&lo_sheets(), colour);
+    assert!(sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter").criteria.is_empty());
+}
+
+#[test]
+fn a_sheet_name_in_quotes_in_an_address_is_read() {
+    let sheets = vec![("My sheet", grid())];
+    let ranges = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="'My sheet'.A1:'My sheet'.C6" table:display-filter-buttons="true"/></table:database-ranges>"#;
+    let (wb, warnings) = read(&sheets, ranges);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(sheet_named(&wb, "My sheet").autofilter.clone().expect("the AutoFilter").range, RangeRef::new(at(0, 0), at(5, 2)));
 }
