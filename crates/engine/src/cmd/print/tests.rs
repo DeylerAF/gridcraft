@@ -2541,18 +2541,23 @@ fn a_colour_scale_wins_over_a_gradient_in_print() {
 
 /// What a gradient cell costs in print is fixed by its shape, not by its stops: 64 strips for a linear
 /// gradient at a multiple of 90 degrees and 144 pieces for any other, so N cells print at most 144 N.
+/// The commands take 2 to 10 stops, while a file may hold up to MAX_GRADIENT_STOPS, so the cells get their
+/// 256 stops from the model, as a file holds them.
 #[test]
 fn a_gradient_cell_prints_a_fixed_number_of_pieces_whatever_its_stops() {
+    use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
     let mut s = s();
     for r in 1..=50 {
         s.execute("cell.set", json!({"cell": format!("A{r}"), "input": r})).unwrap();
     }
-    let stops: Vec<serde_json::Value> = (0..256).map(|i| json!({"position": f64::from(i) / 255.0, "color": {"Rgb": i * 65}})).collect();
-    s.execute(
-        "home.formatCells",
-        json!({"range": "A1:A50", "style": {"fill": {"pattern": "Solid", "gradient": {"type": "linear", "degree": 45, "stops": stops}}}}),
-    )
-    .unwrap();
+    let stops: Vec<GradientStop> = (0..256u32).map(|i| GradientStop::new(f64::from(i) / 255.0, gridcraft_model::Color::Rgb(i * 65))).collect();
+    let gradient = GradientFill::new(GradientKind::linear(45.0), stops);
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.fill = gridcraft_model::Fill::gradient(gradient.clone()));
+    for r in 0..50 {
+        wb.sheet_mut(0).unwrap().set_style(CellRef::new(r, 0), style);
+    }
     // The 50 rows run over more than one page: the pieces are counted over all of them.
     let pieces: usize = pdf_pages(&mut s).iter().map(|page| page.matches(" re f\n").count()).sum();
     assert_eq!(pieces, 50 * 144);
