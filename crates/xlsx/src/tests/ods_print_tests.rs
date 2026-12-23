@@ -466,3 +466,14 @@ fn libreoffice_reads_the_top_margin_of_an_even_page_header_as_the_writer_gives_i
     let top = back.sheets[0].print.margins[2];
     assert!((top - want.margins[2]).abs() < 1e-3, "LibreOffice reads the top margin as {top}, not {}", want.margins[2]);
 }
+
+#[test]
+fn a_two_row_print_title_reads_back_as_one_block() {
+    // The writer puts both title rows in one header group; they read back as one block of two rows.
+    let print = PrintSettings { title_rows: Some((0, 1)), ..PrintSettings::default() };
+    let (bytes, warnings) = write_ods_report(&sheet_with(print), &|_, _| String::new()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, report) = read_ods(&bytes).unwrap();
+    assert_eq!(back.sheets[0].print.title_rows, Some((0, 1)));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+}

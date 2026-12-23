@@ -266,6 +266,9 @@ impl<'a> Reader<'a> {
             }
             sheet.print.print_area = list.into_iter().next();
         }
+        // Rows that follow each other in the repeated group are one block: a title of two rows is
+        // one block, not two.
+        let (rows, cols) = (join_blocks(rows), join_blocks(cols));
         if rows.len() > 1 || cols.len() > 1 {
             self.report.warn("A sheet with several repeated row or column blocks keeps the first of each; the others are left out.");
         }
@@ -812,6 +815,19 @@ fn apply_view(sheet: &mut Sheet, view: &TableView) {
 
 /// Records a page break before row or column `at` (0-based): none before the first one, which
 /// would print an empty page. Returns false once the sheet keeps [`MAX_BREAKS`] of them.
+/// The repeated blocks of rows or columns with each block that follows the one before it joined to
+/// it, so the rows of one repeated group are one block. The blocks are inclusive ranges, in order.
+fn join_blocks(blocks: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(blocks.len());
+    for (first, last) in blocks {
+        match out.last_mut() {
+            Some(prev) if prev.1.checked_add(1) == Some(first) => prev.1 = prev.1.max(last),
+            _ => out.push((first, last)),
+        }
+    }
+    out
+}
+
 fn push_break(breaks: &mut Vec<u32>, at: u32, limit: u32) -> bool {
     if at == 0 || at >= limit {
         return true;
