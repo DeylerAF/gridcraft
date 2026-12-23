@@ -173,3 +173,22 @@ fn the_cursor_and_the_scroll_place_round_trip_through_the_writer() {
     assert_eq!(back.sheets[0].view_active, CellRef::new(4, 2));
     assert_eq!(back.sheets[0].view_top_left, CellRef::new(3, 1));
 }
+
+#[test]
+fn blank_styled_cells_past_their_limit_are_left_out_and_reported() {
+    // A formatted range of 250000 rows, as LibreOffice writes one: the first 200000 blank cells
+    // are kept, the rest are counted and left out. A cell with content after them is still read.
+    let automatic =
+        r##"<style:style style:name="ce1" style:family="table-cell"><style:table-cell-properties fo:background-color="#ffff00"/></style:style>"##;
+    let body = format!(
+        r##"<table:table table:name="S"><table:table-row table:number-rows-repeated="250000">{}</table:table-row><table:table-row>{}</table:table-row></table:table>"##,
+        blank("ce1"),
+        number("ce1", "7"),
+    );
+    let (wb, report) = read_ods(&package(automatic, &body, None)).unwrap();
+    let s = &wb.sheets[0];
+    assert!(s.cell(CellRef::new(199_999, 0)).is_some(), "the last kept blank cell is there");
+    assert!(s.cell(CellRef::new(200_000, 0)).is_none(), "the first blank cell past the limit is left out");
+    assert_eq!(s.value(CellRef::new(250_000, 0)), Value::Number(7.0), "the cell with content after them is read");
+    assert!(report.warnings.iter().any(|w| w.contains("blank cells with their own formatting were not kept")), "got: {:?}", report.warnings);
+}

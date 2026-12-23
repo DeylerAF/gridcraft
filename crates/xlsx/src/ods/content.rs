@@ -337,6 +337,31 @@ fn store_lines(lines: &mut BTreeMap<u32, LineInfo>, range: std::ops::Range<u32>,
 }
 
 /// Puts one piece of a row at `row` (the row `shift` below the first copy of the row).
+/// A blank cell: no value and no formula, only the style it states.
+fn is_blank(cell: &Cell) -> bool {
+    matches!(cell.value, Value::Empty) && cell.formula.is_none()
+}
+
+/// Charges one placed cell against its limit and tells whether it is kept. A cell with content
+/// counts toward `MAX_CELLS`, which is an error past it. A blank styled cell counts toward
+/// `MAX_BLANK_STYLED`; past that limit it is dropped and counted, not an error, since LibreOffice
+/// writes a formatted range as blank cells.
+fn charge_cell(budget: &mut Budget, blank: bool) -> Result<bool, IoError> {
+    if blank {
+        budget.blank_styled += 1;
+        if budget.blank_styled > super::MAX_BLANK_STYLED {
+            budget.blank_dropped += 1;
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+    budget.cells += 1;
+    if budget.cells > super::MAX_CELLS {
+        return Err(IoError::TooLarge(format!("more than {} cells with content", super::MAX_CELLS)));
+    }
+    Ok(true)
+}
+
 fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &mut Budget) -> Result<(), IoError> {
     if let Some(name) = &piece.validation {
         // Past the limit a cell is not kept, and the validation it is under is counted as unread.
@@ -359,17 +384,19 @@ fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &m
         }
         state.sheet.merges.push(RangeRef::new(CellRef::new(row, piece.col), CellRef::new(end_row, end_col)));
     }
-    if let Some(cell) = &piece.cell {
-        let mut cell = shift_cell(cell, shift, 0);
+    let kept = match &piece.cell {
+        Some(cell) => {
+            let cell = shift_cell(cell, shift, 0);
+            charge_cell(budget, is_blank(&cell))?.then_some(cell)
+        }
+        None => None,
+    };
+    if let Some(mut cell) = kept {
         if let (Some(f), Some((cols, rows))) = (cell.formula.as_deref().cloned(), piece.matrix) {
             let mut f = f;
             let end = CellRef::new(row.saturating_add(rows - 1), piece.col.saturating_add(cols - 1));
             f.array = Some(RangeRef::new(CellRef::new(row, piece.col), end));
             cell.formula = Some(Arc::new(f));
-        }
-        budget.cells += 1;
-        if budget.cells > super::MAX_CELLS {
-            return Err(IoError::TooLarge(format!("more than {} cells with content", super::MAX_CELLS)));
         }
         // Every copy of a repeated cell counts, though the copies share their text.
         budget.placed_text = budget.placed_text.saturating_add(stored_text(&cell));
@@ -494,6 +521,13 @@ impl Reader<'_> {
         }
         if c.unavailable > 0 {
             self.report.warn("Some ODS values or formula caches were unsupported or missing; their displayed text (or raw value) was kept as text. A formula without either is marked [Unavailable ODS formula result].");
+        }
+        if self.budget.blank_dropped > 0 {
+            self.report.warn(format!(
+                "{} blank cells with their own formatting were not kept: the sheets have more than {} of them.",
+                self.budget.blank_dropped,
+                super::MAX_BLANK_STYLED
+            ));
         }
         if c.lines_left_out {
             self.report.warn(format!("Some row or column sizes were left out: the sheets have more than {MAX_LINES} of them."));

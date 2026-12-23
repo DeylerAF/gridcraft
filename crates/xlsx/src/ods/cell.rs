@@ -48,6 +48,10 @@ pub(super) struct Budget {
     pub(super) validated: u64,
     /// Cells set on a validation past the limit, which are not kept.
     pub(super) validated_dropped: u64,
+    /// Blank cells that state a style of their own, counted apart from the cells with content.
+    pub(super) blank_styled: u64,
+    /// Blank styled cells past the limit, which are not kept.
+    pub(super) blank_dropped: u64,
 }
 
 /// The borrows a row's cells need.

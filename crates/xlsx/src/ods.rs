@@ -29,6 +29,9 @@ const MIMES: [&[u8]; 2] = [b"application/vnd.oasis.opendocument.spreadsheet", b"
 const MAX_LINES: u64 = 1_000_000;
 /// Cells with content one read keeps, over all sheets.
 const MAX_CELLS: u64 = 1_000_000;
+/// Blank cells that state a style of their own one read keeps, over all sheets. LibreOffice
+/// writes a formatted range as blank cells, so they are counted apart from the cells with content.
+const MAX_BLANK_STYLED: u64 = 200_000;
 /// Merged ranges one read keeps, over all sheets.
 const MAX_MERGES: u64 = 100_000;
 /// Bytes of cell text and formula text one read keeps, over all sheets.
