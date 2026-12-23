@@ -1,0 +1,376 @@
+//! The page setup the writer puts in an `.ods` file. Each different set of page settings is one
+//! page layout and one master page (the default settings are `Default`); a sheet names the master
+//! its settings stand for. A header or footer is written as the regions and fields OpenDocument
+//! has: Excel's section and field codes are turned into them here, and the codes ODF has no
+//! place for are counted as losses.
+
+use std::collections::BTreeMap;
+use std::iter::Peekable;
+use std::str::Chars;
+
+use gridcraft_core::RangeRef;
+use gridcraft_model::{
+    Color, DEFAULT_FONT, DEFAULT_FONT_SIZE, Font, NotePrintMode, Orientation, PageOrder, PrintSettings, Underline, Workbook, paper,
+};
+
+use super::Losses;
+use super::styles::Autos;
+use super::text::inline_text;
+
+/// The master page of the default page settings.
+pub(super) const DEFAULT_MASTER: &str = "Default";
+/// The layout of the default page settings.
+const DEFAULT_LAYOUT: &str = "pm1";
+/// The height LibreOffice gives the line of a header paragraph in its default size (10 pt): the gap
+/// written below a header is the area less this line, because LibreOffice places the body after the
+/// line and the gap. Measured on this build; a header whose text is set larger than 10 pt, or another
+/// default font, moves the body by the difference.
+const LINE_IN: f32 = 0.1389;
+
+/// One master page and its layout, as XML.
+struct Master {
+    name: String,
+    layout_xml: String,
+    master_xml: String,
+}
+
+/// The master pages of a workbook, in the order they are written, and the one each sheet names.
+pub(super) struct Pages {
+    masters: Vec<Master>,
+    /// The master's index by the page settings it stands for (see [`key`]).
+    index: BTreeMap<String, usize>,
+    /// The text styles of the header and footer runs, which `styles.xml` holds.
+    pub(super) autos: Autos,
+}
+
+impl Pages {
+    /// The master pages of `wb`: the default one first, then one per other set of page settings.
+    pub(super) fn of(wb: &Workbook, losses: &mut Losses) -> Pages {
+        let mut pages = Pages { masters: Vec::new(), index: BTreeMap::new(), autos: Autos::default() };
+        pages.add(&PrintSettings::default(), losses);
+        for sheet in &wb.sheets {
+            pages.add(&sheet.print, losses);
+        }
+        pages
+    }
+
+    /// The index of the master for `print`, adding one when its settings are new.
+    fn add(&mut self, print: &PrintSettings, losses: &mut Losses) -> usize {
+        let k = key(print);
+        if let Some(index) = self.index.get(&k) {
+            return *index;
+        }
+        let n = self.masters.len();
+        let (name, layout) =
+            if n == 0 { (DEFAULT_MASTER.to_string(), DEFAULT_LAYOUT.to_string()) } else { (format!("Print{n}"), format!("pm{}", n + 1)) };
+        let layout_xml = layout_xml(&layout, print);
+        let master_xml = master_xml(&name, &layout, print, &mut self.autos, losses);
+        self.masters.push(Master { name, layout_xml, master_xml });
+        self.index.insert(k, n);
+        n
+    }
+
+    /// The name of the master page `print` stands for.
+    pub(super) fn master_name(&self, print: &PrintSettings) -> &str {
+        self.index.get(&key(print)).and_then(|i| self.masters.get(*i)).map_or(DEFAULT_MASTER, |m| m.name.as_str())
+    }
+
+    /// Every page layout, for `styles.xml`.
+    pub(super) fn layouts_xml(&self) -> String {
+        self.masters.iter().map(|m| m.layout_xml.as_str()).collect()
+    }
+
+    /// Every master page, for `styles.xml`.
+    pub(super) fn masters_xml(&self) -> String {
+        self.masters.iter().map(|m| m.master_xml.as_str()).collect()
+    }
+}
+
+/// The page settings a master page stands for: all of a sheet's print settings except those the
+/// table itself holds (its print area, repeated rows and columns, breaks and whether it prints),
+/// and those ODF has no place for, so that sheets which print alike share one master.
+fn key(print: &PrintSettings) -> String {
+    let mut page = print.clone();
+    page.print_area = None;
+    page.title_rows = None;
+    page.title_cols = None;
+    page.row_breaks.clear();
+    page.col_breaks.clear();
+    page.excluded = false;
+    page.draft = false;
+    page.black_and_white = None;
+    page.error_print_mode = None;
+    page.hf_scale_with_doc = true;
+    page.hf_align_with_margins = true;
+    if page.note_print_mode == Some(NotePrintMode::AtEnd) {
+        page.note_print_mode = None;
+    }
+    format!("{page:?}")
+}
+
+/// A length in inches as XML.
+fn inch(v: f32) -> String {
+    format!("{v}in")
+}
+
+/// `style:page-layout`: the paper and its orientation, the margins (the page's top and bottom
+/// are the header and footer distances; the body starts after the header and footer areas), the
+/// scale or fit, the centring, the print options and the page order.
+fn layout_xml(name: &str, p: &PrintSettings) -> String {
+    let (pw, ph) = paper::size_pt(&p.paper).or_else(|| paper::size_pt("Letter")).unwrap_or((612.0, 792.0));
+    let landscape = p.orientation == Orientation::Landscape;
+    let (w, h) = if landscape { (ph, pw) } else { (pw, ph) };
+    let m = p.margins;
+    let scale = match p.fit_to {
+        Some((wide, tall)) => {
+            let wide = if wide > 0 { format!(" style:scale-to-X=\"{wide}\"") } else { String::new() };
+            let tall = if tall > 0 { format!(" style:scale-to-Y=\"{tall}\"") } else { String::new() };
+            format!("{wide}{tall}")
+        }
+        None => format!(" style:scale-to=\"{}%\"", p.scale),
+    };
+    let centring = match (p.center_h, p.center_v) {
+        (true, true) => " style:table-centering=\"both\"",
+        (true, false) => " style:table-centering=\"horizontal\"",
+        (false, true) => " style:table-centering=\"vertical\"",
+        (false, false) => "",
+    };
+    let mut print = String::from("charts drawings objects zero-values");
+    if p.gridlines {
+        print.push_str(" grid");
+    }
+    if p.headings {
+        print.push_str(" headers");
+    }
+    if p.note_print_mode == Some(NotePrintMode::AsDisplayed) {
+        print.push_str(" annotations");
+    }
+    let order = match p.page_order {
+        PageOrder::DownThenOver => "ttb",
+        PageOrder::OverThenDown => "ltr",
+    };
+    let first = p.first_page_number.map_or_else(|| "continue".to_string(), |n| n.to_string());
+    let orientation = if landscape { "landscape" } else { "portrait" };
+    // The header's minimum height is the whole header area (the top margin less the header distance).
+    // LibreOffice places the body after the header's line and the gap below it, so the gap is the
+    // area less that line. Its footer places the bottom margin after the gap alone, so the footer's
+    // gap is the whole footer area (measured on this build; LibreOffice's own files differ).
+    let header_min = (m[2] - m[4]).max(0.0);
+    let footer_min = (m[3] - m[5]).max(0.0);
+    let header_gap = (header_min - LINE_IN).max(0.0);
+    let footer_gap = footer_min;
+    format!(
+        "<style:page-layout style:name=\"{name}\"><style:page-layout-properties fo:page-width=\"{w}\" fo:page-height=\"{h}\" \
+         style:print-orientation=\"{orientation}\" fo:margin-top=\"{top}\" fo:margin-bottom=\"{bottom}\" fo:margin-left=\"{left}\" \
+         fo:margin-right=\"{right}\" style:print-page-order=\"{order}\" style:first-page-number=\"{first}\"{scale}{centring} style:print=\"{print}\"/>\
+         <style:header-style><style:header-footer-properties fo:min-height=\"{hmin}\" fo:margin-left=\"0in\" fo:margin-right=\"0in\" fo:margin-bottom=\"{hgap}\"/></style:header-style>\
+         <style:footer-style><style:header-footer-properties fo:min-height=\"{fmin}\" fo:margin-left=\"0in\" fo:margin-right=\"0in\" fo:margin-top=\"{fgap}\"/></style:footer-style>\
+         </style:page-layout>",
+        w = inch(w / 72.0),
+        h = inch(h / 72.0),
+        top = inch(m[4]),
+        bottom = inch(m[5]),
+        left = inch(m[0]),
+        right = inch(m[1]),
+        hmin = inch(header_min),
+        fmin = inch(footer_min),
+        hgap = inch(header_gap),
+        fgap = inch(footer_gap),
+    )
+}
+
+/// `style:master-page`: the header and the footer, each with its first-page and even-page
+/// variants, which are hidden unless the settings use them. A header or footer that is empty is
+/// still written, so the distance it keeps survives the file.
+fn master_xml(name: &str, layout: &str, p: &PrintSettings, autos: &mut Autos, losses: &mut Losses) -> String {
+    let part = |tag: &str, shown: bool, text: &str, autos: &mut Autos, losses: &mut Losses| {
+        if shown { format!("<{tag}>{}</{tag}>", body(text, autos, losses)) } else { format!("<{tag} style:display=\"false\"/>") }
+    };
+    let mut out = format!("<style:master-page style:name=\"{name}\" style:page-layout-name=\"{layout}\">");
+    out.push_str(&part("style:header", true, &p.header, autos, losses));
+    out.push_str(&part("style:header-left", p.different_odd_even, &p.even_header, autos, losses));
+    out.push_str(&part("style:header-first", p.different_first, &p.first_header, autos, losses));
+    out.push_str(&part("style:footer", true, &p.footer, autos, losses));
+    out.push_str(&part("style:footer-left", p.different_odd_even, &p.even_footer, autos, losses));
+    out.push_str(&part("style:footer-first", p.different_first, &p.first_footer, autos, losses));
+    out.push_str("</style:master-page>");
+    out
+}
+
+/// The content of a header or footer: its left, centre and right regions, or an empty paragraph.
+fn body(text: &str, autos: &mut Autos, losses: &mut Losses) -> String {
+    const REGIONS: [&str; 3] = ["style:region-left", "style:region-center", "style:region-right"];
+    let sections = parse(text, autos, losses);
+    let mut out = String::new();
+    for (tag, paras) in REGIONS.iter().zip(sections) {
+        if !paras.is_empty() {
+            out.push_str(&format!("<{tag}>{}</{tag}>", paras.concat()));
+        }
+    }
+    if out.is_empty() { "<text:p/>".to_string() } else { out }
+}
+
+/// The font state an Excel code sets, which the runs that follow take.
+#[derive(Clone, Default)]
+struct Run {
+    name: Option<String>,
+    size: Option<f32>,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    color: Option<u32>,
+}
+
+/// Reads Excel's header and footer codes into the paragraphs of each section: left, centre (where
+/// text with no section code goes) and right.
+fn parse(text: &str, autos: &mut Autos, losses: &mut Losses) -> [Vec<String>; 3] {
+    let mut p = Parser { section: 1, sections: Default::default(), para: String::new(), text: String::new(), run: Run::default(), autos, losses };
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' => {
+                p.flush();
+                p.end_paragraph(true);
+            }
+            '&' => p.code(&mut chars),
+            _ => p.text.push(c),
+        }
+    }
+    p.flush();
+    p.end_paragraph(false);
+    p.sections
+}
+
+struct Parser<'a> {
+    /// The section being filled: 0 left, 1 centre, 2 right.
+    section: usize,
+    sections: [Vec<String>; 3],
+    /// The XML of the paragraph being filled.
+    para: String,
+    /// Literal text not yet written, in the current run.
+    text: String,
+    run: Run,
+    autos: &'a mut Autos,
+    losses: &'a mut Losses,
+}
+
+impl Parser<'_> {
+    /// Writes the pending literal text into the paragraph, in the current run.
+    fn flush(&mut self) {
+        if !self.text.is_empty() {
+            let xml = inline_text(&self.text);
+            self.text.clear();
+            let styled = self.span(&xml);
+            self.para.push_str(&styled);
+        }
+    }
+
+    /// The XML of `inner` in the current run: a text span when the run states a format.
+    fn span(&mut self, inner: &str) -> String {
+        let run = &self.run;
+        if run.name.is_none() && run.size.is_none() && !run.bold && !run.italic && !run.underline && run.color.is_none() {
+            return inner.to_string();
+        }
+        let font = Font {
+            name: run.name.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()),
+            size: run.size.unwrap_or(DEFAULT_FONT_SIZE),
+            bold: run.bold,
+            italic: run.italic,
+            underline: if run.underline { Underline::Single } else { Underline::None },
+            color: run.color.map_or(Color::Auto, Color::Rgb),
+            ..Font::default()
+        };
+        let style = self.autos.run(&font);
+        format!("<text:span text:style-name=\"{style}\">{inner}</text:span>")
+    }
+
+    /// Closes the current paragraph into its section. An empty one is written only when `force`.
+    fn end_paragraph(&mut self, force: bool) {
+        if force || !self.para.is_empty() {
+            let para = std::mem::take(&mut self.para);
+            self.sections[self.section].push(format!("<text:p>{para}</text:p>"));
+        }
+    }
+
+    /// The code after an `&`: a section, a field, a format or a literal `&`.
+    fn code(&mut self, chars: &mut Peekable<Chars<'_>>) {
+        let Some(c) = chars.next() else { return };
+        // Text written so far keeps the run it was typed in: a code that changes the run or the
+        // section ends it first.
+        if c != '&' {
+            self.flush();
+        }
+        match c {
+            '&' => self.text.push('&'),
+            'L' | 'C' | 'R' => {
+                self.flush();
+                self.end_paragraph(false);
+                self.section = match c {
+                    'L' => 0,
+                    'C' => 1,
+                    _ => 2,
+                };
+            }
+            'P' | 'N' | 'D' | 'T' | 'A' | 'F' | 'Z' => {
+                self.flush();
+                let field = match c {
+                    'P' => "<text:page-number>1</text:page-number>".to_string(),
+                    'N' => "<text:page-count>1</text:page-count>".to_string(),
+                    'D' => "<text:date>00/00/0000</text:date>".to_string(),
+                    'T' => "<text:time>00:00:00</text:time>".to_string(),
+                    'A' => "<text:sheet-name>???</text:sheet-name>".to_string(),
+                    'F' => "<text:file-name text:display=\"name-and-extension\">???</text:file-name>".to_string(),
+                    _ => "<text:file-name text:display=\"full\">???</text:file-name>".to_string(),
+                };
+                let styled = self.span(&field);
+                self.para.push_str(&styled);
+            }
+            'B' => self.run.bold = !self.run.bold,
+            'I' => self.run.italic = !self.run.italic,
+            'U' | 'E' => self.run.underline = !self.run.underline,
+            '"' => {
+                let spec: String = chars.by_ref().take_while(|&x| x != '"').collect();
+                let (name, style) = spec.split_once(',').unwrap_or((spec.as_str(), ""));
+                if !name.is_empty() {
+                    self.run.name = Some(name.to_string());
+                }
+                if !style.is_empty() {
+                    self.run.bold = style.contains("Bold");
+                    self.run.italic = style.contains("Italic");
+                }
+            }
+            '0'..='9' => {
+                let mut digits = String::from(c);
+                while digits.len() < 3 && chars.peek().is_some_and(|d| d.is_ascii_digit()) {
+                    digits.extend(chars.next());
+                }
+                self.run.size = digits.parse::<f32>().ok().filter(|s| *s >= 1.0);
+            }
+            'K' => {
+                let mut hex = String::new();
+                while hex.len() < 6 && chars.peek().is_some_and(|d| d.is_ascii_hexdigit()) {
+                    hex.extend(chars.next());
+                }
+                self.run.color = u32::from_str_radix(&hex, 16).ok().filter(|_| hex.len() == 6);
+            }
+            'G' => {
+                self.losses.features.insert("pictures in headers and footers");
+            }
+            'S' | 'X' | 'Y' | 'O' | 'H' => {
+                self.losses.features.insert("text effects in headers and footers (strikethrough, super- and subscript, outline, shadow)");
+            }
+            // A code this writer does not know writes nothing, as Excel ignores it.
+            _ => {}
+        }
+    }
+}
+
+/// The `table:print-ranges` attribute of a sheet's print area (one range, as the model holds one),
+/// or nothing when the sheet has none.
+pub(super) fn print_ranges_attr(sheet: &str, area: Option<RangeRef>) -> String {
+    let Some(area) = area else { return String::new() };
+    let name =
+        if sheet.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { sheet.to_string() } else { format!("'{}'", sheet.replace('\'', "''")) };
+    let text = format!("{name}.{}:{name}.{}", area.start.a1(), area.end.a1());
+    format!(" table:print-ranges=\"{}\"", craft_xml::esc_attr(&text))
+}

@@ -11,6 +11,7 @@ mod content;
 mod formula;
 mod numfmt;
 mod objects;
+mod print;
 mod shape;
 mod styles;
 mod text;
@@ -49,6 +50,8 @@ pub(super) struct Ctx<'a> {
     parts: objects::Parts,
     /// The `draw:z-index` of each object of the sheet being written (see `objects::ZOrder`).
     z_order: Arc<objects::ZOrder>,
+    /// The master pages of the workbook, and the page layouts and header and footer styles they use.
+    pages: print::Pages,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -77,15 +80,18 @@ pub fn write_ods(wb: &Workbook) -> Result<Vec<u8>, IoError> {
 /// The workbook as the bytes of an `.ods` file, with the text of each cell taken from `text`
 /// (the program's display), and the warnings naming what the file does not hold.
 pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String) -> Result<(Vec<u8>, Vec<String>), IoError> {
+    let mut losses = Losses::default();
+    let pages = print::Pages::of(wb, &mut losses);
     let mut ctx = Ctx {
         wb,
         text,
         autos: styles::Autos::default(),
-        losses: Losses::default(),
+        losses,
         validations_written: BTreeSet::new(),
         cell_validation: BTreeMap::new(),
         parts: objects::Parts::default(),
         z_order: Arc::default(),
+        pages,
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);
@@ -96,7 +102,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
-    pkg.file("styles.xml", "text/xml", styles_xml().as_bytes());
+    pkg.file("styles.xml", "text/xml", styles_xml(&ctx.pages).as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta_xml(wb).as_bytes());
     for (path, (media, data)) in &ctx.parts.pictures {
@@ -138,24 +144,26 @@ fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
 }
 
 /// `styles.xml`: the default cell style (the one the cells without a style of their own take), the
-/// page layout, and the master page the sheets name.
-fn styles_xml() -> String {
+/// page layouts and master pages of the sheets, and the text styles of their headers and footers.
+fn styles_xml(pages: &print::Pages) -> String {
+    let fonts: String = pages.autos.fonts.iter().filter(|f| f.as_str() != DEFAULT_FONT).map(|f| font_face(f)).collect();
     format!(
         "{XML_DECL}<office:document-styles{ns} office:version=\"1.3\">\
-         <office:font-face-decls>{face}</office:font-face-decls>\
+         <office:font-face-decls>{face}{fonts}</office:font-face-decls>\
          <office:styles>\
          <style:default-style style:family=\"table-cell\"><style:text-properties style:font-name=\"{font}\" fo:font-size=\"{size}pt\"/></style:default-style>\
          <style:style style:name=\"Default\" style:family=\"table-cell\"/>\
          </office:styles>\
-         <office:automatic-styles>\
-         <style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"21cm\" fo:page-height=\"29.7cm\" style:print-orientation=\"portrait\" fo:margin-top=\"2cm\" fo:margin-bottom=\"2cm\" fo:margin-left=\"2cm\" fo:margin-right=\"2cm\"/></style:page-layout>\
-         </office:automatic-styles>\
-         <office:master-styles><style:master-page style:name=\"Default\" style:page-layout-name=\"pm1\"/></office:master-styles>\
+         <office:automatic-styles>{layouts}{autos}</office:automatic-styles>\
+         <office:master-styles>{masters}</office:master-styles>\
          </office:document-styles>",
         ns = namespaces(),
         face = font_face(DEFAULT_FONT),
         font = esc_attr(DEFAULT_FONT),
         size = DEFAULT_FONT_SIZE,
+        layouts = pages.layouts_xml(),
+        autos = pages.autos.xml(),
+        masters = pages.masters_xml(),
     )
 }
 

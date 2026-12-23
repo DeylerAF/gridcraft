@@ -5,13 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use craft_xml::esc_attr;
-use gridcraft_core::{CellRef, Value};
+use gridcraft_core::{CellRef, MAX_ROWS, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
 
 use super::formula;
 use super::numfmt::ValueKind;
 use super::objects;
+use super::print;
 use super::text::esc_attr_counted;
 use super::text::{paragraphs, styled_paragraphs};
 use super::validation;
@@ -31,11 +32,12 @@ enum Slot<'a> {
     Covered,
 }
 
-/// One row of the sheet's output: its XML, its outline level and whether it is hidden. A run of
-/// identical rows (blank rows are level 0 and shown) is one item with a repeat count.
+/// One row of the sheet's output: its XML, its outline level, whether it is hidden and whether it is one
+/// of the repeated rows. A run of identical rows (blank rows are level 0 and shown) is one item with a repeat count.
 struct Item {
     level: u8,
     hidden: bool,
+    header: bool,
     xml: String,
     repeat: u32,
 }
@@ -55,10 +57,13 @@ impl Item {
 pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let wb = ctx.wb;
     let mut out = String::new();
-    let style = table_style(ctx, sheet);
+    let master = ctx.pages.master_name(&sheet.print).to_string();
+    let style = table_style(ctx, sheet, &master);
     let protected = if sheet.protection.is_some() { " table:protected=\"true\"" } else { "" };
     let name = esc_attr_counted(&sheet.name, &mut ctx.losses.text);
-    out.push_str(&format!("<table:table table:name=\"{}\"{}{}>", name, style_attr(style.as_deref()), protected));
+    let print_ranges = print::print_ranges_attr(&sheet.name, sheet.print.print_area);
+    let printed = if sheet.print.excluded { " table:print=\"false\"" } else { "" };
+    out.push_str(&format!("<table:table table:name=\"{}\"{}{}{}{}>", name, style_attr(style.as_deref()), print_ranges, printed, protected));
     let names = named_expressions(ctx, wb, |n| n.scope == Some(index));
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
@@ -75,8 +80,9 @@ fn style_attr(name: Option<&str>) -> String {
     name.map_or(String::new(), |n| format!(" table:style-name=\"{}\"", esc_attr(n)))
 }
 
-/// The table style of a sheet: its tab colour, direction and visibility, when any is set.
-fn table_style(ctx: &mut Ctx, sheet: &Sheet) -> Option<String> {
+/// The table style of a sheet: its tab colour, direction and visibility, and the master page it names
+/// (the default one needs no style when the table has nothing else to say).
+fn table_style(ctx: &mut Ctx, sheet: &Sheet, master: &str) -> Option<String> {
     let mut props = String::new();
     if sheet.visibility != Visibility::Visible {
         props.push_str(" table:display=\"false\"");
@@ -90,11 +96,12 @@ fn table_style(ctx: &mut Ctx, sheet: &Sheet) -> Option<String> {
     if let Some(gridcraft_model::Color::Rgb(c)) = sheet.tab_color {
         props.push_str(&format!(" table:tab-color=\"#{c:06x}\""));
     }
-    if props.is_empty() {
+    if props.is_empty() && master == print::DEFAULT_MASTER {
         return None;
     }
     let body = format!("<style:table-properties{props}/>");
-    Some(ctx.autos.style("table", "", " style:master-page-name=\"Default\"", &body))
+    let attrs = format!(" style:master-page-name=\"{}\"", esc_attr(master));
+    Some(ctx.autos.style("table", "", &attrs, &body))
 }
 
 /// The `table:named-expressions` of the names `keep` selects; empty when none is kept.
@@ -178,24 +185,43 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u3
 fn last_column(sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, Slot<'_>>>) -> u32 {
     let from_cols = sheet.cols.keys().next_back().copied().unwrap_or(0);
     let from_cells = rows.values().filter_map(|r| r.keys().next_back().copied()).max().unwrap_or(0);
-    (from_cols.max(from_cells) + 1).min(MAX_COLS)
+    // A page break before a column with no cells still needs that column in the table.
+    let from_breaks = sheet.print.col_breaks.iter().copied().filter(|&c| c > 0 && c < MAX_COLS).max().unwrap_or(0);
+    (from_cols.max(from_cells).max(from_breaks) + 1).min(MAX_COLS)
 }
 
-/// The `table:table-column` elements that cover columns `0..end`, one per run of equal columns.
+/// The `table:table-column` elements that cover columns `0..end`, one per run of equal columns. The
+/// repeated columns sit in a `table:table-header-columns` element, and a column that starts a page
+/// has a style that says so.
 fn columns(ctx: &mut Ctx, sheet: &Sheet, end: u32) -> String {
+    let title = top_titles(sheet.print.title_cols, &mut ctx.losses);
+    let breaks: BTreeSet<u32> = sheet.print.col_breaks.iter().copied().filter(|&c| c > 0 && c < MAX_COLS).collect();
+    let is_title = |c: u32| title.is_some_and(|(a, b)| (a..=b).contains(&c));
+    let is_break = |c: u32| breaks.contains(&c);
     let mut out = String::new();
+    let mut in_header = false;
     let mut col = 0;
     while col < end {
-        let key = column_key(sheet.cols.get(&col));
+        let key = (column_key(sheet.cols.get(&col)), is_title(col), is_break(col));
         let mut next = col + 1;
-        while next < end && column_key(sheet.cols.get(&next)) == key {
+        while next < end && (column_key(sheet.cols.get(&next)), is_title(next), is_break(next)) == key {
             next += 1;
         }
         let repeat = next - col;
+        if key.1 != in_header {
+            out.push_str(if key.1 { "<table:table-header-columns>" } else { "</table:table-header-columns>" });
+            in_header = key.1;
+        }
         let mut attrs = String::new();
+        let mut props = String::new();
         if let Some(width) = sheet.cols.get(&col).and_then(|l| l.size).filter(|w| w.is_finite()) {
-            let body = format!("<style:table-column-properties style:column-width=\"{}\"/>", pt(width));
-            let name = ctx.autos.style("table-column", "", "", &body);
+            props.push_str(&format!(" style:column-width=\"{}\"", pt(width)));
+        }
+        if key.2 {
+            props.push_str(" fo:break-before=\"page\"");
+        }
+        if !props.is_empty() {
+            let name = ctx.autos.style("table-column", "", "", &format!("<style:table-column-properties{props}/>"));
             attrs.push_str(&format!(" table:style-name=\"{name}\""));
         }
         if let Some(info) = sheet.cols.get(&col) {
@@ -213,6 +239,9 @@ fn columns(ctx: &mut Ctx, sheet: &Sheet, end: u32) -> String {
         out.push_str(&format!("<table:table-column{attrs}/>"));
         col = next;
     }
+    if in_header {
+        out.push_str("</table:table-header-columns>");
+    }
     out
 }
 
@@ -225,18 +254,30 @@ fn column_key(line: Option<&LineInfo>) -> (Option<u32>, bool, Option<StyleId>) {
 }
 
 /// The rows of a sheet as outline groups: each row, each run of blank rows, and the groups that
-/// hold the rows of a deeper outline level.
+/// hold the rows of a deeper outline level. The repeated rows sit in a `table:table-header-rows`
+/// element (a group cannot hold one, so a repeated row in a group is written as a plain row), and a
+/// row that starts a page has a style that says so.
 fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, Slot<'_>>>) -> String {
-    let all: BTreeSet<u32> = rows.keys().copied().chain(sheet.rows.keys().copied()).collect();
+    let title = top_titles(sheet.print.title_rows, &mut ctx.losses);
+    let is_title = |r: u32| title.is_some_and(|(a, b)| (a..=b).contains(&r));
+    let breaks: BTreeSet<u32> = sheet.print.row_breaks.iter().copied().filter(|&r| r > 0 && r < MAX_ROWS).collect();
+    let all: BTreeSet<u32> = rows.keys().copied().chain(sheet.rows.keys().copied()).chain(breaks.iter().copied()).collect();
     let mut items = Vec::new();
     let mut next = 0u32;
     for row in all {
         if row > next {
-            push_item(&mut items, 0, false, "<table:table-row/>".into(), row - next);
+            for (from, to) in split_at_title(next, row, title) {
+                push_item(&mut items, 0, false, "<table:table-row/>".into(), to - from, is_title(from));
+            }
         }
         let line = sheet.rows.get(&row);
-        let xml = row_xml(ctx, sheet, row, rows.get(&row), line);
-        push_item(&mut items, line.map_or(0, |l| l.outline), line.is_some_and(|l| l.hidden), xml, 1);
+        let level = line.map_or(0, |l| l.outline);
+        let header = is_title(row);
+        if header && level > 0 {
+            ctx.losses.features.insert("repeated rows inside an outline group (written as plain rows)");
+        }
+        let xml = row_xml(ctx, sheet, row, rows.get(&row), line, breaks.contains(&row));
+        push_item(&mut items, level, line.is_some_and(|l| l.hidden), xml, 1, header);
         next = row + 1;
     }
     let mut out = String::new();
@@ -244,21 +285,52 @@ fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, S
     out
 }
 
+/// The repeated rows or columns a file can hold: ODF repeats only those that start at the first row or
+/// column, so any other block stays in the model and is named as left out.
+fn top_titles(title: Option<(u32, u32)>, losses: &mut Losses) -> Option<(u32, u32)> {
+    match title {
+        Some((0, last)) => Some((0, last)),
+        Some(_) => {
+            losses.features.insert("repeated rows or columns that do not start at the first row or column");
+            None
+        }
+        None => None,
+    }
+}
+
+/// The span `from..to` cut where the repeated rows (`title`, first and last row) begin and end, so
+/// each piece is either all repeated or none.
+fn split_at_title(from: u32, to: u32, title: Option<(u32, u32)>) -> Vec<(u32, u32)> {
+    let mut cuts = vec![from, to];
+    if let Some((a, b)) = title {
+        cuts.extend([a, b.saturating_add(1)].into_iter().filter(|&c| c > from && c < to));
+    }
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2).map(|w| (w[0], w[1])).collect()
+}
+
 /// Adds `count` rows of one shape to `items`, joined to the last item when it is the same row, so
 /// a sheet of a million equal rows is one element.
-fn push_item(items: &mut Vec<Item>, level: u8, hidden: bool, xml: String, count: u32) {
+fn push_item(items: &mut Vec<Item>, level: u8, hidden: bool, xml: String, count: u32, header: bool) {
     match items.last_mut() {
-        Some(last) if last.level == level && last.hidden == hidden && last.xml == xml => last.repeat += count,
-        _ => items.push(Item { level, hidden, xml, repeat: count }),
+        Some(last) if last.level == level && last.hidden == hidden && last.header == header && last.xml == xml => last.repeat += count,
+        _ => items.push(Item { level, hidden, header, xml, repeat: count }),
     }
 }
 
 /// Writes `items` with a group of depth `depth + 1` around each run of deeper rows. A group is
-/// written hidden when every row in it is, which is how the file collapses an outline.
+/// written hidden when every row in it is, which is how the file collapses an outline. At the top
+/// level the repeated rows are wrapped in a `table:table-header-rows` element.
 fn grouped(items: &[Item], depth: u8, out: &mut String) {
     let mut i = 0;
+    let mut in_header = false;
     while i < items.len() {
         if items[i].level > depth {
+            if in_header {
+                out.push_str("</table:table-header-rows>");
+                in_header = false;
+            }
             let end = items[i..].iter().position(|it| it.level <= depth).map_or(items.len(), |p| i + p);
             let all_hidden = items[i..end].iter().all(|it| it.hidden);
             let display = if all_hidden { " table:display=\"false\"" } else { "" };
@@ -267,21 +339,35 @@ fn grouped(items: &[Item], depth: u8, out: &mut String) {
             out.push_str("</table:table-row-group>");
             i = end;
         } else {
+            if depth == 0 && items[i].header != in_header {
+                out.push_str(if items[i].header { "<table:table-header-rows>" } else { "</table:table-header-rows>" });
+                in_header = items[i].header;
+            }
             items[i].write(out);
             i += 1;
         }
     }
+    if in_header {
+        out.push_str("</table:table-header-rows>");
+    }
 }
 
-/// One `table:table-row`: its height and visibility, and its cells.
-fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, Slot<'_>>>, line: Option<&LineInfo>) -> String {
+/// One `table:table-row`: its height and visibility, its cells, and the style that starts it on a new
+/// page when `breaks`.
+fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, Slot<'_>>>, line: Option<&LineInfo>, breaks: bool) -> String {
     let mut attrs = String::new();
+    let mut props = String::new();
+    if let Some((height, custom)) = line.and_then(|l| l.size.filter(|h| h.is_finite()).map(|h| (h, l.custom))) {
+        props.push_str(&format!(" style:row-height=\"{}\" style:use-optimal-row-height=\"{}\"", pt(height), !custom));
+    }
+    if breaks {
+        props.push_str(" fo:break-before=\"page\"");
+    }
+    if !props.is_empty() {
+        let name = ctx.autos.style("table-row", "", "", &format!("<style:table-row-properties{props}/>"));
+        attrs.push_str(&format!(" table:style-name=\"{name}\""));
+    }
     if let Some(l) = line {
-        if let Some(height) = l.size.filter(|h| h.is_finite()) {
-            let body = format!("<style:table-row-properties style:row-height=\"{}\" style:use-optimal-row-height=\"{}\"/>", pt(height), !l.custom);
-            let name = ctx.autos.style("table-row", "", "", &body);
-            attrs.push_str(&format!(" table:style-name=\"{name}\""));
-        }
         if l.hidden {
             attrs.push_str(" table:visibility=\"collapse\"");
         }
@@ -567,8 +653,26 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
         (!sheet.cond_formats.is_empty(), "conditional formats"),
         (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
-        (sheet.print != PrintSettings::default(), "print settings"),
         (view_options_set(sheet), "sheet view options"),
+    ];
+    for (present, what) in kinds {
+        if present {
+            losses.features.insert(what);
+        }
+    }
+    print_losses(&sheet.print, losses);
+}
+
+/// The print settings the file cannot hold, one name each. The page setup, the print area, the
+/// repeated rows and columns, the breaks and whether the sheet prints are written.
+fn print_losses(print: &PrintSettings, losses: &mut Losses) {
+    let kinds = [
+        (print.draft, "draft printing"),
+        (print.black_and_white == Some(true), "black-and-white printing"),
+        (print.error_print_mode.is_some_and(|m| m != gridcraft_model::ErrorPrintMode::Displayed), "error display when printing"),
+        (print.note_print_mode == Some(gridcraft_model::NotePrintMode::AtEnd), "notes printed at the end of the sheet"),
+        (!print.hf_scale_with_doc, "headers and footers that do not scale with the document"),
+        (!print.hf_align_with_margins, "headers and footers not aligned with the margins"),
     ];
     for (present, what) in kinds {
         if present {
