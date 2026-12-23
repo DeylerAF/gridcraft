@@ -1,0 +1,299 @@
+//! Typing in a region: text entered as the person writes it (`regional: true`), the text the grid
+//! shows for editing, and the regional clipboard and CSV. Every region the tests use is one the
+//! person can set; the file keeps en-US for everything else.
+
+use gridcraft_core::date::{DateSystem, serial_from_ymd};
+use gridcraft_core::{CellRef, Region, Value, region};
+use gridcraft_engine::Session;
+use gridcraft_engine::io::{CsvRead, base64_encode, csv_regional_bytes, open_bytes_csv};
+use gridcraft_model::features::CfRule;
+use serde_json::json;
+
+/// The regions a person types numbers in: point and comma decimal marks, a space group, and the
+/// Americas' Spanish.
+const REGIONS: [&str; 7] = ["en-US", "es-ES", "es-MX", "es-CR", "de-DE", "fr-FR", "pt-BR"];
+
+fn session(tag: &str) -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_region(tag).unwrap();
+    s
+}
+
+fn value(s: &Session, a: &str) -> Value {
+    let d = s.doc().unwrap();
+    d.wb.active().unwrap().value(CellRef::parse(a).unwrap())
+}
+
+fn number(s: &Session, a: &str) -> f64 {
+    match value(s, a) {
+        Value::Number(n) => n,
+        other => panic!("{a} should hold a number, found {other:?}"),
+    }
+}
+
+fn formula_text(s: &Session, a: &str) -> Option<String> {
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    sh.cell(CellRef::parse(a).unwrap()).and_then(|c| c.formula.as_ref()).map(|f| f.text.to_string())
+}
+
+fn region_of(tag: &str) -> &'static Region {
+    region::find(tag).unwrap()
+}
+
+#[test]
+fn typed_numbers_and_dates_are_read_in_the_region_when_asked() {
+    let mut s = session("es-ES");
+    s.execute("cell.set", json!({"cell": "A1", "input": "1,5", "regional": true})).unwrap();
+    assert_eq!(number(&s, "A1"), 1.5);
+    s.execute("cell.set", json!({"cell": "A2", "input": "1.234,5", "regional": true})).unwrap();
+    assert_eq!(number(&s, "A2"), 1234.5);
+    s.execute("cell.set", json!({"cell": "A3", "input": "-1.234,5", "regional": true})).unwrap();
+    assert_eq!(number(&s, "A3"), -1234.5);
+
+    // Without the flag the same text is read en-US: a point is the decimal mark.
+    s.execute("cell.set", json!({"cell": "B1", "input": "1,5"})).unwrap();
+    assert_ne!(value(&s, "B1"), Value::Number(1.5));
+    s.execute("cell.set", json!({"cell": "B2", "input": "1.5"})).unwrap();
+    assert_eq!(number(&s, "B2"), 1.5);
+
+    let mut mx = session("es-MX");
+    mx.execute("cell.set", json!({"cell": "A1", "input": "1,234.5", "regional": true})).unwrap();
+    assert_eq!(number(&mx, "A1"), 1234.5);
+
+    let mut cr = session("es-CR");
+    cr.execute("cell.set", json!({"cell": "A1", "input": "1\u{a0}234,5", "regional": true})).unwrap();
+    assert_eq!(number(&cr, "A1"), 1234.5);
+
+    let serial = serial_from_ymd(DateSystem::D1900, 2026, 9, 25).unwrap();
+    let mut de = session("de-DE");
+    de.execute("cell.set", json!({"cell": "A1", "input": "25.09.2026", "regional": true})).unwrap();
+    assert_eq!(number(&de, "A1"), serial);
+    let mut fr = session("fr-FR");
+    fr.execute("cell.set", json!({"cell": "A1", "input": "25/09/2026", "regional": true})).unwrap();
+    assert_eq!(number(&fr, "A1"), serial);
+
+    let mut pt = session("pt-BR");
+    pt.execute("cell.set", json!({"cell": "A1", "input": "1.234,5", "regional": true})).unwrap();
+    assert_eq!(number(&pt, "A1"), 1234.5);
+}
+
+#[test]
+fn typed_formulas_are_read_in_the_region_syntax() {
+    // Function names stay English in every region; the separators and the decimal mark are the region's.
+    let cases = [("es-ES", "=SUM(1,5;A1)"), ("de-DE", "=SUM(1,5;A1)"), ("fr-FR", "=SUM(1,5;A1)"), ("en-US", "=SUM(1.5,A1)")];
+    for (tag, input) in cases {
+        let mut s = session(tag);
+        s.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": input, "regional": true})).unwrap();
+        assert_eq!(number(&s, "B1"), 3.5, "{tag}: {input}");
+        let text = formula_text(&s, "B1").unwrap();
+        assert_eq!(text, "SUM(1.5,A1)", "{tag}: the formula is stored in the file's en-US syntax");
+    }
+}
+
+#[test]
+fn a_formula_that_does_not_read_in_the_region_is_refused() {
+    let mut s = session("es-ES");
+    // A point is no decimal mark here (`1.500` is 1500), so the formula is refused, not guessed.
+    assert!(s.execute("cell.set", json!({"cell": "A1", "input": "=1.5+2", "regional": true})).is_err());
+}
+
+#[test]
+fn range_set_values_and_fill_read_regional_text() {
+    let mut s = session("es-ES");
+    s.execute("range.setValues", json!({"range": "A1", "values": [["1,5", "2,25"]], "regional": true})).unwrap();
+    assert_eq!(number(&s, "A1"), 1.5);
+    assert_eq!(number(&s, "B1"), 2.25);
+
+    s.execute("range.fill", json!({"range": "C1:C3", "input": "1,5", "regional": true})).unwrap();
+    for a in ["C1", "C2", "C3"] {
+        assert_eq!(number(&s, a), 1.5, "{a}");
+    }
+
+    s.execute("range.setValues", json!({"range": "D1", "values": [["1,5"]]})).unwrap();
+    assert_ne!(value(&s, "D1"), Value::Number(1.5), "without the flag the text is read en-US");
+}
+
+#[test]
+fn replace_finds_and_writes_what_the_region_shows() {
+    let mut s = session("es-ES");
+    s.execute("cell.set", json!({"cell": "A1", "input": "1,5", "regional": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "3"})).unwrap();
+    s.execute("edit.replace", json!({"what": "1,5", "with": "2,5", "regional": true, "within": "sheet"})).unwrap();
+    assert_eq!(number(&s, "A1"), 2.5);
+    assert_eq!(number(&s, "A2"), 3.0);
+}
+
+#[test]
+fn validation_and_conditional_formats_read_their_values_in_the_region() {
+    let mut s = session("es-ES");
+    s.execute("data.validation", json!({"range": "A1:A3", "type": "decimal", "operator": "greater", "formula1": "1,5", "regional": true})).unwrap();
+    s.execute("data.validation", json!({"range": "B1:B3", "type": "custom", "formula1": "=B1>0,5", "regional": true})).unwrap();
+    {
+        let d = s.doc().unwrap();
+        let sh = d.wb.active().unwrap();
+        let dv = &sh.validations[0];
+        assert_eq!(dv.f1, "1.5");
+        assert_eq!(sh.validations[1].f1, "B1>0.5");
+    }
+
+    s.execute(
+        "home.conditionalFormat",
+        json!({"range": "A1:A3", "rule": {"type": "cellIs", "operator": "greater", "value": "1,5", "preset": "lightRedFill", "regional": true}}),
+    )
+    .unwrap();
+    s.execute(
+        "home.conditionalFormat",
+        json!({"range": "B1:B3", "rule": {"type": "expression", "formula": "=B1>0,5", "preset": "lightRedFill", "regional": true}}),
+    )
+    .unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let rules: Vec<&CfRule> = sh.cond_formats.iter().map(|c| &c.rule).collect();
+    assert!(rules.iter().any(|r| matches!(r, CfRule::CellIs { a, .. } if a == "1.5")), "the cell-is value is stored as 1.5: {rules:?}");
+    assert!(
+        rules.iter().any(|r| matches!(r, CfRule::Expression { formula, .. } if formula == "B1>0.5")),
+        "the expression is stored in en-US: {rules:?}"
+    );
+}
+
+#[test]
+fn filter_custom_values_are_compared_as_the_region_reads_them() {
+    let mut s = session("es-ES");
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1], [2], [3]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:A4"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "custom": {"op": ">", "value": "1,5"}, "regional": true})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let hidden: Vec<u32> = (1..4u32).filter(|r| sh.rows.get(r).is_some_and(|i| i.hidden)).collect();
+    assert_eq!(hidden, vec![1], "only the 1 is not greater than 1,5");
+}
+
+#[test]
+fn committing_the_edit_text_gives_the_same_cell_in_every_region() {
+    let samples = [
+        ("number", "1.5"),
+        ("negative", "-1234.5678"),
+        ("long decimal", "0.333333333333333"),
+        ("big", "1234567.891"),
+        ("small", "0.000123"),
+        ("percent", "7%"),
+        ("percent over 100", "150%"),
+        ("date", "2026-09-25"),
+        ("time", "14:30"),
+        ("boolean", "TRUE"),
+        ("number-like text", "'007"),
+        ("decimal-like text", "'1,5"),
+        ("formula", "=1.5*2"),
+    ];
+    for tag in REGIONS {
+        for (kind, input) in samples {
+            let mut s = session(tag);
+            s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+            let before = snapshot(&s, "A1");
+            let text = {
+                let d = s.doc().unwrap();
+                let sh = d.wb.active().unwrap();
+                gridcraft_engine::display::edit_text_in(&d.wb, sh, CellRef::parse("A1").unwrap(), region_of(tag))
+            };
+            s.execute("cell.set", json!({"cell": "A1", "input": text, "regional": true})).unwrap();
+            assert_eq!(snapshot(&s, "A1"), before, "{tag} {kind}: committed {text:?}");
+        }
+    }
+}
+
+/// A cell's value, formula text and number format code, for comparing before and after a commit.
+fn snapshot(s: &Session, a: &str) -> (Value, Option<String>, String) {
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let c = CellRef::parse(a).unwrap();
+    let code = d.wb.styles.get(sh.style_id(c)).num_fmt.as_str().to_string();
+    (sh.value(c), formula_text(s, a), code)
+}
+
+#[test]
+fn a_mixed_region_takes_each_part_from_its_own_region() {
+    let mixed: &'static Region = Box::leak(Box::new(Region::mixed(region_of("es-ES"), region_of("en-US"), region_of("en-US"))));
+    let mut s = Session::new();
+    s.new_workbook();
+    s.set_region_override(mixed);
+    s.execute("cell.set", json!({"cell": "A1", "input": "1,5", "regional": true})).unwrap();
+    assert_eq!(number(&s, "A1"), 1.5, "the numbers follow the first region");
+    s.execute("cell.set", json!({"cell": "A2", "input": "09/25/2026", "regional": true})).unwrap();
+    assert_eq!(number(&s, "A2"), serial_from_ymd(DateSystem::D1900, 2026, 9, 25).unwrap(), "the dates follow the second");
+}
+
+#[test]
+fn copy_text_in_the_region_and_paste_takes_its_own_copy_back() {
+    let mut s = session("es-ES");
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2.5]]})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "=A1*3"})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A2", "regional": true})).unwrap();
+    // The copy's text ends with a line break, as the default copy does.
+    let text = copied["text"].as_str().unwrap().trim_end().to_string();
+    assert_eq!(text, "7,5", "the text reads in the region");
+    s.execute("edit.paste", json!({"at": "A5", "text": text})).unwrap();
+    assert!(formula_text(&s, "A5").is_some(), "the internal copy is pasted, not its text");
+}
+
+#[test]
+fn the_default_copy_text_stays_en_us() {
+    let mut s = session("es-ES");
+    s.execute("range.setValues", json!({"range": "A1", "values": [[2.5]]})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    assert_eq!(copied["text"].as_str().map(str::trim_end), Some("2.5"));
+}
+
+#[test]
+fn csv_written_in_the_region_reads_back_with_its_numbers() {
+    let mut s = session("es-ES");
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a", "b"], [1.5, 2.25]]})).unwrap();
+    let d = s.doc().unwrap();
+    let bytes = csv_regional_bytes(&d.wb, false, region_of("es-ES")).unwrap();
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    assert!(text.contains("1,5;2,25"), "{text:?}");
+
+    let (wb, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead { as_text: false, region: Some(region_of("es-ES")) }).unwrap();
+    let sh = wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(1.5));
+    assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(2.25));
+
+    let (en, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead::default()).unwrap();
+    assert_ne!(en.active().unwrap().value(CellRef::parse("A2").unwrap()), Value::Number(1.5), "the default reads en-US");
+}
+
+#[test]
+fn a_regional_file_opens_with_its_numbers_through_file_open() {
+    let bytes = b"a;b\n1,5;2,25\n".to_vec();
+    let mut s = session("es-ES");
+    s.execute("file.open", json!({"name": "regional.csv", "base64": base64_encode(&bytes), "csvRegional": true})).unwrap();
+    assert_eq!(number(&s, "A2"), 1.5);
+    assert_eq!(number(&s, "B2"), 2.25);
+}
+
+#[test]
+fn the_currency_preset_follows_the_chosen_region() {
+    let mut s = session("es-ES");
+    s.execute("home.numberFormat", json!({"range": "A1", "format": "Currency"})).unwrap();
+    assert_eq!(snapshot(&s, "A1").2, region_of("es-ES").currency_format);
+
+    let mut plain = Session::new();
+    plain.new_workbook();
+    plain.execute("home.numberFormat", json!({"range": "A1", "format": "Currency"})).unwrap();
+    assert_eq!(snapshot(&plain, "A1").2, "\"$\"#,##0.00", "no region chosen: the built-in $ format");
+}
+
+#[test]
+fn the_accounting_preset_uses_the_chosen_regions_money_sign() {
+    let mut s = session("es-ES");
+    s.execute("home.accounting", json!({"range": "A1"})).unwrap();
+    assert!(snapshot(&s, "A1").2.contains('€'), "{}", snapshot(&s, "A1").2);
+
+    let mut plain = Session::new();
+    plain.new_workbook();
+    plain.execute("home.accounting", json!({"range": "A1"})).unwrap();
+    assert!(snapshot(&plain, "A1").2.contains('$'), "{}", snapshot(&plain, "A1").2);
+}
