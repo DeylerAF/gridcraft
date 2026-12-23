@@ -203,3 +203,71 @@ fn a_macro_from_a_file_asks_first_and_the_change_waits_for_the_answer() {
     assert_eq!(at(&s, "B1"), Value::Bool(true));
     assert_ne!(at(&s, "H1"), Value::Empty);
 }
+
+/// The link and the source of control `id` on sheet `sheet`.
+fn refs_of(s: &Session, sheet: usize, id: u64) -> (Option<String>, Option<String>) {
+    let c = s.doc().unwrap().wb.sheet(sheet).unwrap().controls.iter().find(|c| u64::from(c.id) == id).unwrap().clone();
+    (c.link, c.source)
+}
+
+/// The anchor cell of control `id` on sheet `sheet`.
+fn cell_of(s: &Session, sheet: usize, id: u64) -> String {
+    let c = s.doc().unwrap().wb.sheet(sheet).unwrap().controls.iter().find(|c| u64::from(c.id) == id).unwrap().clone();
+    c.anchor.cell.a1()
+}
+
+/// Choice controls follow their cells and sheets the way the older kinds do: insertions, a rename,
+/// a cut-move and a deletion that empties the source all update or refuse as they do for buttons.
+#[test]
+fn choice_controls_follow_their_cells_and_sheets_like_the_others() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    fruit(&mut s);
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let check = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    let list = id(&s.execute("insert.dropDownControl", json!({"at": "E2", "source": "Data!$A$1:$A$3", "link": "Data!$B$1"})).unwrap());
+
+    // Inserting a row on this sheet moves the check box's link; the drop-down's cells are on Data.
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(refs_of(&s, 0, check).0.as_deref(), Some("$B$2"));
+    assert_eq!(refs_of(&s, 0, list), (Some("Data!$B$1".to_string()), Some("Data!$A$1:$A$3".to_string())));
+
+    // Inserting a row on Data moves the drop-down's source and link.
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("home.insertRows", json!({"rows": "1:1"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    assert_eq!(refs_of(&s, 0, list), (Some("Data!$B$2".to_string()), Some("Data!$A$2:$A$4".to_string())));
+
+    // A rename of Data rewrites both references.
+    s.execute("sheet.rename", json!({"sheet": 1, "name": "Inputs"})).unwrap();
+    assert_eq!(refs_of(&s, 0, list), (Some("Inputs!$B$2".to_string()), Some("Inputs!$A$2:$A$4".to_string())));
+
+    // A cut-move of the check box's linked cell takes the link with it.
+    s.execute("edit.cut", json!({"range": "B2"})).unwrap();
+    s.execute("edit.paste", json!({"at": "G9"})).unwrap();
+    assert_eq!(refs_of(&s, 0, check).0.as_deref(), Some("$G$9"));
+
+    // Deleting the rows of the source leaves a reference that is no longer a range: the list is
+    // empty, and one undo brings the items back.
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("home.deleteRows", json!({"rows": "2:4"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let gone = refs_of(&s, 0, list).1.unwrap();
+    assert!(gone.contains("#REF!"), "{gone}");
+    assert_eq!(entry(&mut s, list)["count"], json!(0));
+    s.execute("edit.undo", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    assert_eq!(refs_of(&s, 0, list).1.as_deref(), Some("Inputs!$A$2:$A$4"));
+    assert_eq!(entry(&mut s, list)["count"], json!(3));
+
+    // Moving and deleting the check box are object commands, and undo brings a deleted one back.
+    s.execute("object.move", json!({"kind": "control", "id": check, "at": "H12"})).unwrap();
+    assert_eq!(cell_of(&s, 0, check), "H12");
+    let before = s.doc().unwrap().wb.sheet(0).unwrap().controls.len();
+    s.execute("object.delete", json!({"kind": "control", "id": check})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().controls.len(), before - 1);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().controls.len(), before);
+    assert_eq!(cell_of(&s, 0, check), "H12");
+}
