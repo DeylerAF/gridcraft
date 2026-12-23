@@ -11270,25 +11270,27 @@ fn html_copy_writes_a_css_gradient_over_the_solid_colour() {
     let html = copied["html"].as_str().expect("HTML copy");
     // OOXML 90 degrees runs top to bottom, which CSS calls 180 degrees.
     assert!(html.contains("background:#FF0000;background:linear-gradient(180deg,#FF0000 0%,#0000FF 100%);"), "{html}");
-    assert!(
-        html.contains("background:#FFFFFF;background:radial-gradient(ellipse farthest-side at 50% 50%,#FFFFFF 0%,#00FF00 50%,#000000 100%);"),
-        "{html}"
-    );
-    assert_eq!(html.matches("gradient").count(), 2, "only the two gradient cells: {html}");
+    // A2 is From Center, a radial that CSS cannot copy as print draws it: the cell keeps its solid colour.
+    assert!(html.contains("background:#FFFFFF;"), "{html}");
+    assert_eq!(html.matches("gradient").count(), 1, "only the linear gradient cell: {html}");
     assert!(html.contains("background:#808080;"), "{html}");
 }
 
-/// The inner rectangle of a path gradient keeps its first colour: the copy holds that colour out to the
-/// inner rectangle's edge, so the stops start there. A quarter inset holds it out to half the radius.
+/// A path gradient whose inner rectangle does not span the cell is a radial in CSS, which cannot draw
+/// print's rectangular bands: the copy is the solid colour alone, for a centred inset and for a quarter
+/// inset alike. Its colours at off-centre points differ from the ellipse's, which the copy cannot match.
 #[test]
-fn a_path_gradient_copies_its_first_colour_out_to_the_inner_rectangle() {
+fn a_radial_path_gradient_is_copied_as_its_solid_colour() {
     let mut s = s();
-    s.execute("cell.set", json!({"cell": "A1", "input": "path"})).unwrap();
-    let insets = json!({"left": 0.25, "right": 0.25, "top": 0.25, "bottom": 0.25});
-    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": insets})).unwrap();
-    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "centre"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "quarter"})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": {}})).unwrap();
+    let quarter = json!({"left": 0.25, "right": 0.25, "top": 0.25, "bottom": 0.25});
+    s.execute("home.fillGradient", json!({"range": "A2", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": quarter})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1:A2", "html": true})).unwrap();
     let html = copied["html"].as_str().expect("HTML copy");
-    assert!(html.contains("background:radial-gradient(ellipse farthest-side at 50% 50%,#FF0000 50%,#0000FF 100%);"), "{html}");
+    assert_eq!(html.matches("background:#FF0000;").count(), 2, "both cells keep their solid colour: {html}");
+    assert!(!html.contains("gradient") && !html.contains("radial"), "{html}");
 }
 
 /// A path gradient whose inner rectangle spans the width is copied from the middle out, as print draws
