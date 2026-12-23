@@ -39,6 +39,8 @@ pub(super) struct Counts {
     pub(super) unread_sparklines: u64,
     /// Sparkline groups with a date axis, which the file does not say the cells of.
     pub(super) sparkline_settings: u64,
+    /// AutoFilters whose filter buttons the file hides: they are shown here and in a saved copy.
+    pub(super) hidden_buttons: u64,
 }
 
 /// What the read has taken in and stored so far, against the limits.

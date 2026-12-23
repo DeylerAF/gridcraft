@@ -2434,3 +2434,49 @@ fn source_follows_a_renamed_sheet() {
     assert_eq!(pts.len(), 1);
     assert_eq!(crate::pivot::resolve_source(&back, &pts[0].source, si).map(|(i, _)| i), Ok(back.sheet_index("My Data").unwrap()));
 }
+
+/// The numeric cells of a report area on the active sheet, as (row, column, value).
+/// Captions are left out: the engine writes its own header and total labels.
+fn area_numbers(s: &Session, area: gridcraft_core::RangeRef) -> Vec<(u32, u32, f64)> {
+    let sheet = s.doc().unwrap().wb.active().unwrap();
+    let mut out = Vec::new();
+    for r in area.start.row..=area.end.row {
+        for c in area.start.col..=area.end.col {
+            if let Value::Number(n) = sheet.value(CellRef::new(r, c)) {
+                out.push((r, c, n));
+            }
+        }
+    }
+    out
+}
+
+/// A PivotTable read from an .ods that LibreOffice saved refreshes to the numbers the file shows.
+#[test]
+fn an_ods_pivot_refreshes_to_the_numbers_libreoffice_saved() {
+    let (wb, _) = gridcraft_xlsx::read_ods(include_bytes!("../../../tests/fixtures/pivot_libreoffice.ods")).unwrap();
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Fixture".into(), crate::Trust::FromFile));
+    s.execute("sheet.activate", json!({"sheet": "Report"})).unwrap();
+    let names: Vec<String> = s.doc().unwrap().wb.active().unwrap().pivots.iter().map(|p| p.name.clone()).collect();
+    assert_eq!(names, ["Sales by Region", "By Product"]);
+    for name in names {
+        let area = s.doc().unwrap().wb.active().unwrap().pivots.iter().find(|p| p.name == name).unwrap().last_range.unwrap();
+        let before = area_numbers(&s, area);
+        assert!(!before.is_empty(), "{name} has no numbers to compare");
+        s.execute("pivot.refresh", json!({"pivot": name})).unwrap();
+        assert_eq!(area_numbers(&s, area), before, "{name}");
+    }
+}
+
+/// A PivotTable from an .ods whose row field the source does not have refreshes without a panic:
+/// the engine drops a field the source lacks (as it does for every pivot) and reports the rest,
+/// so the report is bounded by the source's records.
+#[test]
+fn an_ods_pivot_with_a_field_the_source_lacks_refreshes_without_it() {
+    let (mut wb, _) = gridcraft_xlsx::read_ods(include_bytes!("../../../tests/fixtures/pivot_libreoffice.ods")).unwrap();
+    std::sync::Arc::make_mut(&mut wb.sheets[1]).pivots[1].rows[0].source_col = "Nope".into();
+    let mut s = Session::new();
+    s.add_document(crate::DocState::new(wb, None, "Fixture".into(), crate::Trust::FromFile));
+    let out = s.execute("pivot.refresh", json!({"pivot": "By Product"})).unwrap();
+    assert_eq!(out["records"], json!(12));
+}

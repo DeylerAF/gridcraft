@@ -96,6 +96,8 @@ struct AggregateData {
     row_set: HashSet<Vec<u32>>,
     col_set: HashSet<Vec<u32>>,
     col_leaves: HashSet<Vec<u32>>,
+    /// Whether an item of a column field is collapsed, by the field's depth and the item.
+    folded: HashMap<(usize, u32), bool>,
 }
 
 /// Most accumulators (groups times value columns) one report may hold: twice what the 5 million
@@ -158,7 +160,10 @@ fn aggregate_record(
         .iter()
         .zip(data.col_items.iter())
         .zip(col_path.iter())
-        .position(|(((_, field), items), &item)| !field.collapsed_items.is_empty() && is_collapsed(field, &items.label(item)))
+        .enumerate()
+        .position(|(depth, (((_, field), items), &item))| {
+            !field.collapsed_items.is_empty() && *data.folded.entry((depth, item)).or_insert_with(|| is_collapsed(field, &items.label(item)))
+        })
         .map_or(col_path.len(), |depth| depth + 1);
     data.col_leaves.insert(col_path[..shown_depth].to_vec());
     if let Some(paths) = probe.as_deref_mut().and_then(|value| value.paths.as_mut()) {
@@ -612,7 +617,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
         },
         &mut probe,
     )?;
-    let AggregateData { mut row_items, mut col_items, aggs, row_set, col_set, col_leaves: _ } = aggregate;
+    let AggregateData { mut row_items, mut col_items, aggs, row_set, col_set, col_leaves: _, folded: _ } = aggregate;
 
     for (fi, (_, f)) in row_items.iter_mut().zip(rows.iter()) {
         fi.apply(f);

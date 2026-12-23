@@ -5,9 +5,11 @@
 mod cell;
 mod conditional;
 mod content;
+mod database;
 mod encrypted;
 pub(crate) mod formula;
 mod objects;
+mod pivot;
 mod sparkline;
 mod styles;
 mod validation;

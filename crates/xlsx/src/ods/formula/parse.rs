@@ -24,6 +24,8 @@ const PERCENT_BP: u8 = 60;
 const NEGATE_BP: u8 = 70;
 const UNION_BP: u8 = 80;
 const INTERSECT_BP: u8 = 90;
+/// The range operator binds tighter than every other operator, as in the spreadsheet grammar.
+const RANGE_BP: u8 = 100;
 
 /// The function-name prefixes that spell a function the engine knows by its plain name.
 const PREFIXES: [&str; 6] = ["COM.MICROSOFT.", "ORG.OPENOFFICE.", "ORG.LIBREOFFICE.", "COM.SUN.STAR.SHEET.ADDIN.", "_XLFN.", "LEGACY."];
@@ -33,6 +35,15 @@ const PREFIXES: [&str; 6] = ["COM.MICROSOFT.", "ORG.OPENOFFICE.", "ORG.LIBREOFFI
 enum Infix {
     Binary(BinOp),
     Percent,
+}
+
+/// Whether an operand of the range operator is a reference, or a range of references.
+fn is_range_part(e: &Expr) -> bool {
+    match e {
+        Expr::Ref(_) | Expr::Error(_) => true,
+        Expr::Binary(BinOp::Range, a, b) => is_range_part(a) && is_range_part(b),
+        _ => false,
+    }
 }
 
 /// The infix operator a token is, and its binding power.
@@ -53,6 +64,7 @@ fn infix(t: &Tok) -> Option<(Infix, u8)> {
         Tok::Percent => (Infix::Percent, PERCENT_BP),
         Tok::Tilde => (Infix::Binary(BinOp::Union), UNION_BP),
         Tok::Bang => (Infix::Binary(BinOp::Intersect), INTERSECT_BP),
+        Tok::Colon => (Infix::Binary(BinOp::Range), RANGE_BP),
         _ => return None,
     })
 }
@@ -129,6 +141,10 @@ impl<'a> Parser<'a> {
                 Infix::Percent => Expr::Unary(UnOp::Percent, Box::new(lhs)),
                 Infix::Binary(op) => {
                     let rhs = self.expr(bp + 1)?;
+                    // The range operator joins references only; `A1:1` has no meaning in the file.
+                    if op == BinOp::Range && !(is_range_part(&lhs) && is_range_part(&rhs)) {
+                        return Err(Refused::Syntax);
+                    }
                     let e = Expr::Binary(op, Box::new(lhs), Box::new(rhs));
                     // A union is written with parentheses, so an argument list reads it as one argument.
                     if matches!(op, BinOp::Union) { Expr::Paren(Box::new(e)) } else { e }
@@ -156,6 +172,7 @@ impl<'a> Parser<'a> {
             }
             Tok::OpenBrace => self.array()?,
             Tok::Minus => Expr::Unary(UnOp::Neg, Box::new(self.expr(NEGATE_BP)?)),
+            Tok::At => Expr::Unary(UnOp::At, Box::new(self.expr(NEGATE_BP)?)),
             Tok::Plus => Expr::Unary(UnOp::Plus, Box::new(self.expr(NEGATE_BP)?)),
             _ => return Err(Refused::Syntax),
         })

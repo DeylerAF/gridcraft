@@ -12,8 +12,10 @@ use super::MAX_LINES;
 use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::conditional;
+use super::database;
 use super::formula;
 use super::objects;
+use super::pivot;
 use super::sparkline;
 use super::styles::{self, CellStyles};
 use super::validation;
@@ -40,6 +42,8 @@ enum Keep {
     Named,
     /// `table:database-ranges`.
     Database,
+    /// `table:data-pilot-tables`: the PivotTables of the sheets.
+    Pivots,
     /// `table:content-validations`.
     Validations,
     /// `calcext:conditional-formats`.
@@ -87,6 +91,10 @@ pub(super) struct Reader<'a> {
     views: Views,
     /// The validation definitions of `table:content-validations`, by name.
     definitions: BTreeMap<String, validation::Definition>,
+    /// The database ranges of `table:database-ranges`, applied once the cells are read.
+    database: Vec<database::Range>,
+    /// The PivotTables of `table:data-pilot-tables`, attached once the sheets are read.
+    pivots: Vec<pivot::Pending>,
     /// The validated cells of each sheet, by the sheet's index, joined once the document is read.
     validated: Vec<(usize, BTreeMap<String, Vec<CellRef>>)>,
     /// The pictures, charts and shapes read so far, by sheet, and the ones left out.
@@ -115,6 +123,8 @@ impl<'a> Reader<'a> {
             row_groups: Vec::new(),
             views,
             definitions: BTreeMap::new(),
+            database: Vec::new(),
+            pivots: Vec::new(),
             validated: Vec::new(),
             objects: objects::Read::default(),
             conditional: Vec::new(),
@@ -147,6 +157,7 @@ impl<'a> Reader<'a> {
             "table:table-column" if self.sheet.is_some() => Some(Keep::Column),
             "table:named-expressions" => Some(Keep::Named),
             "table:database-ranges" => Some(Keep::Database),
+            "table:data-pilot-tables" => Some(Keep::Pivots),
             "table:content-validations" => Some(Keep::Validations),
             "calcext:conditional-formats" if self.sheet.is_some() => Some(Keep::Conditional),
             "table:shapes" if self.sheet.is_some() => Some(Keep::Shapes),
@@ -270,7 +281,13 @@ impl<'a> Reader<'a> {
                 Ok(())
             }
             Keep::Database => {
-                self.counts.unread_blocks += 1;
+                let ranges = database::read_block(&el, self.sheets, self.finals, &mut self.counts.unread_blocks)?;
+                self.database.extend(ranges);
+                Ok(())
+            }
+            Keep::Pivots => {
+                let tables = pivot::read_block(&el, self.sheets, self.finals, &mut self.counts.unread_blocks)?;
+                self.pivots.extend(tables);
                 Ok(())
             }
         }
@@ -632,6 +649,8 @@ impl Reader<'_> {
             self.report.warn(format!("{} named cell styles were left out: another style of the file has the same name.", named.repeated));
         }
         self.wb.cell_styles = named.styles;
+        database::apply(&mut self.wb, std::mem::take(&mut self.database), &mut self.counts.unread_blocks, &mut self.counts.hidden_buttons);
+        pivot::apply(&mut self.wb, std::mem::take(&mut self.pivots), &mut self.counts.unread_blocks);
         let c = &self.counts;
         if c.external > 0 {
             self.report.warn(format!("{} formulas refer to other documents; their saved results were kept.", c.external));
@@ -653,7 +672,7 @@ impl Reader<'_> {
             self.report.warn(format!("Some row or column sizes were left out: the sheets have more than {MAX_LINES} of them."));
         }
         if c.unread_blocks > 0 {
-            self.report.warn(format!("{} named expressions, database ranges or validations were not read.", c.unread_blocks));
+            self.report.warn(format!("{} named expressions, database ranges, validations or PivotTables were not read.", c.unread_blocks));
         }
         if c.unread_conditional > 0 {
             self.report.warn(format!("{} conditional formats, or parts of them, were not read.", c.unread_conditional));
@@ -676,6 +695,12 @@ impl Reader<'_> {
             self.report.warn(format!(
                 "{} sparkline groups have a date axis, and an ODS file does not say where its dates are: their values are read one after the other.",
                 c.sparkline_settings
+            ));
+        }
+        if c.hidden_buttons > 0 {
+            self.report.warn(format!(
+                "The filter buttons of {} AutoFilter(s) are hidden in the file; they are shown here and in a saved copy.",
+                c.hidden_buttons
             ));
         }
         if c.links_unread > 0 {

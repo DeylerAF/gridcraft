@@ -17,6 +17,7 @@ pub mod python;
 pub mod sheet;
 pub mod store;
 pub mod style;
+pub mod table_refs;
 pub mod workbook;
 
 pub use cell::{Cell, CellPicture, Formula, MAX_RICH_RUNS, RichRun, RichText};

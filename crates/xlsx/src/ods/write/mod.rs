@@ -9,9 +9,11 @@
 mod chart;
 mod conditional;
 mod content;
+mod database;
 mod formula;
 mod numfmt;
 mod objects;
+mod pivot;
 mod shape;
 mod sparkline;
 mod styles;
@@ -57,6 +59,8 @@ pub(super) struct Ctx<'a> {
     numbers: styles::Numbers,
     /// The rules and ranges of the conditional formats written so far, against the file's budget.
     cond_room: crate::ods::conditional::Room,
+    /// The index of the sheet being written, which its formulas stand in.
+    sheet: usize,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -97,6 +101,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         cond_styles: conditional::CondStyles::default(),
         numbers: styles::Numbers::default(),
         cond_room: crate::ods::conditional::Room::default(),
+        sheet: 0,
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);
@@ -105,6 +110,8 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         body.push_str(&content::table(&mut ctx, index, sheet));
     }
     body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
+    body.push_str(&database::ranges(&mut ctx, wb));
+    body.push_str(&pivot::block(&mut ctx, wb));
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     // The named cell styles come before the content, which declares the fonts they use.
     let named = styles::named_cell_styles(&mut ctx);

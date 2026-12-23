@@ -65,6 +65,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
     ctx.z_order = Arc::new(objects::ZOrder::of(sheet));
+    ctx.sheet = index;
     let rows = placed_rows(ctx, sheet);
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
@@ -113,7 +114,7 @@ pub(super) fn named_expressions(ctx: &mut Ctx, wb: &Workbook, keep: impl Fn(&gri
                 continue;
             }
         };
-        match formula::formula_text(&expr) {
+        match formula::formula_text(wb, None, &expr, &mut ctx.losses) {
             Ok(text) => {
                 formula::unknown_functions(&expr, &mut ctx.losses.unknown_functions);
                 let (n, t) = (esc_attr_counted(&name.name, &mut ctx.losses.text), esc_attr_counted(&text, &mut ctx.losses.text));
@@ -288,7 +289,10 @@ fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, 
             attrs.push_str(&format!(" table:style-name=\"{name}\""));
         }
         if l.hidden {
-            attrs.push_str(" table:visibility=\"collapse\"");
+            // A row the sheet's filter hid says so, so the filter can show it again; any other is
+            // collapsed by hand.
+            let visibility = if sheet.is_row_filtered(row) { "filter" } else { "collapse" };
+            attrs.push_str(&format!(" table:visibility=\"{visibility}\""));
         }
         if let Some(style) = l.style {
             let name = ctx.autos.cell(ctx.wb, style, &mut ctx.losses);
@@ -381,7 +385,7 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
         if cell.formula.is_some() {
             plain = false;
         }
-        attrs.push_str(&formula_attrs(ctx, cell.formula.as_deref(), span));
+        attrs.push_str(&formula_attrs(ctx, cell.formula.as_deref(), addr, span));
         attrs.push_str(&value_attrs(ctx, wb, cell, cell.formula.is_some()));
     }
     let note = sheet.comments.get(&addr);
@@ -434,9 +438,9 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
     (xml, plain)
 }
 
-/// `table:formula` (and the matrix size of an array formula) for a cell's formula. A formula with
-/// no OpenFormula spelling is left out: the cell keeps its value, and the save reports it.
-fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, span: (u32, u32)) -> String {
+/// `table:formula` (and the matrix size of an array formula) for the formula of the cell at `at`. A
+/// formula with no OpenFormula spelling is left out: the cell keeps its value, and the save reports it.
+fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, at: CellRef, span: (u32, u32)) -> String {
     let Some(f) = formula else { return String::new() };
     let parsed;
     let expr: &Expr = match &f.expr {
@@ -453,7 +457,7 @@ fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, span: (u32, u32)) -> 
             }
         },
     };
-    match formula::formula_text(expr) {
+    match formula::formula_text(ctx.wb, Some((ctx.sheet, at)), expr, &mut ctx.losses) {
         Ok(text) => {
             formula::unknown_functions(expr, &mut ctx.losses.unknown_functions);
             let mut attrs = format!(" table:formula=\"{}\"", esc_attr_counted(&text, &mut ctx.losses.text));
@@ -576,11 +580,13 @@ fn pt(px: f32) -> String {
 pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
         (!sheet.cell_pictures.is_empty(), "pictures in cells"),
-        (!sheet.pivots.is_empty(), "PivotTables"),
         (!sheet.slicers.is_empty(), "slicers"),
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
-        (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
+        (sheet.tables.iter().any(|t| !t.style.is_empty()), "table styles"),
+        (sheet.tables.iter().any(|t| t.banded_rows || t.banded_cols || t.first_col || t.last_col), "table style options"),
+        (sheet.tables.iter().any(|t| t.columns.iter().any(|c| c.formula.is_some())), "calculated table columns"),
+        (sheet.tables.iter().any(|t| t.table_type.is_some() || t.connection_id.is_some() || t.query_table.is_some()), "XML-mapped and query tables"),
         (sheet.print != PrintSettings::default(), "print settings"),
         (view_options_set(sheet), "sheet view options"),
     ];
