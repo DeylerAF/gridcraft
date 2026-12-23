@@ -10675,3 +10675,16 @@ fn html_copy_writes_a_css_gradient_over_the_solid_colour() {
     assert_eq!(html.matches("gradient").count(), 2, "only the two gradient cells: {html}");
     assert!(html.contains("background:#808080;"), "{html}");
 }
+
+/// The inner rectangle of a path gradient keeps its first colour: the copy holds that colour out to the
+/// inner rectangle's edge, so the stops start there. A quarter inset holds it out to half the radius.
+#[test]
+fn a_path_gradient_copies_its_first_colour_out_to_the_inner_rectangle() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "path"})).unwrap();
+    let insets = json!({"left": 0.25, "right": 0.25, "top": 0.25, "bottom": 0.25});
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": insets})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    assert!(html.contains("background:radial-gradient(ellipse farthest-side at 50% 50%,#FF0000 50%,#0000FF 100%);"), "{html}");
+}

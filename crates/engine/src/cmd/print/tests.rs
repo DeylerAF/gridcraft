@@ -2311,3 +2311,33 @@ fn a_conditional_gradient_that_settles_to_no_colour_is_refused_and_keeps_the_cel
     assert!(s.doc().unwrap().wb.active().unwrap().cond_formats.is_empty(), "no rule was kept");
     assert_eq!(pdf_pages(&mut s), printed, "the cell prints as before");
 }
+
+/// A path gradient whose insets are all 0 covers its cell with the first stop's colour, flat: print
+/// draws that colour and the HTML copy must too. The copy used to show a centred red-to-blue radial.
+#[test]
+fn a_zero_inset_path_gradient_copies_as_it_prints() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let zero = json!({"left": 0, "right": 0, "top": 0, "bottom": 0});
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": zero})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    assert!(html.contains("background:#FF0000;") && !html.contains("gradient"), "{html}");
+    // Every piece of the cell prints in the first stop's colour: 144 pieces for a path gradient.
+    let page = &pdf_pages(&mut s)[0];
+    let mut colour = [f64::NAN; 3];
+    let mut pieces = 0;
+    for line in page.lines() {
+        if let Some(values) = line.strip_suffix(" rg") {
+            let v: Vec<f64> = values.split(' ').filter_map(|t| t.parse().ok()).collect();
+            if v.len() == 3 {
+                colour = [v[0], v[1], v[2]];
+            }
+        }
+        if line.ends_with(" re f") {
+            pieces += 1;
+            assert_eq!(colour, [1.0, 0.0, 0.0], "piece {pieces} prints in the HTML colour");
+        }
+    }
+    assert_eq!(pieces, 144);
+}

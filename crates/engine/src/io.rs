@@ -755,30 +755,46 @@ fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef, dir: CellDir) -> String 
 
 /// The CSS `background-image` of a gradient fill, or `None` when fewer than two of its stops have a
 /// colour. A linear angle is the OOXML one turned by 90 degrees: CSS 0 points up, while OOXML 0 runs
-/// left to right. A path gradient becomes a radial gradient from the centre of its inner rectangle,
-/// which approximates it: CSS has no rectangular bands.
+/// left to right. A path gradient is laid out as print lays it out. With all insets 0 the inner
+/// rectangle is the whole cell, so the cell is its first colour, flat. Otherwise the radial is centred
+/// on the inner rectangle and holds the first colour out to that rectangle's edge. CSS has no
+/// rectangular bands, so the radial only approximates them.
 fn html_gradient(g: &gridcraft_model::style::GradientFill, wb: &Workbook) -> Option<String> {
     use gridcraft_model::style::GradientKind;
-    let stops: Vec<String> = g
-        .resolved_stops(&wb.theme)
-        .iter()
-        .map(|(position, [r, gr, b])| format!("#{r:02X}{gr:02X}{b:02X} {}%", css_number(position * 100.0)))
-        .collect();
+    let stops = g.resolved_stops(&wb.theme);
     if stops.len() < 2 {
         return None;
     }
-    let stops = stops.join(",");
     match g.kind {
         GradientKind::Linear { .. } => {
             let css_angle = g.kind.degrees()? + 90.0;
-            Some(format!("linear-gradient({}deg,{stops})", css_number(css_angle)))
+            Some(format!("linear-gradient({}deg,{})", css_number(css_angle), css_stops(&stops, 0.0)))
+        }
+        // Print paints every point of such a cell with the same colour, the one at the first stop.
+        GradientKind::Path { left: 0, right: 0, top: 0, bottom: 0 } => {
+            let [r, gr, b] = g.color_at(&wb.theme, 0.0, 0.0, 1.0, 1.0)?;
+            Some(format!("#{r:02X}{gr:02X}{b:02X}"))
         }
         GradientKind::Path { .. } => {
-            let [left, right, top, bottom] = g.kind.insets()?;
-            let (cx, cy) = ((left + 1.0 - right) / 2.0 * 100.0, (top + 1.0 - bottom) / 2.0 * 100.0);
-            Some(format!("radial-gradient(ellipse farthest-side at {}% {}%,{stops})", css_number(cx), css_number(cy)))
+            let [x0, x1, y0, y1] = g.kind.inner_rect()?;
+            // The centre of the inner rectangle, and the radii that reach the farthest cell edge, in percent.
+            let (cx, cy) = ((x0 + x1) / 2.0 * 100.0, (y0 + y1) / 2.0 * 100.0);
+            let (rx, ry) = (cx.max(100.0 - cx), cy.max(100.0 - cy));
+            // The first colour holds out to the inner rectangle's half-size, as a share of each radius.
+            let hold = ((x1 - x0) / 2.0 * 100.0 / rx).max((y1 - y0) / 2.0 * 100.0 / ry);
+            Some(format!("radial-gradient(ellipse farthest-side at {}% {}%,{})", css_number(cx), css_number(cy), css_stops(&stops, hold)))
         }
     }
+}
+
+/// The CSS colour stops of a gradient's resolved stops, with the first `hold` of its length (`0..=1`)
+/// taken by the first colour and the stops spread over the rest. `hold` 0 places them as they are.
+fn css_stops(stops: &[(f64, [u8; 3])], hold: f64) -> String {
+    stops
+        .iter()
+        .map(|(position, [r, gr, b])| format!("#{r:02X}{gr:02X}{b:02X} {}%", css_number((hold + position * (1.0 - hold)) * 100.0)))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// A CSS number with at most three decimals and no trailing zeros.
