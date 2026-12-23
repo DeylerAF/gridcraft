@@ -351,6 +351,11 @@ fn general() {
     assert_eq!(f("General", 12345678901.0), "12345678901");
     assert_eq!(f("General", 0.1 + 0.2), "0.3");
     assert_eq!(f("General", -1234.5), "-1234.5");
+    // The sign is not one of the 11 characters: Excel shows ASIN(-0.5) as -0.523598776.
+    assert_eq!(f("General", (-0.5_f64).asin()), "-0.523598776");
+    assert_eq!(f("General", -123456789012.0), "-1.23457E+11");
+    assert_eq!(f("General;General", -1.0 / 3.0), "0.333333333");
+    assert_eq!(f("\"x\"General", -1.0 / 3.0), "-x0.333333333");
     assert_eq!(f("", 1.0 / 3.0), "0.333333333");
     assert_eq!(f("general", 123456.789012), "123456.789");
     assert_eq!(f("General\" units\"", 5.0), "5 units");

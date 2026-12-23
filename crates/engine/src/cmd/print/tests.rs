@@ -3055,6 +3055,42 @@ fn a_list_box_prints_only_the_items_that_fit() {
     assert_eq!(count(&pdf, "(Item 3) Tj"), 1, "the third item does not fit");
 }
 
+/// A long list prints where its chosen item is, as the sheet shows it.
+#[test]
+fn a_list_box_prints_its_chosen_item() {
+    let mut s = s();
+    let items: Vec<Vec<String>> = (1..=300).map(|i| vec![format!("Item {i}")]).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": items})).unwrap();
+    s.execute("insert.listBox", json!({"at": "C1", "source": "$A$1:$A$300", "height": 40, "value": 150})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let printed = |item: &str| count(&pdf, &format!("({item}) Tj"));
+    assert_eq!((printed("Item 148"), printed("Item 149"), printed("Item 150"), printed("Item 151")), (1, 2, 2, 1));
+}
+
+/// A number prints with the digits a sheet of Excel shows in the same column, and one that is a hair
+/// too wide for the page is drawn smaller, not told as `####`.
+#[test]
+fn a_number_prints_as_its_column_shows_it() {
+    let mut s = s();
+    for (cell, input) in [("A1", "=PI()"), ("A2", "=1/3"), ("A3", "123456789"), ("A4", "12345678"), ("B1", "=ASIN(-0.5)")] {
+        s.execute("cell.set", json!({"cell": cell, "input": input})).unwrap();
+    }
+    // a digit of the standard font is 8 pixels on the screen
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 72})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "B:B", "width": 140})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    for text in ["3.141593", "0.333333", "1.23E+08", "12345678", "-0.523598776"] {
+        assert!(contains(&pdf, &format!("({text}) Tj")), "{text}");
+    }
+    s.execute("cell.set", json!({"cell": "C1", "input": "1234567.89"})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "C1", "format": "0.00"})).unwrap();
+    for (width, shown) in [(90, true), (78, true), (66, false)] {
+        s.execute("home.columnWidth", json!({"cols": "C:C", "width": width})).unwrap();
+        let (pdf, _) = pdf_of(&mut s, json!({}));
+        assert_eq!((contains(&pdf, "(1234567.89) Tj"), contains(&pdf, "(#######) Tj")), (shown, !shown), "{width}");
+    }
+}
+
 /// A sheet with a table and two slicers on it: Region and Product.
 fn table_with_two_slicers() -> (Session, u64, u64) {
     let mut s = s();

@@ -14,6 +14,7 @@ use gridcraft_pdf::{Font, Page, Point, Rgb, TextDirection};
 
 use super::draw::Block;
 use super::text::wrap_lines;
+use crate::cmd::controls::{item_at, item_count};
 
 /// A rectangle on the page: left, top, width, height in points.
 type Rect4 = (f32, f32, f32, f32);
@@ -231,7 +232,7 @@ fn drop_down(pg: &mut Page, b: &Block, si: usize, c: &FormControl, r: Rect4) {
     face(pg, r, WHITE, k);
     let bw = h.min(w / 2.0);
     let field = (x, y, (w - bw).max(0.0), h);
-    if let Some(text) = crate::cmd::controls::item_at(b.wb, si, c, c.value) {
+    if let Some(text) = item_at(b.wb, si, c, c.value) {
         line_at(pg, field, (x + 3.0 * k, y + h / 2.0), caption(c, b), &text);
     }
     let bx = x + w - bw;
@@ -239,7 +240,8 @@ fn drop_down(pg: &mut Page, b: &Block, si: usize, c: &FormControl, r: Rect4) {
     arrow(pg, (bx + bw / 2.0, y + h / 2.0), (bw.min(h) * 0.25).max(0.5), Dir::Down, INK);
 }
 
-/// A list box: a white frame with the items that fit, the chosen ones inverted (white on accent).
+/// A list box: a white frame with the items that fit, the chosen ones inverted (white on accent). A
+/// list with more of them starts where its first chosen one is in sight, as on the sheet.
 fn list_box(pg: &mut Page, b: &Block, si: usize, c: &FormControl, r: Rect4) {
     let (x, y, w, h) = r;
     let k = b.k;
@@ -250,14 +252,18 @@ fn list_box(pg: &mut Page, b: &Block, si: usize, c: &FormControl, r: Rect4) {
     let fit = ((h - 2.0 * pad) / row).floor().max(0.0) as usize;
     let inner_w = (w - 2.0 * pad).max(0.0);
     let picked: HashSet<u32> = c.selected.iter().copied().collect();
-    for (i, text) in crate::cmd::controls::items(b.wb, si, c).iter().take(fit).enumerate() {
-        let pos = i as u32 + 1;
+    let fits = u32::try_from(fit).unwrap_or(u32::MAX);
+    let count = u32::try_from(item_count(b.wb, si, c)).unwrap_or(u32::MAX);
+    let first = c.selected.first().copied().unwrap_or(c.value).saturating_sub(fits).min(count.saturating_sub(fits));
+    for i in 0..fits.min(count) {
+        let pos = first + i + 1;
+        let Some(text) = item_at(b.wb, si, c, pos) else { break };
         let on = picked.contains(&pos) || (c.selection == ListSelection::Single && c.value == pos);
         let ry = y + pad + i as f32 * row;
         if on {
             pg.fill_rect(x + pad, ry, inner_w, row, ACCENT);
         }
-        line_at(pg, r, (x + 2.0 * pad, ry + row / 2.0), if on { Hand { color: WHITE, ..hand } } else { hand }, text);
+        line_at(pg, r, (x + 2.0 * pad, ry + row / 2.0), if on { Hand { color: WHITE, ..hand } } else { hand }, &text);
     }
 }
 

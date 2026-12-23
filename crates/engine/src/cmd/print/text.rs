@@ -8,6 +8,10 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const PAD_PX: f32 = 2.0;
 
+/// How much smaller a number is drawn, at most, before it is told as not fitting. The digits of a sheet on the screen are a
+/// whole number of pixels wide (7 for the usual letters, whose digits are 7.4), and its columns are as wide as those ask for.
+const SQUEEZE: f32 = 0.93;
+
 /// Most lines [`wrap_lines`] returns (it may return one more, the rest of a paragraph).
 const MAX_WRAP_LINES: usize = 2000;
 
@@ -352,6 +356,18 @@ pub fn cell_print_text_override(wb: &Workbook, sh: &Sheet, c: CellRef, value: &V
     error_text.map(str::to_owned)
 }
 
+/// The text of a General number in `avail` points: as many characters as fit, counted as on the screen, where each letter is a
+/// whole number of pixels wide and a cell keeps five pixels for itself, one more than a printed text has at its sides.
+fn general_text(b: &Block, n: f64, font: Font, size: f32, avail: f32) -> String {
+    let width = |letter: char| gridcraft_pdf::text_width(font, size, letter.encode_utf8(&mut [0; 4])).max(0.1);
+    let pixels = |letter: char| (width(letter) / b.k).round().max(1.0);
+    (1..=gridcraft_numfmt::general_width(n))
+        .rev()
+        .filter_map(|most| gridcraft_numfmt::format_general_fit_in(n, most, b.wb.region))
+        .find(|text| text.chars().map(pixels).sum::<f32>() * b.k <= avail - 0.9 * b.k)
+        .unwrap_or_else(|| "#".repeat(((avail / width('#')) as usize).clamp(1, 255)))
+}
+
 /// The text of a cell, and the character its format repeats with its place in it.
 fn text_for_print(
     b: &Block,
@@ -368,10 +384,7 @@ fn text_for_print(
     if placement.look.style.num_fmt.as_str() == "General"
         && let Value::Number(n) = value
     {
-        let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
-        let max_chars = (avail / digit).floor().max(1.0) as usize;
-        let text = gridcraft_numfmt::format_general_fit_in(*n, max_chars.min(11), b.wb.region).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
-        return (text, None);
+        return (general_text(b, *n, font, size, avail), None);
     }
     // The look's code, which a conditional format can override (#1163), formatted once by the caller.
     (formatted.text, formatted.fill)
@@ -487,7 +500,11 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if is_num && !wrap && !repeats && tw > fit_width + 0.01 && !sh.show_formulas {
+    let too_wide = is_num && !wrap && !repeats && tw > fit_width + 0.01 && !sh.show_formulas;
+    if too_wide && tw * SQUEEZE <= fit_width + b.k {
+        size *= fit_width / tw;
+        tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+    } else if too_wide {
         filler = None;
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
