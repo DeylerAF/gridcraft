@@ -17,6 +17,7 @@ mod fill;
 mod find;
 mod go_to;
 mod paste_special;
+mod rich_format;
 mod selection;
 
 use cell::{cell_set, range_fill, range_set_values};
@@ -41,6 +42,15 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.formatText",
+            "Format Part of a Text",
+            [],
+            None,
+            "{cell?: \"B2\", start: \"first character, 0-based\", end: \"after the last character\", bold?: bool, italic?: bool, underline?: bool, strike?: bool, color?: \"RRGGBB or auto\", size?: number, name?: text, vert?: \"sub\"|\"super\"|\"none\", clear?: bool, sheet?}",
+            has_doc,
+            rich_format::format_text
+        ),
         cmd!(
             "range.setValues",
             "Set Values",
@@ -317,6 +327,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     let checkbox = cx.wb.styles.get(cell.style).num_fmt.as_str() == "checkbox";
                     cell.formula = None;
                     cell.py = None;
+                    cell.rich = None;
                     if checkbox && uncheck_only {
                         cell.value = Value::Bool(false);
                     } else {
@@ -350,6 +361,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     }
                     "formats" => {
                         cell.style = StyleId::DEFAULT;
+                        cell.rich = None;
                         sh.cells.set(c, cell);
                     }
                     _ => {}
@@ -451,7 +463,9 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     for c in cells {
                         let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
                         let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
-                        cx.sheet_mut(dest_sheet)?.set_style(c, st);
+                        let sh = cx.sheet_mut(dest_sheet)?;
+                        sh.set_style(c, st);
+                        crate::rich::drop_runs(sh, c);
                         cx.touch(dest_sheet, c);
                     }
                 }
@@ -462,7 +476,9 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                 let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
                 let st = src_sheet.style_id(sc);
                 let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
-                cx.sheet_mut(dest_sheet)?.set_style(c, st);
+                let sh = cx.sheet_mut(dest_sheet)?;
+                sh.set_style(c, st);
+                crate::rich::drop_runs(sh, c);
                 cx.touch(dest_sheet, c);
             }
             *cx.sel = crate::Selection::range(dest);

@@ -2,10 +2,11 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::quote_sheet;
-use gridcraft_model::{CalcMode, CalcSettings, PhoneticString, ShowObjects, Style, Visibility, Workbook, WorkbookView};
+use gridcraft_model::{CalcMode, CalcSettings, PhoneticString, RichText, ShowObjects, Style, Visibility, Workbook, WorkbookView};
 use sha2::Digest as _;
 
 use crate::package::ZipOut;
@@ -88,19 +89,35 @@ impl Rels {
 /// Shared string table being built.
 #[derive(Default)]
 pub struct Sst {
-    list: Vec<String>,
+    /// Each entry's text and, for a rich text entry, its runs.
+    list: Vec<(String, Option<Arc<RichText>>)>,
     map: HashMap<String, u32>,
+    /// The rich text entries, by the runs as they are written (the text is part of them): a rich
+    /// string is kept apart from the plain string of the same text, and two equal ones share an entry.
+    rich_map: HashMap<String, u32>,
     pub count: u64,
 }
 
 impl Sst {
-    pub fn index(&mut self, s: &str) -> u32 {
+    /// The index of a text cell's string. `rich` is the runs of the cell's text, when it has any.
+    pub fn index(&mut self, s: &str, rich: Option<&Arc<RichText>>) -> u32 {
         self.count += 1;
+        let rich = rich.filter(|r| r.runs.iter().flat_map(|run| run.text.chars()).eq(s.chars()));
+        // Runs that would not read back as the text are not kept: the string is written plain.
+        if let Some(runs) = rich.and_then(|rich| crate::rich_runs::runs_xml(rich)) {
+            if let Some(&i) = self.rich_map.get(&runs) {
+                return i;
+            }
+            let i = self.list.len() as u32;
+            self.list.push((s.to_string(), rich.cloned()));
+            self.rich_map.insert(runs, i);
+            return i;
+        }
         if let Some(&i) = self.map.get(s) {
             return i;
         }
         let i = self.list.len() as u32;
-        self.list.push(s.to_string());
+        self.list.push((s.to_string(), None));
         self.map.insert(s.to_string(), i);
         i
     }
@@ -406,8 +423,13 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     // the runs of the entry with that text are written next to it (`Workbook::phonetics`).
     let phonetics: HashMap<&str, &PhoneticString> = wb.phonetics.iter().map(|p| (p.text.as_str(), p)).collect();
     let mut sst = format!("{XML_DECL}<sst xmlns=\"{NS_MAIN}\" count=\"{}\" uniqueCount=\"{}\">", out.sst.count, out.sst.list.len());
-    for t in &out.sst.list {
-        let _ = write!(sst, "<si>{}</si>", crate::xml::si_body(t, phonetics.get(t.as_str()).copied()));
+    for (t, rich) in &out.sst.list {
+        let phonetic = phonetics.get(t.as_str()).copied();
+        let body = match rich.as_deref().and_then(crate::rich_runs::runs_xml) {
+            Some(runs) => crate::xml::si_body_with(t, runs, phonetic),
+            None => crate::xml::si_body(t, phonetic),
+        };
+        let _ = write!(sst, "<si>{body}</si>");
     }
     sst.push_str("</sst>");
     out.part("xl/sharedStrings.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"), sst.into_bytes());

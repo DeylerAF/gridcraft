@@ -332,7 +332,7 @@ fn write_parsed(s: &mut Session, sheet: usize, at: CellRef, read: &Workbook, src
                     if format.as_str() != "General" {
                         style = cx.wb.styles.derive(style, |st| st.num_fmt = format.clone());
                     }
-                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None });
+                    cx.sheet_mut(sheet)?.set_cell(dest, Cell { value: cell.value.clone(), formula: None, style, py: None, rich: None });
                 }
                 None => {
                     cx.sheet_mut(sheet)?.remove_cell(dest);

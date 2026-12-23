@@ -622,10 +622,10 @@ fn grow_down(
             });
             if let Some(shifted) = shifted {
                 let formula = Some(std::sync::Arc::new(shifted));
-                sh_mut.set_cell(target_cell, Cell { value: gridcraft_core::Value::Empty, formula, style, py: None });
+                sh_mut.set_cell(target_cell, Cell { value: gridcraft_core::Value::Empty, formula, style, py: None, rich: None });
                 filled.insert(target_cell);
             } else if style != own_style {
-                sh_mut.set_cell(target_cell, Cell { value: gridcraft_core::Value::Empty, formula: None, style, py: None });
+                sh_mut.set_cell(target_cell, Cell { value: gridcraft_core::Value::Empty, formula: None, style, py: None, rich: None });
             }
         }
     }

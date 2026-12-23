@@ -244,13 +244,24 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                     let style = sh.style_id(c);
                     sh.set_cell(
                         c,
-                        Cell { value: Value::Error(gridcraft_core::CellError::Blocked), formula: None, style, py: Some(std::sync::Arc::new(py)) },
+                        Cell {
+                            value: Value::Error(gridcraft_core::CellError::Blocked),
+                            formula: None,
+                            style,
+                            py: Some(std::sync::Arc::new(py)),
+                            rich: None,
+                        },
                     );
                     cx.touch(si, c);
                     n += 1;
                     continue;
                 }
-                let cell = input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str()))));
+                let old = cx.wb.sheet(si).and_then(|sh| sh.cell(c)).cloned();
+                let cell = input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str())))).map(|mut x| {
+                    // The replaced text keeps the formats of the characters it shares with the old one.
+                    crate::rich::carry_over(old.as_ref(), &mut x);
+                    x
+                });
                 let sh = cx.sheet_mut(si)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

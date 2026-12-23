@@ -285,6 +285,7 @@ pub fn fill_except(
                 FillMode::Formats => {
                     let mut existing = sh.cell(*t).cloned().unwrap_or_default();
                     existing.style = cell.style;
+                    existing.rich = None;
                     writes.push((*t, Some(existing)));
                     continue;
                 }
@@ -297,6 +298,9 @@ pub fn fill_except(
                 | FillMode::LinearTrend
                 | FillMode::GrowthTrend => {
                     let style = if mode == FillMode::ValuesOnly { sh.cell(*t).map(|c| c.style).unwrap_or_default() } else { cell.style };
+                    if mode == FillMode::ValuesOnly {
+                        cell.rich = None;
+                    }
                     if let Some(f) = &cell.formula {
                         if let Some(e) = f.expr() {
                             let shifted = gridcraft_formula::adjust::shift_relative(e, t.row as i64 - sc.row as i64, t.col as i64 - sc.col as i64);
@@ -808,7 +812,7 @@ pub fn series(cx: &mut Ctx, sheet: usize, options: SeriesOptions<'_>) -> Result<
                 break;
             }
             let c = if rows { CellRef::new(lane, r.start.col + i) } else { CellRef::new(r.start.row + i, lane) };
-            writes.push((c, Cell { value: Value::number(round15(v)), formula: None, style, py: None }));
+            writes.push((c, Cell { value: Value::number(round15(v)), formula: None, style, py: None, rich: None }));
         }
     }
     let sh = cx.sheet_mut(sheet)?;
@@ -867,7 +871,7 @@ pub fn flash_fill(cx: &mut Ctx, sheet: usize, at: CellRef) -> Result<usize> {
     }
     let sh = cx.sheet_mut(sheet)?;
     for (c, out) in &writes {
-        sh.set_cell(*c, Cell { value: Value::text(out.as_str()), formula: None, style, py: None });
+        sh.set_cell(*c, Cell { value: Value::text(out.as_str()), formula: None, style, py: None, rich: None });
     }
     for (c, _) in writes {
         cx.touch(sheet, c);

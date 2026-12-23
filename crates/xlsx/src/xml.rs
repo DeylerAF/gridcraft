@@ -35,10 +35,6 @@ pub struct El {
     /// element has the bit of that child's name set ([`El::lost`]): bit `i` for the caller's
     /// listed name at place `i`, counted from 0 (the names at place 31 and on share the last bit).
     pub cut: u32,
-    /// A shared string lost text immediately before this child.
-    pub text_gap_before: bool,
-    /// A shared string lost text after its last retained child.
-    pub(crate) pending_text_gap: bool,
 }
 
 /// The bit in [`El::cut`] of the caller's listed child name at place `i`.
@@ -97,32 +93,23 @@ impl El {
 
 /// Text of a SpreadsheetML string item (`<si>`, `<is>`, comment `<text>`): `<t>` and rich text
 /// runs `<r><t>`, phonetic runs ignored (read them with [`phonetic_data`] instead — they are hints,
-/// not part of the text). Decodes `_xHHHH_` escapes.
+/// not part of the text). Decodes `_xHHHH_` escapes, each `<t>` on its own: an escape that a run
+/// boundary splits is not one, as LibreOffice reads it, and the runs read the same way, so the text
+/// is the runs' text.
 pub fn rich_text(e: &El) -> String {
     let mut s = String::new();
-    let mut decoded: Option<String> = None;
     for c in &e.children {
-        if c.text_gap_before {
-            decoded.get_or_insert_with(String::new).push_str(&decode_xstring(&s));
-            s.clear();
-        }
         match c.name.as_str() {
-            "t" => s.push_str(&c.text),
+            "t" => s.push_str(&decode_xstring(&c.text)),
             "r" => {
                 for t in c.kids("t") {
-                    s.push_str(&t.text);
+                    s.push_str(&decode_xstring(&t.text));
                 }
             }
             _ => {}
         }
     }
-    match decoded {
-        Some(mut result) => {
-            result.push_str(&decode_xstring(&s));
-            result
-        }
-        None => decode_xstring(&s),
-    }
+    s
 }
 
 /// The phonetic (furigana) data of a string item: its `<rPh>` runs in document order, and its
@@ -433,7 +420,7 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
     fn finish(
         stack: &mut [El],
         root: &mut Option<El>,
-        mut el: El,
+        el: El,
         how: Streaming<'_>,
         cb: &mut dyn FnMut(El) -> Result<(), IoError>,
         tally: &mut Tally,
@@ -501,11 +488,6 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
                             counts.retain(|(slot, n)| *n > 0 || matches!(slot, Slot::Listed(_)));
                         }
                     }
-                    // Preserve a boundary when a shared string loses text at the cap.
-                    // The next retained child carries it; consecutive losses need one boundary.
-                    if direct && parent.name == "si" && listed.is_some() && matches!(el.name.as_str(), "t" | "r") {
-                        parent.pending_text_gap = true;
-                    }
                     // A direct child of a name the caller doesn't list is nothing it reads: losing
                     // it doesn't cut the streamed element. A listed one marks its name's bit there.
                     parent.cut |= match (direct, listed) {
@@ -518,7 +500,6 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
                     if tally.kept > MAX_XML_NODES {
                         return Err(IoError::Xml(format!("the part holds more than {MAX_XML_NODES} elements")));
                     }
-                    el.text_gap_before = std::mem::take(&mut parent.pending_text_gap);
                     parent.children.push(el);
                 }
             }
@@ -714,7 +695,14 @@ pub fn t_el(s: &str) -> String {
 /// own (§18.4.8's `CT_SharedStringItem` allows it without any `rPh`), so a string whose runs were
 /// all dropped still keeps its settings.
 pub fn si_body(text: &str, phonetic: Option<&PhoneticString>) -> String {
-    let mut s = t_el(text);
+    si_body_with(text, t_el(text), phonetic)
+}
+
+/// [`si_body`] for a string whose first part is `first` (its `<t>`, or its runs, see
+/// [`rich_runs::runs_xml`](crate::rich_runs::runs_xml)) instead of a plain `<t>`; `text` is the
+/// text both show.
+pub(crate) fn si_body_with(text: &str, first: String, phonetic: Option<&PhoneticString>) -> String {
+    let mut s = first;
     let Some(p) = phonetic else { return s };
     // The model is public and restored from GridCraft JSON too, so the reader's checks are not the
     // only way data gets here: validate again and write only what the schema allows (§18.4.6: an
@@ -1220,12 +1208,13 @@ mod tests {
     }
 
     #[test]
-    fn rich_text_decodes_surrogates_only_within_the_same_stretch() {
+    fn rich_text_reads_each_element_on_its_own() {
+        // A surrogate pair split by a run boundary is two escapes, not one character, and a pair
+        // within one element is one character.
         let run = |text: &str| El { name: "r".into(), children: vec![El { name: "t".into(), text: text.into(), ..El::default() }], ..El::default() };
-        let mut si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
-        assert_eq!(rich_text(&si), "😀");
-        si.children[1].text_gap_before = true;
+        let si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
         assert_eq!(rich_text(&si), "_xD83D__xDE00_");
+        assert_eq!(rich_text(&El { children: vec![run("_xD83D__xDE00_")], ..El::default() }), "😀");
     }
 
     #[test]

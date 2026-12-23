@@ -2391,3 +2391,17 @@ fn gradient_pieces_stop_at_the_print_budget_and_the_print_says_so() {
     assert_eq!(pieces(&bytes), 40 * 144);
     assert!(!gradients_solid);
 }
+
+#[test]
+fn rich_text_prints_each_run_as_its_own_piece_of_the_line() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "plain bold"})).unwrap();
+    s.execute("cell.formatText", json!({"cell": "A1", "start": 6, "end": 10, "bold": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "H2O"})).unwrap();
+    s.execute("cell.formatText", json!({"cell": "A2", "start": 1, "end": 2, "vert": "sub"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    // Each run is its own text operator, so the bold word and the subscript are drawn apart.
+    assert!(contains(&pdf, "(plain ) Tj"), "plain run drawn");
+    assert!(contains(&pdf, "(bold) Tj"), "bold run drawn");
+    assert!(contains(&pdf, "(H) Tj") && contains(&pdf, "(2) Tj") && contains(&pdf, "(O) Tj"), "subscript run drawn");
+}

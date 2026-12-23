@@ -24,6 +24,7 @@ pub mod pivot;
 pub mod pivot_calc;
 pub mod recent;
 pub mod record;
+pub(crate) mod rich;
 pub mod sample;
 pub mod selection;
 pub mod shapes;

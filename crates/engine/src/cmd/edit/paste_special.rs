@@ -385,6 +385,17 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
                             }
                         }
                     }
+                    // Rich text runs come with a paste of all (and a cut), and with no other paste; a
+                    // comment or validation paste keeps the destination's own. Runs that no longer join to
+                    // the text (an operation changed it) are dropped.
+                    new.rich = match what {
+                        What::All | What::AllExceptBorders => crate::rich::kept_at(src_sheet, sc),
+                        What::Comments | What::Validation | What::ColumnWidths => old.rich.clone(),
+                        _ => None,
+                    };
+                    if new.rich_runs().is_none() {
+                        new.rich = None;
+                    }
                     let hyperlink = if what == What::All { src_sheet.hyperlinks.get(&sc).cloned() } else { None };
                     if hyperlink.is_some() || writes_content {
                         let inherits_style = !matches!(what, What::All | What::AllExceptBorders);

@@ -1,7 +1,7 @@
 //! How cells look as text: number formats applied, for the grid, clipboard, CSV and agents.
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Sheet, Workbook};
+use gridcraft_model::{Color, RichRun, Sheet, Underline, Workbook};
 use gridcraft_numfmt::{Formatted, NumberFormat, format_value, format_value_full};
 
 /// Parsed number formats are cached by code, per thread (numfmt's cache).
@@ -122,6 +122,34 @@ pub fn cell_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
         return format!("={}", f.text);
     }
     shown_text(wb, sheet, c)
+}
+
+/// The runs of a text cell for a program that draws them, each with its font resolved: a run
+/// without its own font takes the cell's effective font (its style, changed by the conditional
+/// format `look` when one applies; a run's own colour is kept). `None` when the cell has no runs,
+/// or when the text as shown is not the text of its runs (a number format that writes the text
+/// differently).
+pub fn rich_runs(wb: &Workbook, sheet: &Sheet, c: CellRef, look: Option<&crate::cf::CfLook>) -> Option<Vec<RichRun>> {
+    let cell = sheet.cell(c)?;
+    let runs = cell.rich_runs()?;
+    let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
+    if shown_text(wb, sheet, c) != joined {
+        return None;
+    }
+    let mut base = wb.styles.get(cell.style).font.clone();
+    if let Some(st) = look.and_then(|l| l.style.as_ref()) {
+        // The same overrides the grid paints with: a conditional colour, bold, italic, underline, strike.
+        if st.font.color != Color::Auto {
+            base.color = st.font.color;
+        }
+        base.bold |= st.font.bold;
+        base.italic |= st.font.italic;
+        if st.font.underline != Underline::None {
+            base.underline = st.font.underline;
+        }
+        base.strike |= st.font.strike;
+    }
+    Some(runs.iter().map(|r| RichRun { text: r.text.clone(), font: Some(r.font.clone().unwrap_or_else(|| base.clone())) }).collect())
 }
 
 /// A cell's value with its number format applied, independent of column width: no `#####`

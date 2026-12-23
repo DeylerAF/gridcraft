@@ -7,7 +7,7 @@ use gridcraft_formula::Expr;
 use serde::{Deserialize, Serialize};
 
 use crate::python::PyCode;
-use crate::style::StyleId;
+use crate::style::{Font, StyleId};
 
 /// A parsed formula. `text` is the canonical formula text without the leading `=`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -89,6 +89,43 @@ pub struct CellPicture {
     pub alt: String,
 }
 
+/// One part of a rich text cell: a piece of the text and the font it has, if not the cell's own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RichRun {
+    pub text: String,
+    /// `None` is the cell's own font, as an XLSX run without `rPr` has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<Font>,
+}
+
+/// The runs of a text cell that has formats of its own in some of its parts (Excel's rich text).
+/// Only [`Cell::rich_runs`] hands them out, and only while they join to the cell's text.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RichText {
+    pub runs: Vec<RichRun>,
+}
+
+/// The most runs a cell keeps. Every run holds at least one character and a cell's text is at
+/// most [`gridcraft_core::MAX_TEXT_CHARS`] long, so this never cuts a run that could be kept.
+pub const MAX_RICH_RUNS: usize = gridcraft_core::MAX_TEXT_CHARS;
+
+impl RichText {
+    /// The rich text for `runs`: empty runs are dropped and neighbours with equal fonts are
+    /// joined. `None` when no run keeps a font of its own (plain text has no rich text), or when
+    /// there are more runs than [`MAX_RICH_RUNS`].
+    pub fn from_runs(runs: Vec<RichRun>) -> Option<Arc<RichText>> {
+        let mut joined: Vec<RichRun> = Vec::with_capacity(runs.len());
+        for run in runs.into_iter().filter(|r| !r.text.is_empty()) {
+            match joined.last_mut() {
+                Some(last) if last.font == run.font => last.text.push_str(&run.text),
+                _ => joined.push(run),
+            }
+        }
+        let styled = joined.iter().any(|r| r.font.is_some());
+        (styled && joined.len() <= MAX_RICH_RUNS).then(|| Arc::new(RichText { runs: joined }))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
     /// Constant value, or the cached result of the formula or Python code.
@@ -98,32 +135,52 @@ pub struct Cell {
     /// Python code, for a Python cell (which has no formula).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub py: Option<Arc<PyCode>>,
+    /// Formats of parts of the text, for a text cell. Read it through [`Cell::rich_runs`], which
+    /// refuses runs that no longer join to the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rich: Option<Arc<RichText>>,
 }
 
 impl Cell {
     pub fn value(v: Value) -> Cell {
-        Cell { value: v, formula: None, style: StyleId::DEFAULT, py: None }
+        Cell { value: v, formula: None, style: StyleId::DEFAULT, py: None, rich: None }
     }
     pub fn formula(f: Formula) -> Cell {
-        Cell { value: Value::Empty, formula: Some(Arc::new(f)), style: StyleId::DEFAULT, py: None }
+        Cell { value: Value::Empty, formula: Some(Arc::new(f)), style: StyleId::DEFAULT, py: None, rich: None }
     }
     /// A value cell with this style.
     pub fn styled(v: Value, style: StyleId) -> Cell {
-        Cell { value: v, formula: None, style, py: None }
+        Cell { value: v, formula: None, style, py: None, rich: None }
     }
-    /// No value, no formula, no Python code and the default style: storing it is pointless.
+    /// The runs of this text cell, with their own fonts. `None` when the cell has none, holds a
+    /// formula or Python code, or holds a value that is not text, and when the runs no longer
+    /// join to the cell's text (the value was replaced without its runs): a stale run is never
+    /// shown or saved as a format of another text.
+    pub fn rich_runs(&self) -> Option<&[RichRun]> {
+        let rich = self.rich.as_deref()?;
+        if self.formula.is_some() || self.py.is_some() {
+            return None;
+        }
+        let Value::Text(text) = &self.value else {
+            return None;
+        };
+        rich.runs.iter().flat_map(|r| r.text.chars()).eq(text.chars()).then_some(rich.runs.as_slice())
+    }
+    /// No value, no formula, no Python code, no rich text and the default style: storing it is
+    /// pointless.
     pub fn is_blank(&self) -> bool {
-        self.value.is_empty() && self.formula.is_none() && self.style == StyleId::DEFAULT && self.py.is_none()
+        self.value.is_empty() && self.formula.is_none() && self.style == StyleId::DEFAULT && self.py.is_none() && self.rich.is_none()
     }
     /// Whether the cell holds content (a value, a formula or Python code), formats aside.
     pub fn has_content(&self) -> bool {
         !self.value.is_empty() || self.formula.is_some() || self.py.is_some()
     }
-    /// Removes the content (value, formula and Python code), keeping the style.
+    /// Removes the content (value, formula, Python code and rich text), keeping the style.
     pub fn clear_content(&mut self) {
         self.value = Value::Empty;
         self.formula = None;
         self.py = None;
+        self.rich = None;
     }
     /// What the formula bar shows: a formula, a Python cell's code, or the value.
     pub fn input_text(&self) -> String {
@@ -204,6 +261,62 @@ mod tests {
             formulas += 1;
         }
         assert_eq!(formulas, 4);
+        Ok(())
+    }
+
+    fn run(text: &str, bold: bool) -> RichRun {
+        let font = bold.then(|| Font { bold: true, ..Font::default() });
+        RichRun { text: text.to_string(), font }
+    }
+
+    fn text_cell(text: &str, runs: Vec<RichRun>) -> Cell {
+        let mut cell = Cell::value(Value::text(text));
+        cell.rich = RichText::from_runs(runs);
+        cell
+    }
+
+    #[test]
+    fn rich_runs_are_handed_out_only_while_they_join_to_the_text() {
+        let cell = text_cell("ab cd", vec![run("ab", true), run(" cd", false)]);
+        assert_eq!(cell.rich_runs().map(|r| r.len()), Some(2));
+        // The value replaced without its runs: the stale runs stay hidden.
+        let mut stale = cell.clone();
+        stale.value = Value::text("xyz");
+        assert_eq!(stale.rich_runs(), None);
+        // A number, a formula or Python code never has runs, even if some are left behind.
+        let mut number = cell.clone();
+        number.value = Value::Number(1.0);
+        assert_eq!(number.rich_runs(), None);
+        let mut formula = cell.clone();
+        formula.formula = Some(Arc::new(Formula::new("=A1")));
+        assert_eq!(formula.rich_runs(), None);
+        // The runs join the same text however the characters are split (here one letter per run).
+        let split = text_cell("abc", "abc".chars().map(|c| run(&c.to_string(), c == 'b')).collect());
+        assert_eq!(split.rich_runs().map(|r| r.len()), Some(3));
+    }
+
+    #[test]
+    fn rich_text_joins_equal_neighbours_and_drops_empty_or_plain_runs() {
+        let rich = RichText::from_runs(vec![run("a", true), run("", false), run("b", true), run("c", false)]);
+        let runs = rich.as_deref().map(|r| r.runs.clone()).unwrap_or_default();
+        assert_eq!(runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(), ["ab", "c"]);
+        assert!(runs[0].font.is_some() && runs[1].font.is_none());
+        // Every run plain: no rich text at all.
+        assert!(RichText::from_runs(vec![run("a", false), run("b", false)]).is_none());
+        assert!(RichText::from_runs(vec![run("", true)]).is_none());
+    }
+
+    #[test]
+    fn cells_read_from_json_without_rich_text_are_plain_and_write_the_same() -> Result<(), serde_json::Error> {
+        // A cell saved before runs existed has no rich key, and a plain cell writes none either.
+        let plain_json = serde_json::to_string(&Cell::value(Value::text("hi")))?;
+        assert!(!plain_json.contains("rich"), "a cell without runs writes no rich key");
+        let plain: Cell = serde_json::from_str(&plain_json)?;
+        assert!(plain.rich.is_none());
+        let cell = text_cell("ab", vec![run("a", true), run("b", false)]);
+        let back: Cell = serde_json::from_str(&serde_json::to_string(&cell)?)?;
+        assert_eq!(back, cell);
+        assert_eq!(back.rich_runs().map(|r| r.len()), Some(2));
         Ok(())
     }
 }
