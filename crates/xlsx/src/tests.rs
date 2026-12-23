@@ -82,6 +82,45 @@ pub fn make_zip(parts: &[(&str, &[u8])]) -> Vec<u8> {
     z.finish().unwrap().into_inner()
 }
 
+/// Panics unless `text` is well-formed XML to a strict reader: the elements close in order and none
+/// is left open, and no attribute value holds a bare `<` or an `&` that starts no reference. The
+/// crate's own reader takes such values, so a file that holds one passes its own round trip and
+/// still fails to open in another program; this check is what catches it.
+pub fn assert_strict_xml(name: &str, text: &str) {
+    use quick_xml::Reader;
+    use quick_xml::events::Event;
+    // An attribute value is read raw, as written: `&` must start `&amp;`, `&lt;`, `&#…;` and the like.
+    let bare = |raw: &str| {
+        let known = |n: &str| matches!(n, "amp" | "lt" | "gt" | "quot" | "apos") || n.starts_with('#');
+        raw.contains('<') || raw.split('&').skip(1).any(|part| !part.split_once(';').is_some_and(|(n, _)| known(n)))
+    };
+    let mut reader = Reader::from_str(text);
+    let mut open = 0usize;
+    loop {
+        match reader.read_event().unwrap_or_else(|e| panic!("{name}: not well-formed: {e}")) {
+            Event::Start(e) => {
+                open += 1;
+                check_attributes(name, &e, bare);
+            }
+            Event::Empty(e) => check_attributes(name, &e, bare),
+            Event::End(_) => open = open.checked_sub(1).unwrap_or_else(|| panic!("{name}: a closing tag with nothing open")),
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    assert_eq!(open, 0, "{name}: an element is left open");
+}
+
+fn check_attributes(name: &str, e: &quick_xml::events::BytesStart<'_>, bare: impl Fn(&str) -> bool) {
+    let tag = e.name();
+    let tag = tag.as_ref();
+    for attr in e.attributes() {
+        let attr = attr.unwrap_or_else(|err| panic!("{name}: a malformed attribute in <{tag}>: {err}"));
+        let key = attr.key.as_ref();
+        assert!(!bare(&attr.value), "{name}: attribute {key} of <{tag}> holds a bare < or &: {}", attr.value);
+    }
+}
+
 pub const CT: &str = r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>"#;
 pub const ROOT_RELS: &str = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#;
 

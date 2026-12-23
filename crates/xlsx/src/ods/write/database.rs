@@ -206,5 +206,10 @@ fn comparison(field: u32, (op, value): &(String, String), losses: &mut Losses) -
             return None;
         }
     };
-    Some(format!(r#"<table:filter-condition table:field-number="{field}" table:value="{}" table:operator="{spelling}"/>"#, esc_attr(value)))
+    // The operator is an attribute too: a "<" in it must be escaped like the value is.
+    Some(format!(
+        r#"<table:filter-condition table:field-number="{field}" table:value="{}" table:operator="{}"/>"#,
+        esc_attr(value),
+        esc_attr(spelling)
+    ))
 }

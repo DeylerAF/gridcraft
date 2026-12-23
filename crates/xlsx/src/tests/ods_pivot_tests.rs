@@ -69,6 +69,14 @@ fn read_back(wb: &Workbook) -> (Vec<PivotTable>, Vec<String>) {
     (pivots, report.warnings)
 }
 
+/// The text of the package's `content.xml`.
+fn content_of(bytes: &[u8]) -> String {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut text = String::new();
+    zip.by_name("content.xml").unwrap().read_to_string(&mut text).unwrap();
+    text
+}
+
 /// The package with the part `content.xml` rewritten by `edit`.
 fn with_content(bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
@@ -100,6 +108,7 @@ fn a_definition_survives_a_round_trip() {
     pt.layout = PivotLayout::Outline;
     pt.last_range = Some(RangeRef::new(at("A4"), at("C9")));
     add(&mut wb, pt);
+    super::assert_strict_xml("content.xml", &content_of(&write_ods(&wb).unwrap()));
     let (pivots, warnings) = read_back(&wb);
     assert_eq!(pivots.len(), 1, "{warnings:?}");
     let back = &pivots[0];

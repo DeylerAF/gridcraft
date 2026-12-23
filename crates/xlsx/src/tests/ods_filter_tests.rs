@@ -418,6 +418,7 @@ fn written_workbook() -> Workbook {
 fn autofilters_and_tables_are_written_and_read_back_the_same() {
     let wb = written_workbook();
     let bytes = write_ods(&wb).expect("written");
+    super::assert_strict_xml("content.xml", &part(&bytes, "content.xml"));
     let (back, _) = read_ods(&bytes).expect("read");
 
     let lists = sheet_named(&back, "Lists").autofilter.clone().expect("the AutoFilter of Lists");
@@ -440,6 +441,24 @@ fn autofilters_and_tables_are_written_and_read_back_the_same() {
     assert_eq!(table.filter, vec![(1, FilterCriterion::Custom { a: (">=".into(), "2".into()), b: None, and: false })]);
     let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
     assert_eq!(names, ["Region", "Units", "Price"]);
+}
+
+#[test]
+fn a_less_than_comparison_is_written_as_well_formed_xml() {
+    // The operator is an attribute value: a bare "<" in it makes the part malformed for LibreOffice.
+    let between = FilterCriterion::Custom { a: (">=".into(), "10".into()), b: Some(("<=".into(), "50".into())), and: true };
+    let below = FilterCriterion::Custom { a: ("<".into(), "3".into()), b: None, and: false };
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(std::sync::Arc::new(autofilter_sheet("Between", vec![(1, between.clone())])));
+    wb.sheets.push(std::sync::Arc::new(autofilter_sheet("Below", vec![(1, below.clone())])));
+    let bytes = write_ods(&wb).expect("written");
+    let content = part(&bytes, "content.xml");
+    super::assert_strict_xml("content.xml", &content);
+    assert!(content.contains(r#"table:operator="&lt;=""#), "the operator is escaped: {content}");
+    let (back, _) = read_ods(&bytes).expect("read");
+    assert_eq!(sheet_named(&back, "Between").autofilter.clone().expect("the AutoFilter").criteria, vec![(1, between)]);
+    assert_eq!(sheet_named(&back, "Below").autofilter.clone().expect("the AutoFilter").criteria, vec![(1, below)]);
 }
 
 #[test]
