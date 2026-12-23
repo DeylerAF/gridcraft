@@ -348,8 +348,12 @@ pub(super) fn table_rename(s: &mut Session, p: &Json) -> Result<Json> {
             }
             t.name = name.clone();
         }
-        for t in &mut sh.tables {
-            rename_table_in_columns(t, &old, &name);
+        // The formulas of the columns are told in the tables too, the ones of the other sheets' tables among them.
+        let told = |t: &Table| t.columns.iter().any(|c| c.formula.is_some() || c.totals == TotalsFn::Custom);
+        for i in 0..cx.wb.sheets.len() {
+            if cx.wb.sheet(i).is_some_and(|sh| sh.tables.iter().any(told)) {
+                cx.sheet_mut(i)?.tables.iter_mut().for_each(|t| rename_table_in_columns(t, &old, &name));
+            }
         }
         // Every reference to the table follows the rename. A bare name that is also a defined
         // name where it is held resolves to the defined name, so it is not the table; in a

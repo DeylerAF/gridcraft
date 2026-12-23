@@ -364,7 +364,20 @@ fn set(s: &mut Session, p: &Json) -> Result<Json> {
                 _ => return Err(bad(SET, "`source` is the data of one sparkline: choose its cell")),
             }
         }
-        sparklines.iter_mut().filter(|sp| cells.contains(&sp.cell)).enumerate().for_each(|(index, sp)| change.apply(sp, id.saturating_add(index)));
+        // The ones without a group that get a scale for all of them are a group from now on: one for each look, which a
+        // group has only one of.
+        let shared = [change.minimum, change.maximum].contains(&Some(Some(SparklineAxis::Group)));
+        let mut made: Vec<Sparkline> = Vec::new();
+        for (index, sp) in sparklines.iter_mut().filter(|sp| cells.contains(&sp.cell)).enumerate() {
+            let alone = sp.group.is_none();
+            change.apply(sp, id.saturating_add(index));
+            if alone && shared {
+                match made.iter().find(|first| first.looks_like(sp)) {
+                    Some(first) => sp.group = first.group,
+                    None => made.push(sp.clone()),
+                }
+            }
+        }
         Ok(json!({"sparklines": cells.len()}))
     })
 }

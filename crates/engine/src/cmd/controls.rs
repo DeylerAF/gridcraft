@@ -24,8 +24,8 @@ pub use choices::{MAX_ITEMS, group_of, item_at, item_count, items};
 pub(crate) use choices::{mark_first_buttons, sync_linked_values};
 
 use super::{
-    CommandSpec, EngineError, PROTECTED, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, find_command,
-    has_doc, split_sheet, stash, str_param, u32_param,
+    CommandSpec, EngineError, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, find_command, has_doc,
+    split_sheet, stash, str_param, u32_param,
 };
 use crate::macros::policy::{Policy, macro_policy};
 
@@ -286,6 +286,14 @@ pub fn link_target(wb: &Workbook, host: usize, link: &str) -> Option<(usize, Cel
     Some((si, CellRef::parse(body.trim())?))
 }
 
+/// Says the sheet of a stored reference that names none, for a control that goes to another sheet.
+pub(crate) fn on_sheet(reference: &mut String, sheet: &str) {
+    let text = reference.trim().trim_start_matches('=');
+    if !text.is_empty() && split_sheet(text).0.is_none() {
+        *reference = format!("{}!{text}", gridcraft_formula::quote_sheet(sheet));
+    }
+}
+
 /// A link parameter in its stored form: `$B$2` on the host sheet, `'My Sheet'!$B$2` elsewhere.
 /// An empty text removes the link.
 fn link_param(cmd: &str, wb: &Workbook, host: usize, p: &Json) -> Result<Option<Option<String>>> {
@@ -332,10 +340,12 @@ fn insert_button(s: &mut Session, p: &Json) -> Result<Json> {
     let anchor = new_anchor(s, p, (96.0, 28.0))?;
     let action = action_param(s, CMD, p)?;
     let d = s.doc()?;
+    crate::cmd::refuse_locked_objects(s, d.wb.active_sheet())?;
     let id = d.wb.next_object_id();
     let text = text_param(CMD, p, "text")?.unwrap_or_else(|| format!("Button {id}"));
     let sheet = d.wb.active_sheet();
-    let control = FormControl { id, kind: ControlKind::Button, anchor, text, action, ..FormControl::default() };
+    let font = new_letters(&d.wb);
+    let control = FormControl { id, kind: ControlKind::Button, anchor, text, font, action, ..FormControl::default() };
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.controls.push(control);
         Ok(json!({"control": id}))
@@ -353,6 +363,7 @@ fn insert_number_control(s: &mut Session, p: &Json, kind: ControlKind) -> Result
     let anchor = new_anchor(s, p, size)?;
     let d = s.doc()?;
     let sheet = d.wb.active_sheet();
+    crate::cmd::refuse_locked_objects(s, sheet)?;
     let id = d.wb.next_object_id();
     let mut c = FormControl { id, kind, anchor, horizontal, ..FormControl::default() };
     numbers(cmd, p, &mut c)?;
@@ -425,25 +436,20 @@ fn find(s: &Session, cmd: &str, p: &Json) -> Result<(usize, usize, FormControl)>
 
 /// Drawing objects on a protected sheet can't be changed while they are locked.
 /// For the object commands (`object.move`, `object.delete`, `object.setAnchorMode`, `arrange.*`,
-/// `arrange.align`): refuses to change form controls `ids` on `sheet` when one is locked and the
-/// sheet is protected, as `control.format` and `control.assign` do. Other kinds pass.
+/// `arrange.align`): refuses to change the objects `ids` on `sheet` when its protection locks them. A
+/// form control says itself whether it is locked, as `control.format` and `control.assign` have it.
 pub(crate) fn check_objects_unlocked(s: &Session, sheet: usize, kind: ObjKind, ids: &[u32]) -> Result<()> {
-    if kind != ObjKind::Control {
+    let free = |sh: &Sheet| kind == ObjKind::Control && !sh.controls.iter().any(|c| c.locked && ids.contains(&c.id));
+    if s.doc()?.wb.sheet(sheet).is_some_and(free) {
         return Ok(());
     }
-    let Some(sh) = s.doc()?.wb.sheet(sheet) else { return Ok(()) };
-    if sh.is_protected() && sh.controls.iter().any(|c| c.locked && ids.contains(&c.id)) {
-        return Err(EngineError::Other(PROTECTED.into()));
-    }
-    Ok(())
+    crate::cmd::refuse_locked_objects(s, sheet)
 }
 
 fn check_unlocked(s: &Session, sheet: usize, c: &FormControl) -> Result<()> {
-    if c.locked && s.doc()?.wb.sheet(sheet).is_some_and(Sheet::is_protected) {
-        return Err(EngineError::Other(PROTECTED.into()));
-    }
-    Ok(())
+    if c.locked { crate::cmd::refuse_locked_objects(s, sheet) } else { Ok(()) }
 }
+
 /// A whole number from `min` to `max` named `key`, if given (numbers in text count). Anything
 /// else is refused with a message that names the parameter and its range.
 fn int_param(cmd: &str, p: &Json, key: &str, min: u64, max: u64) -> Result<Option<u64>> {
@@ -592,6 +598,13 @@ fn insert_name(kind: ControlKind) -> &'static str {
     }
 }
 
+/// The letters of a new caption: the ones of the workbook's cells, at 10 points. A file that says them looks the same
+/// in every program, and LibreOffice reads only the captions that do.
+fn new_letters(wb: &Workbook) -> std::collections::BTreeMap<String, String> {
+    let face = wb.styles.get(gridcraft_model::StyleId::DEFAULT).font.name.clone();
+    [("color", "#000000".to_string()), ("face", face), ("size", "200".to_string())].into_iter().map(|(key, value)| (key.to_string(), value)).collect()
+}
+
 /// The size a new control of `kind` takes, in points.
 fn new_size(kind: ControlKind) -> (f32, f32) {
     match kind {
@@ -611,10 +624,12 @@ fn insert_choice(s: &mut Session, p: &Json, kind: ControlKind) -> Result<Json> {
     let anchor = new_anchor(s, p, new_size(kind))?;
     let d = s.doc()?;
     let sheet = d.wb.active_sheet();
+    crate::cmd::refuse_locked_objects(s, sheet)?;
     let id = d.wb.next_object_id();
     let mut c = FormControl { id, kind, anchor, ..FormControl::default() };
     if kind.has_text() {
         c.text = text_param(cmd, p, "text")?.unwrap_or_else(|| format!("{} {id}", kind.label()));
+        c.font = new_letters(&d.wb);
     }
     if let Some(link) = link_param(cmd, &d.wb, sheet, p)? {
         c.link = link;

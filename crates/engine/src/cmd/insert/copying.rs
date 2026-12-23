@@ -59,7 +59,7 @@ pub(super) fn paste_object(s: &mut Session, p: &Json) -> Result<Json> {
     let clip = s.object_clip.clone().ok_or_else(|| EngineError::Other("No object has been copied.".into()))?;
     let at: Option<CellRef> = cell_param(s, p, "at")?;
     let d = s.doc()?;
-    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+    if d.wb.active().is_some_and(|sh| sh.locks_objects()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let same = d.uid == clip.doc_uid;
@@ -76,6 +76,9 @@ pub(super) fn paste_object(s: &mut Session, p: &Json) -> Result<Json> {
     let kept = source.preserved.as_deref();
     let file = kept.and_then(|k| k.objects.iter().find(|k| k.id == old)).map(|k| PreservedObject { id, ..k.clone() });
     let chart_file = kept.filter(|_| same).and_then(|k| k.charts.iter().find(|k| k.id == old)).map(|k| PreservedChart { id, ..k.clone() });
+    // The name its sheet has now, when the copy goes to another one.
+    let home = d.wb.sheets.iter().find(|sh| Some(sh.uid.get()) == uid).map_or_else(|| source.name.clone(), |sh| sh.name.clone());
+    let elsewhere = (same && d.wb.sheet(to).map(|sh| sh.uid.get()) != uid).then_some(home);
     let object = ObjRef::new(clip.object.kind, id);
     if object.kind == ObjKind::Slicer {
         let slicer = source.slicers.iter().find(|x| x.id == old).ok_or_else(gone)?;
@@ -108,8 +111,13 @@ pub(super) fn paste_object(s: &mut Session, p: &Json) -> Result<Json> {
             ObjKind::Control => {
                 let mut control = source.controls.iter().find(|x| x.id == old).ok_or_else(gone)?.clone();
                 if !same {
-                    // its cell and what it runs are of the other workbook
-                    (control.link, control.action) = (None, None);
+                    // its cells and what it runs are of the other workbook
+                    (control.link, control.source, control.action) = (None, None, None);
+                } else if let Some(name) = &elsewhere {
+                    // its cells stay the ones they were: a reference without a sheet is about the sheet it is on
+                    for text in [&mut control.link, &mut control.source].into_iter().flatten() {
+                        crate::cmd::controls::on_sheet(text, name);
+                    }
                 }
                 sh.controls.push(gridcraft_model::FormControl { id, anchor, name: String::new(), ..control });
             }
@@ -266,6 +274,28 @@ mod tests {
         s.execute("object.paste", json!({})).unwrap();
         let control = sheet(&s, 0).controls[0].clone();
         assert_eq!((control.link, control.action), (None, None));
+    }
+
+    #[test]
+    fn a_control_pasted_on_another_sheet_still_works_its_own_cells() {
+        let mut s = session();
+        s.execute("sheet.rename", json!({"name": "My data"})).unwrap();
+        let list = s.execute("insert.listBox", json!({"at": "F2", "source": "$A$2:$A$4", "link": "$D$1"})).unwrap()["control"].clone();
+        s.execute("object.copy", json!({"kind": "control", "id": list})).unwrap();
+        s.execute("object.paste", json!({"at": "H2"})).unwrap();
+        let told = |s: &Session, at: usize| sheet(s, at).controls.last().map(|c| (c.source.clone().unwrap(), c.link.clone().unwrap())).unwrap();
+        assert_eq!(told(&s, 0), ("$A$2:$A$4".to_string(), "$D$1".to_string()));
+        s.execute("home.insertSheet", json!({})).unwrap();
+        s.execute("object.paste", json!({"at": "B2"})).unwrap();
+        assert_eq!(told(&s, 1), ("'My data'!$A$2:$A$4".to_string(), "'My data'!$D$1".to_string()));
+        let copy = sheet(&s, 1).controls[0].id;
+        s.execute("control.setValue", json!({"id": copy, "value": 2})).unwrap();
+        assert_eq!(sheet(&s, 0).value(CellRef::new(0, 3)), gridcraft_core::Value::Number(2.0));
+        // In another workbook there are no such cells.
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("object.paste", json!({"at": "B2"})).unwrap();
+        let control = sheet(&s, 0).controls[0].clone();
+        assert_eq!((control.source, control.link, control.action), (None, None, None));
     }
 
     #[test]

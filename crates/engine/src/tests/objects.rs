@@ -19,6 +19,68 @@ fn id_of(v: &serde_json::Value, key: &str) -> u32 {
     v[key].as_u64().unwrap() as u32
 }
 
+#[test]
+fn the_objects_of_a_protected_sheet_stay_as_they_are_unless_it_lets_them_be_edited() {
+    let mut s = s();
+    let objs = every_kind(&mut s);
+    let (chart, shape, control) = (objs[0].id, objs[2].id, objs[5].id);
+    let asked = [
+        ("insert.shape", json!({"kind": "rectangle"})),
+        ("insert.textBox", json!({"text": "a"})),
+        ("insert.icons", json!({"name": "star"})),
+        ("insert.wordArt", json!({"text": "a"})),
+        ("insert.equation", json!({"latex": "y"})),
+        ("insert.button", json!({})),
+        ("insert.slider", json!({})),
+        ("insert.checkBoxControl", json!({})),
+        ("insert.chart", json!({"range": "B1:B5", "type": "line"})),
+        ("insert.slicer", json!({"table": "Sales", "column": "Qty"})),
+        ("draw.stroke", json!({"points": [[1, 1], [9, 9]]})),
+        ("chart.set", json!({"chart": chart, "title": "Sold"})),
+        ("object.move", json!({"kind": "shape", "id": shape, "at": "J9"})),
+        ("object.setAnchorMode", json!({"kind": "shape", "id": shape, "mode": "absolute"})),
+        ("control.format", json!({"id": control, "print": false})),
+        ("review.newComment", json!({"cell": "A9", "text": "a"})),
+        ("review.newNote", json!({"cell": "A10", "text": "a"})),
+        ("chart.delete", json!({"chart": chart})),
+        ("object.delete", json!({"kind": "shape", "id": shape})),
+    ];
+    s.execute("review.protectSheet", json!({})).unwrap();
+    let before = s.doc().unwrap().wb.clone();
+    for (command, params) in &asked {
+        let answer = s.execute(command, params.clone());
+        assert!(answer.as_ref().is_err_and(|e| e.to_string().contains("protected")), "{command}: {answer:?}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().wb, &before), "nothing changed");
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({"editObjects": true})).unwrap();
+    for (command, params) in &asked {
+        s.execute(command, params.clone()).unwrap_or_else(|e| panic!("{command}: {e}"));
+    }
+    // The cells are still locked.
+    assert!(s.execute("cell.set", json!({"cell": "A9", "input": "1"})).is_err());
+}
+
+#[test]
+fn a_link_is_put_on_a_protected_sheet_only_where_it_lets_links_be_inserted() {
+    let mut s = s();
+    s.execute("insert.link", json!({"cell": "B2", "target": "https://example.com"})).unwrap();
+    let link = json!({"cell": "A1", "target": "https://example.com"});
+    s.execute("review.protectSheet", json!({})).unwrap();
+    for params in [link.clone(), json!({"cell": "B2", "remove": true})] {
+        let answer = s.execute("insert.link", params);
+        assert!(answer.as_ref().is_err_and(|e| e.to_string().contains("Inserting hyperlinks")), "{answer:?}");
+    }
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("review.protectSheet", json!({"insertHyperlinks": true})).unwrap();
+    // Excel asks for an unlocked cell too.
+    assert!(s.execute("insert.link", link.clone()).is_err());
+    s.execute("review.unprotectSheet", json!({})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"protection": {"locked": false}}})).unwrap();
+    s.execute("review.protectSheet", json!({"insertHyperlinks": true})).unwrap();
+    s.execute("insert.link", link).unwrap();
+}
+
 /// A table with one object of each kind on the first sheet: a chart, a picture, a shape, a
 /// slicer, an equation and a form control, in `ObjKind::ALL` order.
 fn every_kind(s: &mut Session) -> [ObjRef; 6] {

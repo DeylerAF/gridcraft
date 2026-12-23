@@ -16,7 +16,7 @@ use crate::{Error, Family, Font};
 /// Most faces the registry holds: registered faces and their emphasised variants together.
 pub const MAX_FACES: usize = 512;
 /// Most fallback faces [`set_fallback_faces`] keeps; later ones are ignored.
-const MAX_FALLBACKS: usize = 16;
+const MAX_FALLBACKS: usize = 32;
 /// Largest glyph count of one font program a document can draw: CIDs are two bytes, and CID 0 is
 /// the notdef glyph.
 pub(crate) const MAX_GLYPHS_PER_PROGRAM: usize = 65_534;

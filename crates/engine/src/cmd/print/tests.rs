@@ -687,6 +687,32 @@ fn header_footer_date_follows_the_workbook_date_system() {
 }
 
 #[test]
+fn the_time_of_a_header_is_written_as_in_the_persons_region() {
+    let mut wb = Workbook::new();
+    let time = hf_date_time(&wb).1;
+    assert!(time.ends_with("AM") || time.ends_with("PM"), "{time}");
+    wb.region = gridcraft_core::region::lookup("es-ES");
+    let time = hf_date_time(&wb).1;
+    assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{time}");
+}
+
+#[test]
+fn a_very_long_line_does_not_keep_a_sheet_from_being_printed() {
+    let mut s = s();
+    let mut wb = s.doc().unwrap().wb.as_ref().clone();
+    let long = format!("א{}", "a".repeat(140_000));
+    let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+    for (row, text) in [(0, long.clone()), (1, format!("\u{200E}{long}")), (2, "last".to_string())] {
+        sheet.cells.set(CellRef::new(row, 0), gridcraft_model::Cell::value(Value::text(text)));
+    }
+    let bytes = crate::io::save_bytes(&wb, "x.json").unwrap();
+    s.execute("file.open", json!({"name": "x.json", "base64": crate::io::base64_encode(&bytes)})).unwrap();
+    assert!(contains(&pdf_of(&mut s, json!({})).0, "(last) Tj"));
+    s.execute("home.wrapText", json!({"range": "A1:A2", "on": true})).unwrap();
+    assert!(contains(&pdf_of(&mut s, json!({})).0, "(last) Tj"));
+}
+
+#[test]
 fn header_footer_section_edits_are_undoable_and_views_are_per_sheet() {
     let mut s = s();
     s.execute("pageLayout.headerFooter", json!({"header": "&LLeft&RRight"})).unwrap();

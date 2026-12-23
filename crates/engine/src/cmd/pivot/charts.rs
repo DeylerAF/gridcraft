@@ -81,6 +81,7 @@ pub(super) fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
         pivot: Some(link),
         plotted: Default::default(),
     };
+    crate::cmd::refuse_locked_objects(s, si)?;
     edit(s, |cx| {
         cx.sheet_mut(si)?.charts.push(chart);
         Ok(json!({"chart": id, "pivot": pivot_name, "series": n}))

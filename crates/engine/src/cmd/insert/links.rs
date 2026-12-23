@@ -13,7 +13,9 @@ pub(super) fn compiled() -> bool {
 pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let at = cell_param_on(s, p, "cell", sheet)?.unwrap_or(s.doc()?.selection.active);
+    let allowed = |s: &Session| crate::cmd::refuse_unless_allowed(s, sheet, "Inserting hyperlinks", |p| p.insert_hyperlinks);
     if bool_param(p, "remove").unwrap_or(false) {
+        allowed(s)?;
         return edit(s, |cx| {
             cx.sheet_mut(sheet)?.hyperlinks.remove(&at);
             Ok(Json::Null)
@@ -23,6 +25,7 @@ pub(super) fn insert_link(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("insertLink".into(), json!({})));
         return ok();
     };
+    allowed(s)?;
     let text = str_param(p, "text").map(str::to_string);
     let tooltip = str_param(p, "tooltip").map(str::to_string);
     let external = links_outside(&s.doc()?.wb, sheet, &target);
@@ -91,10 +94,9 @@ fn links_outside(wb: &Workbook, sheet: usize, target: &str) -> bool {
     !(on_sheet && RangeRef::parse(body).is_some())
 }
 
-/// Sheet protection locks drawing objects, notes and comments included (there is no
-/// `edit_objects` allowance on `SheetProtection` yet).
+/// Sheet protection locks drawing objects, notes and comments included.
 pub(in crate::cmd) fn check_notes_unlocked(s: &Session, sheet: usize) -> Result<()> {
-    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
+    if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.locks_objects()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     Ok(())

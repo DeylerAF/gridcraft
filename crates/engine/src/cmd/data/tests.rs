@@ -1521,3 +1521,22 @@ fn sorting_by_colour_orders_own_pattern_and_conditional_fills_as_they_show() {
     s.execute("data.sort", json!({"range": "A1:B5", "header": true, "keys": [{"column": "A", "by": "cellColor", "order": "desc"}]})).unwrap();
     assert_eq!(column_b_values(&mut s, 2..=5), [json!("none"), json!("conditional"), json!("pattern"), json!("blue")]);
 }
+
+#[test]
+fn a_row_two_filters_have_is_shown_when_neither_leaves_it_out() {
+    // A table's filter and the sheet's own over rows they share.
+    let mut s = two_tables();
+    s.execute("range.setValues", json!({"range": "G1", "values": [["No"], [1], [2], [3], [4]]})).unwrap();
+    s.execute("selection.set", json!({"range": "G1"})).unwrap();
+    s.execute("data.filter", json!({"range": "G1:G5"})).unwrap();
+    s.execute("data.filterBy", json!({"table": "Left", "column": "A", "values": ["Pen"]})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3, 5]);
+    s.execute("data.filterBy", json!({"column": "G", "values": ["2", "4"]})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [2, 3, 4, 5]);
+    // Taken off, each shows only what the other lets through.
+    s.execute("data.filterBy", json!({"column": "G", "clear": true})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [3, 5]);
+    s.execute("data.filterBy", json!({"column": "G", "values": ["2", "4"]})).unwrap();
+    s.execute("data.filterBy", json!({"table": "Left", "column": "A", "clear": true})).unwrap();
+    assert_eq!(hidden_rows_of(&s), [2, 4]);
+}

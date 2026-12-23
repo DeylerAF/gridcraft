@@ -115,19 +115,22 @@ pub fn slicer_tiles(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<String> {
 /// A slicer's tiles as `(value, selected)`, for the UI. `selected` is true for every tile when the
 /// slicer has no filter (`selected == None`).
 pub fn slicer_items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<(String, bool)> {
-    let numbers = sl.pivot.map(|pid| pivot_numbers(wb, pid, &sl.column)).unwrap_or_default();
-    slicer_tiles(wb, sheet, sl)
+    let tiles = slicer_tiles(wb, sheet, sl);
+    let Some(selected) = &sl.selected else { return tiles.into_iter().map(|v| (v, true)).collect() };
+    let plain = |label: &str| label.trim().to_lowercase();
+    let labels: HashSet<String> = selected.iter().map(|x| plain(x)).collect();
+    // A tile is selected by its label, or by the number it shows.
+    let shown = sl.pivot.map(|pid| pivot_numbers(wb, pid, &sl.column)).unwrap_or_default();
+    let named: HashSet<_> = if shown.is_empty() { HashSet::new() } else { selected.iter().filter_map(|x| pv::number_item(x)).collect() };
+    let mut numbers = HashMap::new();
+    for (number, label) in &shown {
+        numbers.entry(plain(label)).or_insert(*number);
+    }
+    tiles
         .into_iter()
         .map(|v| {
-            let label = v.trim().to_lowercase();
-            let on = match &sl.selected {
-                None => true,
-                Some(set) => {
-                    // A tile is selected by its label, or by the number it shows.
-                    let number = numbers.iter().find(|(_, l)| l.trim().to_lowercase() == label).map(|(k, _)| *k);
-                    set.iter().any(|x| x.trim().to_lowercase() == label || (number.is_some() && pv::number_item(x) == number))
-                }
-            };
+            let label = plain(&v);
+            let on = labels.contains(&label) || numbers.get(&label).is_some_and(|number| named.contains(number));
             (v, on)
         })
         .collect()
@@ -361,6 +364,7 @@ fn insert_slicer(s: &mut Session, p: &Json) -> Result<Json> {
         Some((si, _)) => si,
         None => target_sheet(s, p)?,
     };
+    crate::cmd::refuse_locked_objects(s, sheet)?;
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let t = match named {
@@ -443,6 +447,7 @@ fn insert_pivot_slicer(s: &mut Session, p: &Json, pivot: &Json) -> Result<Json> 
         let anchor_at = pt.last_range.map_or((pt.anchor.row, pt.anchor.col), |r| (r.start.row, r.end.col));
         (si, pt, column, selected, anchor_at)
     };
+    crate::cmd::refuse_locked_objects(s, si)?;
     if date_grouped_on_axis(&pt, &column) {
         return Err(bad(C, format!("`{column}` is grouped by dates on an axis, so a slicer cannot filter it; remove the grouping first")));
     }
@@ -557,6 +562,7 @@ fn slicer_select_all(s: &mut Session, p: &Json) -> Result<Json> {
 fn slicer_delete(s: &mut Session, p: &Json) -> Result<Json> {
     let (idx, id) = find_slicer(s, p)?;
     let sheet = s.doc()?.wb.active_sheet();
+    crate::cmd::refuse_locked_objects(s, sheet)?;
     edit(s, |cx| {
         let pivot = cx.wb.sheet(sheet).and_then(|sh| sh.slicers.get(idx)).and_then(|sl| sl.pivot);
         if let Some(sl) = cx.sheet_mut(sheet)?.slicers.get_mut(idx) {

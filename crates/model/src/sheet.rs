@@ -756,6 +756,10 @@ impl Sheet {
     pub fn is_protected(&self) -> bool {
         self.protection.is_some()
     }
+    /// Whether the sheet's protection keeps its drawing objects and notes as they are: it does unless it allows editing them.
+    pub fn locks_objects(&self) -> bool {
+        self.protection.as_ref().is_some_and(|p| !p.edit_objects)
+    }
 }
 
 /// Prefix sums over the custom-sized lines of an axis: O(log n) position ↔ line lookups even

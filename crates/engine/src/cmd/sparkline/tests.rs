@@ -370,6 +370,21 @@ fn rows_put_in_and_a_new_name_of_the_sheet_reach_the_dates_too() {
 }
 
 #[test]
+fn charts_told_to_share_a_scale_share_one() {
+    let mut s = book();
+    // Charts of a file that names no group are each on their own.
+    run(&mut s, "insert.sparkline", json!({"range": "A1:E3", "location": "F1:F3"}));
+    run(&mut s, "sparkline.ungroup", json!({"range": "F1:F3"}));
+    run(&mut s, "sparkline.set", json!({"range": "F1:F2", "minimum": "group", "maximum": "group"}));
+    let ids = groups(&s, &["F1", "F2", "F3"]);
+    assert!(ids[0].is_some() && ids[0] == ids[1] && ids[2] != ids[0], "{ids:?}");
+    // The ones that already are of a group keep it.
+    run(&mut s, "sparkline.set", json!({"range": "F3", "minimum": "group"}));
+    assert_eq!(groups(&s, &["F1", "F2"]), [ids[0], ids[1]]);
+    assert_ne!(groups(&s, &["F3"])[0], ids[0]);
+}
+
+#[test]
 fn quick_analysis_makes_one_group() {
     let mut s = book();
     run(&mut s, "analysis.addSparklines", json!({"range": "A1:E3"}));

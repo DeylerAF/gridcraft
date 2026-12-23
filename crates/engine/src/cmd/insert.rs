@@ -571,6 +571,29 @@ mod tests {
     }
 
     #[test]
+    fn a_table_of_another_sheet_follows_the_new_name_of_the_one_its_columns_read() {
+        let mut s = Session::new();
+        s.new_workbook();
+        s.execute("range.setValues", json!({"range": "A1:A3", "values": [["h"], [1], [2]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:A3", "name": "Rates"})).unwrap();
+        s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        s.execute("range.setValues", json!({"range": "A1:B2", "values": [["k", "sum"], [1, null]]})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:B2", "name": "Other"})).unwrap();
+        // As a file states the formula of a column.
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        wb.sheet_mut(1).unwrap().tables[0].columns[1].formula = Some("SUM(Rates[h])*Other[[#This Row],[k]]".into());
+        let told = |s: &Session| {
+            let column = s.doc().unwrap().wb.sheet(1).unwrap().tables[0].columns[1].clone();
+            column.formula.expect("the column keeps its formula")
+        };
+        assert!(told(&s).contains("Rates[h]"), "{}", told(&s));
+        s.execute("table.rename", json!({"table": "Rates", "name": "Prices"})).unwrap();
+        assert!(told(&s).contains("Prices[h]"), "{}", told(&s));
+        s.execute("edit.undo", json!({})).unwrap();
+        assert!(told(&s).contains("Rates[h]"), "{}", told(&s));
+    }
+
+    #[test]
     fn colour_scale_thresholds_are_clamped_to_the_percent_range() {
         let mut s = Session::new();
         s.new_workbook();

@@ -11,6 +11,10 @@ pub(super) const PAD_PX: f32 = 2.0;
 /// Most lines [`wrap_lines`] returns (it may return one more, the rest of a paragraph).
 const MAX_WRAP_LINES: usize = 2000;
 
+/// Most characters of a cell that are printed on one line: what a cell of Excel holds. Other files can hold longer texts,
+/// and a PDF takes no line of right-to-left text of any length.
+const MAX_LINE_CHARS: usize = 32_767;
+
 pub(super) struct TextLine {
     pub(super) text: String,
     pub(super) direction: TextDirection,
@@ -30,7 +34,11 @@ pub(super) fn wrap_lines(text: &str, font: Font, size: f32, width: f32, directio
         if gridcraft_pdf::width_is_char_sum(font, para, direction) {
             wrap_summed_paragraph(para, font, size, width, direction, &mut out);
         } else {
-            let fits = |s: &str| gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width;
+            // A piece too long to be measured has no width, and fits no line.
+            let fits = |s: &str| {
+                let long = s.chars().nth(MAX_LINE_CHARS).is_some();
+                !long && gridcraft_pdf::text_width_with_direction(font, size, s, direction) <= width
+            };
             wrap_measured_paragraph(para, &fits, direction, &mut out);
         }
         if out.len() > MAX_WRAP_LINES {
@@ -459,7 +467,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let fit_width = upright_number.unwrap_or(avail);
     let (mut text, mut filler) = text_for_print(b, &placement, &v, formatted, font, size, fit_width);
     if !wrap {
-        text = text.replace(['\n', '\r'], " ");
+        text = text.chars().take(MAX_LINE_CHARS).map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }).collect();
     }
     if text.is_empty() {
         return;

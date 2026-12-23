@@ -117,7 +117,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Drag and Drop",
             [],
             None,
-            "{range?, to: \"C3\", overwrite?: bool} (drag the selection's border: a cut and paste that asks before replacing data unless overwrite)",
+            "{range?, to: \"C3\", copy?: false, overwrite?: bool} (drag the selection's border: a cut, or with copy a copy, and a paste that asks before replacing data unless overwrite; the clipboard stays as it was)",
             has_doc,
             range_move
         ),

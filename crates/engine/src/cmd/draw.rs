@@ -74,6 +74,7 @@ fn stroke(s: &mut Session, p: &Json) -> Result<Json> {
     let d = s.doc()?;
     let si = d.wb.active_sheet();
     let sh = d.wb.sheet(si).ok_or(EngineError::NoDocument)?;
+    crate::cmd::refuse_locked_objects(s, si)?;
     let cell = CellRef::new(sh.row_at(miny), sh.col_at(minx));
     let dx = (minx - sh.col_left(cell.col)) as f32;
     let dy = (miny - sh.row_top(cell.row)) as f32;
@@ -119,6 +120,7 @@ pub fn ink_points(sh: &Shape) -> Vec<[f32; 2]> {
 
 fn ink_to_shape(s: &mut Session, p: &Json) -> Result<Json> {
     let si = s.doc()?.wb.active_sheet();
+    crate::cmd::refuse_locked_objects(s, si)?;
     let id = u32_param(p, "id");
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;

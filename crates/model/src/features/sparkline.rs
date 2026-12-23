@@ -45,6 +45,11 @@ impl Sparkline {
         self.look = look.told(self.kind);
     }
 
+    /// Whether both are drawn the same way, whatever their cells and their groups.
+    pub fn looks_like(&self, other: &Sparkline) -> bool {
+        (self.kind, self.color, self.markers) == (other.kind, other.color, other.markers) && self.looks() == other.looks()
+    }
+
     /// How an empty cell of its data is shown: a group that does not say it shows a zero, as in Excel.
     pub fn empty(&self) -> SparklineEmpty {
         self.group.map_or(SparklineEmpty::Gap, |group| group.empty.unwrap_or(SparklineEmpty::Zero))

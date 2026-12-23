@@ -915,6 +915,32 @@ fn drag_and_drop_asks_before_replacing_data() {
 }
 
 #[test]
+fn what_was_copied_is_still_pasted_after_cells_are_dragged() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1:B2", "values": [["Apple", "Kiwi"], ["Pear", "=A1&1"]]})).unwrap();
+    let text = |s: &mut Session, a: &str| s.execute("cell.get", json!({"cell": a})).unwrap()["input"].clone();
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("range.move", json!({"range": "A2", "to": "D4"})).unwrap();
+    assert!(s.clipboard.as_ref().is_some_and(|c| !c.cut && c.range.a1() == "A1"));
+    s.execute("edit.paste", json!({"at": "F1"})).unwrap();
+    assert_eq!((text(&mut s, "D4"), text(&mut s, "F1")), (json!("Pear"), json!("Apple")));
+    // Dragged with Ctrl the cells stay and a copy is left, with the formulas of a copy.
+    s.execute("range.move", json!({"range": "B1:B2", "to": "C1", "copy": true})).unwrap();
+    assert_eq!((text(&mut s, "B1"), text(&mut s, "C1"), text(&mut s, "C2")), (json!("Kiwi"), json!("Kiwi"), json!("=B1&1")));
+    assert!(s.clipboard.as_ref().is_some_and(|c| !c.cut && c.range.a1() == "A1"));
+    // A copy asks before it replaces what is there, its own cells among it.
+    for to in ["A1", "B2"] {
+        let r = s.execute("range.move", json!({"range": "B1:B2", "to": to, "copy": true}));
+        assert!(matches!(r, Err(EngineError::Confirm(_))), "{to}: {r:?}");
+    }
+    s.execute("range.move", json!({"range": "B1:B2", "to": "A1", "copy": true, "overwrite": true})).unwrap();
+    assert_eq!((text(&mut s, "A1"), text(&mut s, "B1")), (json!("Kiwi"), json!("Kiwi")));
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(text(&mut s, "A1"), json!("Apple"));
+}
+
+#[test]
 fn drag_and_drop_asks_before_replacing_spilled_values() {
     // Cells showing a dynamic array's spilled values hold no cell of their own, but they are data.
     let mut s = Session::new();

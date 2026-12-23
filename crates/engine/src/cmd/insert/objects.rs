@@ -54,7 +54,7 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     let (w, h) = (w as f32 * 96.0 / across, h as f32 * 96.0 / down);
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
-    if d.wb.active().is_some_and(|sh| sh.is_protected()) {
+    if d.wb.active().is_some_and(|sh| sh.locks_objects()) {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let id = d.wb.next_object_id();
@@ -124,6 +124,7 @@ pub(super) fn insert_shape(s: &mut Session, p: &Json) -> Result<Json> {
         Some(name) => super::shape_change::of_preset(name).ok_or_else(|| bad("insert.shape", format!("there is no shape called `{name}`")))?,
     };
     let d = s.doc()?;
+    crate::cmd::refuse_locked_objects(s, d.wb.active_sheet())?;
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
     let fill = crate::cmd::format::color_param(p.get("fill")).unwrap_or(if kind == ShapeKind::TextBox {
@@ -185,8 +186,8 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
     if shape.kind == ShapeKind::WordArt && text.chars().nth(crate::cmd::wordart::MAX_CHARS).is_some() {
         return Err(bad("shape.setText", format!("`text` is longer than {} characters", crate::cmd::wordart::MAX_CHARS)));
     }
-    // Sheet protection locks drawing objects (there is no "edit objects" allowance yet).
-    if sh.is_protected() {
+    // Sheet protection locks drawing objects.
+    if sh.locks_objects() {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     if shape.text == text {
@@ -212,7 +213,7 @@ pub(super) fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, O
     if !d.wb.sheet(sheet).is_some_and(|sh| sh.has_object(o)) {
         return Err(bad(cmd, "no such object"));
     }
-    // A locked form control on a protected sheet stays as it is.
+    // What is locked on a protected sheet stays as it is.
     crate::cmd::controls::check_objects_unlocked(s, sheet, kind, &[id])?;
     Ok((sheet, o))
 }
@@ -233,9 +234,6 @@ pub(super) fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
         let ink = s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.shapes.iter().any(|x| x.id == o.id && x.kind == ShapeKind::Ink));
         if o.kind != ObjKind::Shape || ink {
             return Err(bad("object.move", "only shapes other than ink rotate"));
-        }
-        if s.doc()?.wb.sheet(sheet).is_some_and(|sh| sh.is_protected()) {
-            return Err(EngineError::Other(PROTECTED.into()));
         }
     }
     edit(s, |cx| {

@@ -1052,34 +1052,34 @@ pub(crate) fn set_table_criterion(wb: &mut Workbook, sheet: usize, table: &str, 
     apply_own_filter(wb, sheet, table);
 }
 
-/// Hides the rows of `table` that the filter the table keeps itself leaves out, and shows its others.
+/// Hides the rows of `table` that the filter the table keeps itself leaves out, and shows the others that no other
+/// filter of the sheet leaves out.
 fn apply_own_filter(wb: &mut Workbook, sheet: usize, table: &str) {
     let Some(sh) = wb.sheet(sheet) else { return };
     let Some(t) = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table)) else { return };
     let Some(range) = table_filter_range(t) else { return };
-    let (criteria, other) = (t.filter.clone(), sh.autofilter.clone());
-    if criteria.is_empty() && other.as_ref().is_some_and(|af| af.range.start.row == range.start.row && af.range.intersects(&range)) {
+    let criteria = t.filter.clone();
+    if criteria.is_empty() && sh.autofilter.as_ref().is_some_and(|af| af.range.start.row == range.start.row && af.range.intersects(&range)) {
         return;
     }
     apply_criteria_range(wb, sheet, range, &criteria);
-    let Some(other) = other else { return };
-    // The rows both have stay hidden when the AutoFilter leaves them out.
-    let failing: Vec<u32> = wb.sheet(sheet).map_or_else(Vec::new, |sh| {
-        let prepared = PreparedFilter::new(wb, sheet, sh, other.range, &other.criteria);
-        let first = prepared.range.start.row.saturating_add(1).max(range.start.row.saturating_add(1));
-        (first..=prepared.range.end.row.min(range.end.row)).filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
-    });
-    let Some(sh) = wb.sheet_mut(sheet) else { return };
-    for row in failing {
-        sh.rows.entry(row).or_default().hidden = true;
-    }
 }
 
-/// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
+/// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility. A sheet can have a filter in each of its
+/// tables and one of its own, about rows they share: a row this one lets through stays hidden while another leaves it out.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
         let prepared = PreparedFilter::new(wb, sheet, sh, af_range, criteria);
-        (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).map(|row| (row, !prepared.row_passes(wb, sh, row, false))).collect()
+        let (first, last) = (prepared.range.start.row.saturating_add(1), prepared.range.end.row);
+        let has = |filter: &PreparedFilter<'_>, row: u32| row > filter.range.start.row && row <= filter.range.end.row;
+        let others = collect_sheet_filters(sh);
+        let others: Vec<PreparedFilter<'_>> = others
+            .iter()
+            .filter(|(range, other)| (*range, other.as_slice()) != (af_range, criteria) && range.start.row < last && range.end.row >= first)
+            .map(|(range, other)| PreparedFilter::new(wb, sheet, sh, *range, other))
+            .collect();
+        let out = |filter: &PreparedFilter<'_>, row: u32| !filter.row_passes(wb, sh, row, false);
+        (first..=last).map(|row| (row, out(&prepared, row) || others.iter().any(|other| has(other, row) && out(other, row)))).collect()
     } else {
         return;
     };

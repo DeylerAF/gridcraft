@@ -587,6 +587,7 @@ pub(super) fn insert_icon(s: &mut Session, p: &Json) -> Result<Json> {
         geometry: None,
     };
     let sheet = d.wb.active_sheet();
+    crate::cmd::refuse_locked_objects(s, sheet)?;
     edit(s, |cx| {
         cx.sheet_mut(sheet)?.shapes.push(shape);
         Ok(json!({"shape": id}))

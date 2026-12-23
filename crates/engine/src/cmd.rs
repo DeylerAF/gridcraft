@@ -678,6 +678,14 @@ fn check_protection(old: &Workbook, new: &Workbook, unlocked: &[(String, String)
     Ok(())
 }
 
+/// Refuses to make, change or take away a drawing object or a note of a sheet whose protection locks them.
+pub(crate) fn refuse_locked_objects(s: &Session, sheet: usize) -> Result<()> {
+    if s.doc()?.wb.sheet(sheet).is_some_and(gridcraft_model::Sheet::locks_objects) {
+        return Err(EngineError::Other(PROTECTED.into()));
+    }
+    Ok(())
+}
+
 /// Refuses an action a protected sheet does not allow, by the tick box for it in Review ▸ Protect
 /// Sheet. `what` names the action in the message. An unprotected sheet allows everything.
 ///

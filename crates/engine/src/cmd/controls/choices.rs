@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
-use gridcraft_model::{CheckState, ControlKind, FormControl, ListSelection, Sheet, Workbook};
+use gridcraft_model::{CheckState, ControlKind, FormControl, LineIndex, ListSelection, Sheet, Workbook};
 
 use super::link_target;
 use crate::display::cell_text;
@@ -82,19 +82,11 @@ pub fn item_at(wb: &Workbook, host: usize, c: &FormControl, position: u32) -> Op
     wb.sheet(si).map(|sh| cell_text(wb, sh, cell))
 }
 
-/// The middle of a control, in sheet points: (x, y).
-fn middle(sh: &Sheet, c: &FormControl) -> (f64, f64) {
+/// A control's frame in sheet points: (left, top, right, bottom). `rows` and `cols` are where the lines of its sheet start.
+fn frame(rows: &LineIndex, cols: &LineIndex, c: &FormControl) -> (f64, f64, f64, f64) {
     let a = &c.anchor;
-    let x = sh.col_left(a.cell.col) + f64::from(a.dx) + f64::from(a.width) / 2.0;
-    let y = sh.row_top(a.cell.row) + f64::from(a.dy) + f64::from(a.height) / 2.0;
-    (x, y)
-}
-
-/// A control's frame in sheet points: (left, top, right, bottom).
-fn frame(sh: &Sheet, c: &FormControl) -> (f64, f64, f64, f64) {
-    let a = &c.anchor;
-    let left = sh.col_left(a.cell.col) + f64::from(a.dx);
-    let top = sh.row_top(a.cell.row) + f64::from(a.dy);
+    let left = cols.start(a.cell.col) + f64::from(a.dx);
+    let top = rows.start(a.cell.row) + f64::from(a.dy);
     (left, top, left + f64::from(a.width), top + f64::from(a.height))
 }
 
@@ -109,22 +101,26 @@ type Frame = (usize, f64, (f64, f64, f64, f64));
 /// The option buttons of each group, as indexes into `sh.controls`, each group in creation order.
 /// Option buttons outside every group box form one group of their own.
 pub fn option_groups(sh: &Sheet) -> Vec<Vec<usize>> {
+    // The places of the lines are worked out once: a sheet can have a size of its own for each of its rows.
+    let rows = LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_core::MAX_ROWS);
+    let cols = LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_core::MAX_COLS);
     // Group boxes with their frames, smallest first: the first frame that holds a button is its
-    // innermost one. Each frame is measured once, as measuring walks the sheet's custom sizes.
+    // innermost one.
     let mut frames: Vec<Frame> = sh
         .controls
         .iter()
         .enumerate()
         .filter(|(_, c)| c.kind == ControlKind::GroupBox)
         .map(|(i, c)| {
-            let f = frame(sh, c);
+            let f = frame(&rows, &cols, c);
             (i, (f.2 - f.0) * (f.3 - f.1), f)
         })
         .collect();
     frames.sort_by(|a, b| a.1.total_cmp(&b.1));
     let mut groups: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
     for (i, c) in sh.controls.iter().enumerate().filter(|(_, c)| c.kind == ControlKind::OptionButton) {
-        let (x, y) = middle(sh, c);
+        let (left, top, right, bottom) = frame(&rows, &cols, c);
+        let (x, y) = ((left + right) / 2.0, (top + bottom) / 2.0);
         let home = frames.iter().find(|(_, _, f)| inside(*f, x, y)).map(|(g, _, _)| *g);
         groups.entry(home).or_default().push(i);
     }

@@ -19,11 +19,11 @@ pub struct HfContext {
     pub time: String,
 }
 
-/// Today's date and the current time as headers and footers show them (`&D`, `&T`).
+/// Today's date and the current time as headers and footers show them (`&D`, `&T`), the way the workbook's region writes both.
 pub fn hf_date_time(wb: &Workbook) -> (String, String) {
     let now = gridcraft_core::date::serial_in_system(wb.date_system, gridcraft_calc::now_serial());
     let date = crate::display::format(&Value::Number(now.floor()), "m/d/yyyy", wb).text;
-    let time = crate::display::format(&Value::Number(now), "h:mm AM/PM", wb).text;
+    let time = crate::display::format(&Value::Number(now), wb.region.short_time, wb).text;
     (date, time)
 }
 

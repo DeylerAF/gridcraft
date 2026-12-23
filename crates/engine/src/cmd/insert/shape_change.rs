@@ -59,7 +59,7 @@ pub(super) fn shape_change(s: &mut Session, p: &Json) -> Result<Json> {
     if matches!(old.kind, ShapeKind::WordArt | ShapeKind::Equation | ShapeKind::Icon | ShapeKind::Ink) {
         return Err(bad(CMD, "this object has no outline to change"));
     }
-    if sh.is_protected() {
+    if sh.locks_objects() {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let mut new = old.clone();

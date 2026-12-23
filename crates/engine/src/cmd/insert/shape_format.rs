@@ -70,7 +70,7 @@ pub(super) fn shape_format(s: &mut Session, p: &Json) -> Result<Json> {
     if text == Some("") && old.kind == ShapeKind::WordArt {
         return Err(bad(CMD, "WordArt text must not be empty"));
     }
-    if sh.is_protected() {
+    if sh.locks_objects() {
         return Err(EngineError::Other(PROTECTED.into()));
     }
     let mut new = old.clone();

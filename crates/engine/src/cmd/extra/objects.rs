@@ -43,6 +43,7 @@ pub(super) fn shape_outline(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn with_shape(s: &mut Session, p: &Json, f: impl FnOnce(&mut Shape)) -> Result<Json> {
     let si = s.doc()?.wb.active_sheet();
+    crate::cmd::refuse_locked_objects(s, si)?;
     let id = u32_param(p, "id");
     edit(s, |cx| {
         let shapes = &mut cx.sheet_mut(si)?.shapes;

@@ -84,6 +84,7 @@ pub(super) fn theme_fonts(s: &mut Session, p: &Json) -> Result<Json> {
 pub(super) fn background(s: &mut Session, p: &Json) -> Result<Json> {
     if bool_param(p, "clear").unwrap_or(false) {
         let si = s.doc()?.wb.active_sheet();
+        crate::cmd::refuse_locked_objects(s, si)?;
         return edit(s, |cx| {
             cx.sheet_mut(si)?.images.retain(|i| i.alt != "Sheet background");
             Ok(Json::Null)
