@@ -10,6 +10,7 @@ use gridcraft_numfmt::{FormatKind, NumberFormat};
 
 use crate::Result;
 use crate::cmd::Ctx;
+use crate::cmd::edit::paste_special::{CondCopy, copy_cond_formats};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillMode {
@@ -188,6 +189,13 @@ pub fn fill_except(
 ) -> Result<()> {
     let custom = cx.wb.custom_lists.clone();
     let Some(sh) = cx.wb.sheet(sheet) else { return Ok(()) };
+    // The rules over the source block, read before the fill writes: a fill brings its formats, so
+    // their conditional formats come along, but a values-only fill leaves the formats alone.
+    let src_rules: Vec<gridcraft_model::CondFormat> = if mode == FillMode::ValuesOnly {
+        Vec::new()
+    } else {
+        sh.cond_formats.iter().filter(|cf| cf.ranges.iter().any(|r| r.intersection(&src).is_some())).cloned().collect()
+    };
     // Direction: down/up if target extends rows, else right/left.
     let vertical = fills_vertically(src, target);
     let forward = if vertical {
@@ -334,7 +342,45 @@ pub fn fill_except(
     for (c, _) in writes {
         cx.touch(sheet, c);
     }
+    if mode != FillMode::ValuesOnly
+        && let Some((area, rows, cols)) = fill_copy_tiles(src, target, vertical, forward)
+    {
+        let plan = CondCopy { src, anchor: src.start, rows, cols, area, transpose: false, same_sheet: true, skip_rows, skip_blanks: None };
+        copy_cond_formats(cx, sheet, &src_rules, &plan)?;
+    }
     Ok(())
+}
+
+/// The cells a fill from `src` to `target` writes beyond the source, with the tiles of the source
+/// block that cover them: tile `k` is the block `k` steps away from it in the fill's direction. A
+/// fill writes the source's lanes only, so the area spans the source's columns (or rows).
+fn fill_copy_tiles(
+    src: RangeRef,
+    target: RangeRef,
+    vertical: bool,
+    forward: bool,
+) -> Option<(RangeRef, std::ops::RangeInclusive<i64>, std::ops::RangeInclusive<i64>)> {
+    let (step, src_first, src_last, target_first, target_last) = if vertical {
+        (i64::from(src.height()), src.start.row, src.end.row, target.start.row, target.end.row)
+    } else {
+        (i64::from(src.width()), src.start.col, src.end.col, target.start.col, target.end.col)
+    };
+    // The cells beyond the source on the side the fill goes.
+    let (first, last) = if forward { (src_last.checked_add(1)?, target_last) } else { (target_first, src_first.checked_sub(1)?) };
+    if first > last {
+        return None;
+    }
+    // Whole tiles needed to reach the last cell written.
+    let count = i64::from(last - first) + 1;
+    let n = (count + step - 1) / step;
+    let tiles = if forward { 1..=n } else { -n..=-1 };
+    if vertical {
+        let area = RangeRef::new(CellRef::new(first, src.start.col), CellRef::new(last, src.end.col));
+        Some((area, tiles, 0..=0))
+    } else {
+        let area = RangeRef::new(CellRef::new(src.start.row, first), CellRef::new(src.end.row, last));
+        Some((area, 0..=0, tiles))
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -1285,10 +1285,52 @@ fn paste_special_notes_respect_sheet_protection() {
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
 
+// ---------------------------------------------------------------- Conditional formats with a copy
+
 fn cf_book() -> Session {
     let mut s = Session::new();
     s.new_workbook();
     s
+}
+
+/// The conditional formats of sheet `sheet` of `wb`, as `priority ranges rule`, in priority order;
+/// a rule's ranges are sorted, since the order they join in is not part of the rule.
+fn rules_in(wb: &gridcraft_model::Workbook, sheet: usize) -> Vec<String> {
+    wb.sheets[sheet]
+        .cond_formats
+        .iter()
+        .map(|cf| {
+            let mut ranges: Vec<String> = cf.ranges.iter().map(|r| r.a1()).collect();
+            ranges.sort();
+            let rule = match &cf.rule {
+                gridcraft_model::CfRule::Expression { formula, .. } => formula.trim_start_matches('=').to_string(),
+                gridcraft_model::CfRule::DataBar { .. } => "bar".to_string(),
+                gridcraft_model::CfRule::ColorScale { .. } => "scale".to_string(),
+                gridcraft_model::CfRule::IconSet { .. } => "icons".to_string(),
+                _ => "other".to_string(),
+            };
+            format!("{} {} {}", cf.priority, ranges.join(","), rule)
+        })
+        .collect()
+}
+
+fn cf_rules(s: &Session, sheet: usize) -> Vec<String> {
+    rules_in(&s.doc().unwrap().wb, sheet)
+}
+
+fn expression_rule(s: &mut Session, range: &str, formula: &str) {
+    s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "expression", "formula": formula}, "style": {"fill": "#FFC7CE"}}))
+        .unwrap();
+}
+
+fn data_bar_rule(s: &mut Session, range: &str) {
+    s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "dataBar"}})).unwrap();
+}
+
+/// The conditional formats of `sheet` in a saved file that is read back.
+fn saved_rules(s: &mut Session, sheet: usize) -> Vec<String> {
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(s)).unwrap();
+    rules_in(&back, sheet)
 }
 
 /// Adds a sheet named "Two" and makes the first sheet the active one again.
@@ -1298,6 +1340,322 @@ fn second_sheet(s: &mut Session) -> usize {
     s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
     two
 }
+
+#[test]
+fn a_copy_on_the_same_sheet_joins_the_rule_it_copies() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3,C1:C3 A1>0"]);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3 A1>0"], "undo takes the copy back");
+}
+
+#[test]
+fn a_paste_inside_the_rule_leaves_one_rule_over_the_cells() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A10", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A3:A4"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "A6"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A10 A1>0"]);
+}
+
+#[test]
+fn a_copy_of_half_a_rule_brings_only_the_covered_half() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A4", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A3:A6"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A4,C1:C2 A1>0"]);
+}
+
+#[test]
+fn a_paste_replaces_the_destination_rules_over_the_pasted_cells() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "C1:C4", "=C1<5");
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    // C1:C3 lose the destination rule; its C4 stays, with its formula moved to C4.
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3,C1:C3 A1>0", "2 C4 C4<5"]);
+}
+
+#[test]
+fn undo_puts_back_the_rule_a_paste_cut_and_redo_brings_the_paste_back() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "C1:C4", "=C1<5");
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    let before = cf_rules(&s, 0);
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    let pasted = cf_rules(&s, 0);
+    assert_eq!(pasted, ["1 A1:A3,C1:C3 A1>0", "2 C4 C4<5"]);
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(cf_rules(&s, 0), before, "undo restores the cut rule and drops the copy");
+    s.execute("edit.redo", json!({})).unwrap();
+    assert_eq!(cf_rules(&s, 0), pasted, "redo brings the paste back");
+}
+
+#[test]
+fn a_paste_to_another_sheet_copies_the_rule_and_moves_its_formula() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, two), ["1 C1:C3 C1>0"]);
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3 A1>0"], "the source keeps its rule");
+}
+
+#[test]
+fn a_transposed_paste_of_a_rule_runs_down_the_rows() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:C1", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("edit.copy", json!({"range": "A1:C1"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "E1"})).unwrap();
+    assert_eq!(cf_rules(&s, two), ["1 E1:E3 E1>0"]);
+}
+
+#[test]
+fn a_paste_tiled_over_a_larger_selection_joins_its_tiles() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C6"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all"})).unwrap();
+    assert_eq!(cf_rules(&s, two), ["1 C1:C6 C1>0"]);
+}
+
+#[test]
+fn only_the_pastes_that_bring_formats_bring_conditional_formats() {
+    for (what, copied) in [
+        ("all", true),
+        ("allExceptBorders", true),
+        ("formats", true),
+        ("valuesAndNumberFormats", true),
+        ("values", false),
+        ("formulas", false),
+        ("comments", false),
+        ("validation", false),
+        ("formulasAndNumberFormats", false),
+    ] {
+        let mut s = cf_book();
+        expression_rule(&mut s, "A1:A3", "=A1>0");
+        s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+        s.execute("edit.pasteSpecial", json!({"what": what, "at": "C1"})).unwrap();
+        let expected = if copied { "1 A1:A3,C1:C3 A1>0" } else { "1 A1:A3 A1>0" };
+        assert_eq!(cf_rules(&s, 0), [expected], "{what}");
+    }
+}
+
+#[test]
+fn skip_blanks_cuts_the_destination_rule_only_over_the_populated_cells() {
+    let mut s = cf_book();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    expression_rule(&mut s, "C1:C3", "=C1<9");
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "skipBlanks": true, "at": "C1"})).unwrap();
+    // Only C1 is populated in the copy: C2:C3 keep the destination rule, now anchored at C2.
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3,C1 A1>0", "2 C2:C3 C2<9"]);
+}
+
+#[test]
+fn a_data_bar_copied_to_the_next_column_joins_its_rule() {
+    let mut s = cf_book();
+    s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "dataBar", "min": {"type": "formula", "value": "MIN(C1:C10)"}}}))
+        .unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "B1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:B3 bar"]);
+}
+
+#[test]
+fn the_format_painter_brings_the_rule_of_the_painted_cells() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    s.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A2,C1:C2 A1>0"]);
+}
+
+#[test]
+fn auto_fill_carries_the_rule_of_the_source_down_the_fill() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    s.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    s.execute("edit.autoFill", json!({"source": "A1:A2", "target": "A1:A6"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A6 A1>0"]);
+}
+
+#[test]
+fn auto_fill_in_the_formats_mode_brings_the_rule_and_the_values_mode_does_not() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    s.execute("edit.autoFill", json!({"source": "A1:A2", "target": "A1:A6", "mode": "formats"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A6 A1>0"]);
+
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    s.execute("edit.autoFill", json!({"source": "A1:A2", "target": "A1:A6", "mode": "values"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A2 A1>0"]);
+}
+
+#[test]
+fn fill_down_and_fill_right_carry_the_rule_of_the_source() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:B1", "=A1>0");
+    s.execute("edit.fillDown", json!({"range": "A1:B3"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:B3 A1>0"]);
+
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    s.execute("edit.fillRight", json!({"range": "A1:C2"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:C2 A1>0"]);
+}
+
+#[test]
+fn a_copied_rule_is_in_the_saved_file() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    let bytes = crate::io::save_bytes(&s.doc().unwrap().wb, "x.xlsx").unwrap();
+    let (back, _) = crate::io::open_bytes("x.xlsx", &bytes).unwrap();
+    assert_eq!(rules_in(&back, two), ["1 C1:C3 C1>0"]);
+    assert_eq!(rules_in(&back, 0), ["1 A1:A3 A1>0"]);
+}
+
+#[test]
+fn a_copy_joins_its_rule_after_the_sheet_renumbered_its_rules() {
+    // The copy was made before a rule was added above its source, so the source's priority moved.
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    expression_rule(&mut s, "E1:E3", "=E1<5");
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 E1:E3 E1<5", "2 A1:A3,C1:C3 A1>0"]);
+}
+
+#[test]
+fn copied_rules_follow_the_sheets_own_rules_in_the_order_they_were_copied() {
+    let mut s = cf_book();
+    let two = second_sheet(&mut s);
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    expression_rule(&mut s, "E1:E2", "=E1>0");
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    expression_rule(&mut s, "B1:B2", "=B1<5");
+    s.execute("edit.copy", json!({"range": "A1:B2"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    // Sheet 0 had its B rule above its A rule, so the copies come in that order, after E1:E2's rule.
+    assert_eq!(cf_rules(&s, two), ["1 E1:E2 E1>0", "2 D1:D2 D1<5", "3 C1:C2 C1>0"]);
+    assert_eq!(saved_rules(&mut s, two), cf_rules(&s, two));
+}
+
+#[test]
+fn a_paste_half_inside_a_rule_and_half_outside_it_joins_the_rule_over_all_of_it() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A4", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A4"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "A3"})).unwrap();
+    // A3:A4 leave the rule and come back as the copy, so A1:A6 is one rule again.
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A6 A1>0"]);
+}
+
+#[test]
+fn a_copy_half_over_a_rule_on_another_sheet_cuts_only_the_cells_it_covers() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A4", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    expression_rule(&mut s, "C3:C6", "=C3>1");
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A4"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    // C3:C4 leave the rule over C3:C6, whose formula moves with its top-left cell to C5.
+    assert_eq!(cf_rules(&s, two), ["1 C5:C6 C5>1", "2 C1:C4 C1>0"]);
+    assert_eq!(saved_rules(&mut s, two), cf_rules(&s, two));
+}
+
+#[test]
+fn a_transposed_copy_half_over_a_rule_on_another_sheet_lands_in_its_own_rule() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A4", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    expression_rule(&mut s, "E1:E6", "=E1>1");
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A4"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "C1"})).unwrap();
+    // The copy is C1:F1; E1 leaves the rule over E1:E6, and the copy is a rule of its own.
+    assert_eq!(cf_rules(&s, two), ["1 E2:E6 E2>1", "2 C1:F1 C1>0"]);
+    assert_eq!(saved_rules(&mut s, two), cf_rules(&s, two));
+}
+
+#[test]
+fn a_copy_pasted_into_another_workbook_brings_its_rule() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A3", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.new_workbook();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 C1:C3 C1>0"]);
+}
+
+#[test]
+fn a_data_bar_copied_to_another_sheet_is_a_rule_of_its_own() {
+    let mut s = cf_book();
+    data_bar_rule(&mut s, "A1:A3");
+    let two = second_sheet(&mut s);
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, two), ["1 C1:C3 bar"]);
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3 bar"], "the source keeps its own range");
+}
+
+#[test]
+fn a_colour_scale_and_an_icon_set_copied_next_door_each_stay_one_rule() {
+    let mut s = cf_book();
+    s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "colorScale"}})).unwrap();
+    s.execute("home.conditionalFormat", json!({"range": "E1:E3", "rule": {"type": "iconSet", "set": "3Arrows"}})).unwrap();
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "C1"})).unwrap();
+    s.execute("edit.copy", json!({"range": "E1:E3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "at": "G1"})).unwrap();
+    // The icon set was added last, so it has the first priority.
+    assert_eq!(cf_rules(&s, 0), ["1 E1:E3,G1:G3 icons", "2 A1:A3,C1:C3 scale"]);
+}
+
+#[test]
+fn the_format_painter_brings_the_rule_to_another_sheet() {
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    let two = second_sheet(&mut s);
+    s.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, two), ["1 C1:C2 C1>0"]);
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A2 A1>0"]);
+}
+
+// ---------------------------------------------------------------- Each sheet opens at its own cell
 
 /// A workbook of two sheets, "Sheet1" and "Two", where "Two" was last left on `active` and scrolled
 /// to `top`.

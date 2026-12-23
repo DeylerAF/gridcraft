@@ -16,7 +16,7 @@ mod clipboard;
 mod fill;
 mod find;
 mod go_to;
-mod paste_special;
+pub(crate) mod paste_special;
 mod selection;
 
 use cell::{cell_set, range_fill, range_set_values};
@@ -408,6 +408,21 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             let rows = dest.is_full_rows() && !dest.is_full_cols();
             let cols = dest.is_full_cols() && !dest.is_full_rows();
             let src_full = (rows && src.is_full_rows()) || (cols && src.is_full_cols());
+            // Conditional formats come with the format: the copied block is tiled over the
+            // destination, as its cells are.
+            let no_hidden_rows = std::collections::BTreeSet::new();
+            let plan = paste_special::CondCopy {
+                src,
+                anchor: dest.start,
+                rows: 0..=paste_special::tiles_over(dest.height(), h) - 1,
+                cols: 0..=paste_special::tiles_over(dest.width(), w) - 1,
+                area: dest,
+                transpose: false,
+                same_sheet: same && dest_sheet == sheet,
+                skip_rows: &no_hidden_rows,
+                skip_blanks: None,
+            };
+            paste_special::copy_cond_formats(cx, dest_sheet, &src_sheet.cond_formats, &plan)?;
             if rows || cols {
                 let (first, src_first, n) = if rows { (dest.start.row, src.start.row, h) } else { (dest.start.col, src.start.col, w) };
                 let lines = if rows { dest.start.row..=dest.end.row } else { dest.start.col..=dest.end.col };
