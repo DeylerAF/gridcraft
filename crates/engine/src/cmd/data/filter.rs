@@ -1360,7 +1360,8 @@ pub fn filter_choices_selection_at(wb: &Workbook, sheet: usize, head: CellRef, c
 const MAX_COLOR_CHOICES: usize = 64;
 
 /// The colours of a filter column's cells, for the "Filter by Color" list: the fill colours and the
-/// font colours apart, each once, in order of appearance, as resolved RGB (at most 64 of each).
+/// font colours apart, each once, as resolved RGB. A list holds the most frequent colours of its kind
+/// (at most 64), kept in order of appearance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilterColors {
     pub fills: Vec<[u8; 3]>,
@@ -1369,6 +1370,8 @@ pub struct FilterColors {
     pub fonts: Vec<[u8; 3]>,
     /// Whether a cell has the automatic font colour, the `auto` colour.
     pub auto_font: bool,
+    /// Whether a list holds more colours than it shows, so some were left out.
+    pub more_colours: bool,
 }
 
 /// A year of a filter column's date tree. `checked` when every row of the year passes the column's
@@ -1402,10 +1405,32 @@ fn checklist_rows(range: RangeRef) -> std::ops::RangeInclusive<u32> {
     range.start.row.saturating_add(1)..=range.end.row.min(range.start.row.saturating_add(1_000_000)).min(gridcraft_core::MAX_ROWS - 1)
 }
 
-/// Adds `rgb` to a colour list unless it is there already or the list is full.
-fn push_color(list: &mut Vec<[u8; 3]>, rgb: [u8; 3]) {
-    if list.len() < MAX_COLOR_CHOICES && !list.contains(&rgb) {
-        list.push(rgb);
+/// Counts the colours of one kind (fill or font) as the rows are read.
+#[derive(Default)]
+struct ColorTally {
+    /// Each colour with how many cells show it, and its order of first appearance.
+    seen: HashMap<[u8; 3], (u64, usize)>,
+}
+
+impl ColorTally {
+    fn add(&mut self, rgb: [u8; 3]) {
+        // A new colour takes the next place in order of appearance.
+        let next = self.seen.len();
+        let entry = self.seen.entry(rgb).or_insert((0, next));
+        entry.0 = entry.0.saturating_add(1);
+    }
+
+    /// The colours the list shows and whether it left some out. Past the limit, the most frequent
+    /// colours are kept (ties go to the one that appeared first); the list is in order of appearance.
+    fn finish(self) -> (Vec<[u8; 3]>, bool) {
+        let more = self.seen.len() > MAX_COLOR_CHOICES;
+        let mut kept: Vec<([u8; 3], u64, usize)> = self.seen.into_iter().map(|(rgb, (count, first))| (rgb, count, first)).collect();
+        if more {
+            kept.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+            kept.truncate(MAX_COLOR_CHOICES);
+        }
+        kept.sort_by_key(|k| k.2);
+        (kept.into_iter().map(|(rgb, _, _)| rgb).collect(), more)
     }
 }
 
@@ -1425,20 +1450,26 @@ fn range_filter_colors(wb: &Workbook, sheet: usize, range: RangeRef, criteria: &
     let off = col - range.start.col;
     let prepared = PreparedFilter::new(wb, sheet, sh, range, criteria);
     let mut out = FilterColors::default();
+    let (mut fills, mut fonts) = (ColorTally::default(), ColorTally::default());
     for row in checklist_rows(range) {
         if !prepared.row_matches_other_columns(wb, sh, row, off) {
             continue;
         }
         let (fill, font) = prepared.shown_colors(wb, sh, CellRef::new(row, col));
         match fill {
-            Some(rgb) => push_color(&mut out.fills, rgb),
+            Some(rgb) => fills.add(rgb),
             None => out.no_fill = true,
         }
         match font {
-            Some(rgb) => push_color(&mut out.fonts, rgb),
+            Some(rgb) => fonts.add(rgb),
             None => out.auto_font = true,
         }
     }
+    let (fill_list, more_fills) = fills.finish();
+    let (font_list, more_fonts) = fonts.finish();
+    out.fills = fill_list;
+    out.fonts = font_list;
+    out.more_colours = more_fills || more_fonts;
     out
 }
 

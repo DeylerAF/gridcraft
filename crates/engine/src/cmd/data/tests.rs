@@ -1264,6 +1264,30 @@ fn the_colour_list_stops_at_64_colours_of_a_kind() {
     let colours = filter_colors_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
     assert_eq!(colours.fills.len(), 64);
     assert_eq!(colours.fills[0], [0, 0, 1]);
+    assert!(colours.more_colours, "70 colours, 64 shown");
+}
+
+#[test]
+fn the_colour_list_keeps_the_most_frequent_colours_in_order_of_appearance() {
+    // 66 colours used once each, then red used on four rows at the end: red is one of the
+    // 64 most frequent, so the 63 earliest single colours are kept with it.
+    let mut s = Session::new();
+    s.new_workbook();
+    let mut rows = vec![json!(["Value"])];
+    rows.extend((0..70).map(|_| json!([0])));
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    for i in 0..66 {
+        s.execute("home.fillColor", json!({"range": format!("A{}", i + 2), "color": format!("#{:06X}", i + 1)})).unwrap();
+    }
+    for row in 68..=71 {
+        s.execute("home.fillColor", json!({"range": format!("A{row}"), "color": "#FF0000"})).unwrap();
+    }
+    s.execute("data.filter", json!({"range": "A1:A71"})).unwrap();
+    let colours = filter_colors_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
+    let mut expected: Vec<[u8; 3]> = (1..=63u8).map(|v| [0, 0, v]).collect();
+    expected.push([0xFF, 0, 0]);
+    assert_eq!(colours.fills, expected);
+    assert!(colours.more_colours);
 }
 
 #[test]
