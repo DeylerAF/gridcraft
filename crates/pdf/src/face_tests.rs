@@ -355,7 +355,7 @@ fn emphasis_strokes_bold_and_skews_italic_without_a_second_program() {
     let both = emphasized(plain, true, true);
     assert_ne!(plain, bold);
     assert_ne!(bold, both);
-    assert_eq!(emphasized(Font::Helvetica, true, true), Font::Helvetica, "standard fonts are not emphasised");
+    assert_eq!(emphasized(Font::Helvetica, true, true), Font::HelveticaBoldOblique, "a standard font takes its family's bold and oblique");
     let mut doc = PdfDoc::new();
     let pg = doc.add_page(612.0, 792.0);
     pg.text(72.0, 72.0, 12.0, both, BLACK, "xx");
@@ -485,4 +485,25 @@ fn synthetic_italic_skews_the_text_matrix_and_plain_text_is_not_skewed() {
     let mut doc = PdfDoc::new();
     doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, plain, BLACK, "xx");
     assert_eq!(text_skew(&text_of(doc)), 0.0);
+}
+
+#[test]
+fn synthetic_bold_strokes_shaped_arabic_text_too() {
+    let face = register(font_bytes(&[('x', 500)]));
+    let bold = emphasized(face, true, false);
+    let mut doc = PdfDoc::new();
+    // Arabic: "marhaba", shaped with the Arabic faces rather than the registered face.
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, bold, BLACK, "\u{645}\u{631}\u{62d}\u{628}\u{627}");
+    let text = text_of(doc);
+    assert!(text.contains("2 Tr"), "the shaped Arabic is stroked as bold text is");
+}
+
+#[test]
+fn a_standard_font_takes_the_bold_or_oblique_of_its_family() {
+    assert_eq!(emphasized(Font::Helvetica, true, false), Font::HelveticaBold, "a bold answer is not dropped");
+    assert_eq!(emphasized(Font::Helvetica, true, true), Font::HelveticaBoldOblique);
+    assert_eq!(emphasized(Font::TimesRoman, false, true), Font::TimesItalic);
+    assert_eq!(emphasized(Font::CourierOblique, true, false), Font::CourierBoldOblique);
+    assert_eq!(emphasized(Font::Symbol, true, true), Font::Symbol, "Symbol has no bold or oblique");
+    assert_eq!(emphasized(Font::TimesBold, false, false), Font::TimesBold, "no emphasis asked: unchanged");
 }

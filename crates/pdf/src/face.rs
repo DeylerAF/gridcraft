@@ -219,20 +219,46 @@ fn entry_for(reg: &mut Registry, program: usize, bold: bool, italic: bool) -> Op
     u32::try_from(reg.entries.len() - 1).ok().map(FaceId)
 }
 
-/// The face's emphasised variant: the same font with synthetic bold and/or italic (a stroke and a
-/// skew), for a face that is not bold or italic itself. Returns `font` unchanged when neither is
-/// asked for, when it is a standard font (which has its own bold and italic), or when the registry
-/// is full.
+/// The emphasised variant of a font. For a registered face, the same font with synthetic bold and/or
+/// italic (a stroke and a skew), for a face that is not bold or italic itself. For a standard font,
+/// the standard face of its family with the bold and oblique asked for, since the standard fonts
+/// have those of their own; Symbol has neither and is returned unchanged. Returns `font` unchanged
+/// when neither is asked for, or when the registry is full.
 pub fn emphasized(font: Font, bold: bool, italic: bool) -> Font {
-    let Font::Face(id) = font else { return font };
     if !bold && !italic {
         return font;
     }
+    let Font::Face(id) = font else {
+        return match family_and_style(font) {
+            Some((family, b, i)) => Font::styled(family, b || bold, i || italic),
+            None => font,
+        };
+    };
     let mut reg = registry();
     let Some((program, b, i)) = reg.entries.get(id.0 as usize).map(|e| (e.program, e.bold || bold, e.italic || italic)) else {
         return font;
     };
     entry_for(&mut reg, program, b, i).map_or(font, Font::Face)
+}
+
+/// The family and style `(bold, italic)` of a standard text font. `None` for Symbol, which has no
+/// bold or oblique, and for a registered face.
+fn family_and_style(font: Font) -> Option<(Family, bool, bool)> {
+    Some(match font {
+        Font::Helvetica => (Family::Sans, false, false),
+        Font::HelveticaBold => (Family::Sans, true, false),
+        Font::HelveticaOblique => (Family::Sans, false, true),
+        Font::HelveticaBoldOblique => (Family::Sans, true, true),
+        Font::TimesRoman => (Family::Serif, false, false),
+        Font::TimesBold => (Family::Serif, true, false),
+        Font::TimesItalic => (Family::Serif, false, true),
+        Font::TimesBoldItalic => (Family::Serif, true, true),
+        Font::Courier => (Family::Mono, false, false),
+        Font::CourierBold => (Family::Mono, true, false),
+        Font::CourierOblique => (Family::Mono, false, true),
+        Font::CourierBoldOblique => (Family::Mono, true, true),
+        Font::Symbol | Font::Face(_) => return None,
+    })
 }
 
 /// Sets the fonts that draw a character the primary face lacks, in order. Replaces the earlier

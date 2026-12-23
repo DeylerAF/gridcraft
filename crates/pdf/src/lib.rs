@@ -1084,9 +1084,9 @@ impl Page {
         let (sn, cs) = if angle.is_finite() { angle.sin_cos() } else { (0.0, 1.0) };
         // Clockwise in y-down = counter-clockwise negated in PDF's y-up space.
         let (ox, oy) = (origin.x, self.y(origin.y));
-        let plain = [cs, -sn, sn, cs, ox, oy];
         // Synthetic italic of a registered face skews its glyphs in text space, before the rotation:
-        // (x, y) -> (x + k y, y) composed with the rotation gives these six numbers.
+        // (x, y) -> (x + k y, y) composed with the rotation gives these six numbers. Without italic
+        // the skew is zero and these are the rotation alone, which shaped text takes too.
         let skew = if font_emphasis(font).1 { SYNTHETIC_SKEW } else { 0.0 };
         let skewed = [cs, -sn, skew * cs + sn, cs - skew * sn, ox, oy];
         let size = size.min(10_000.0);
@@ -1120,6 +1120,11 @@ impl Page {
         push_rgb(&mut s, color, false);
         s.push(' ');
         push_rgb(&mut s, color, true);
+        // Synthetic bold of a registered face strokes the shaped glyphs too, as standard text does. The
+        // text rendering mode is a text state parameter, so it is set here, outside the text object.
+        if font_emphasis(font).0 {
+            let _ = write!(s, "\n{} w\n2 Tr", n((size * SYNTHETIC_BOLD_LINE).max(0.2)));
+        }
         let _ = write!(s, "\n{body}\nQ");
         self.text_op(&s);
     }
