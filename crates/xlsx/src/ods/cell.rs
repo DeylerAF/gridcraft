@@ -79,6 +79,8 @@ pub(super) struct RowCx<'c> {
     pub(super) col_defaults: &'c BTreeMap<u32, (u32, String)>,
     /// The default cell style of the row, when its `table:table-row` states one.
     pub(super) row_default: Option<&'c str>,
+    /// How many days after 1899-12-30 the workbook counts its dates from.
+    pub(super) counts_from: f64,
 }
 
 /// One cell of a row, at its column, with its spans. `cell` is `None` for a merged cell with no
@@ -125,10 +127,8 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         if template.is_some() || merged || note.is_some() || link.is_some() || validation.is_some() {
             if !merged && note.is_none() && link.is_none() && template.as_ref().is_none_or(is_blank) {
                 // A run of blank cells is one piece: its copies are placed within the read's limits, not one by one.
+                // Past the last column there is nothing to lose: a file can have more columns than a sheet has here.
                 let copies = repeat.min(MAX_COLS.saturating_sub(col));
-                if copies < repeat && template.is_some() {
-                    return Err(IoError::TooLarge(format!("cell content or a merge past column {MAX_COLS}")));
-                }
                 if copies > 0 {
                     out.push(Piece { validation, col, cols_span: 1, rows_span: 1, matrix: None, cell: template, note: None, link: None, copies });
                 }
@@ -316,6 +316,8 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
     let cached = match value_type {
         _ if !has_content => Some(Value::Empty),
         Some(ValueType::Error) => CellError::parse(text.trim()).map(Value::Error),
+        // The file states a date itself, and the workbook counts it from its own first day.
+        Some(ValueType::Date) => src.value().map(map_value).map(|v| v.as_f64().map_or(v, |n| Value::Number(n - cx.counts_from))),
         _ => src.value().map(map_value),
     };
     let mut cell = match cached {

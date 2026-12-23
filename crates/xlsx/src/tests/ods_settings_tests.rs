@@ -8,8 +8,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gridcraft_core::{CellRef, DateSystem};
-use gridcraft_model::{CalcMode, Comment, DocProps, LineInfo, Sheet, SheetViewMode, Workbook};
+use gridcraft_core::{CellRef, DateSystem, Value};
+use gridcraft_model::{CalcMode, Cell, Comment, DocProps, LineInfo, NumFmt, Sheet, SheetViewMode, StyleId, Workbook};
 
 use super::ods_write_tests::soffice;
 use crate::{read_ods, write_ods, write_ods_report};
@@ -20,6 +20,12 @@ fn at(cell: &str) -> CellRef {
 
 fn no_text(_: &Sheet, _: CellRef) -> String {
     String::new()
+}
+
+/// A part of a package, as text.
+fn part(bytes: &[u8], name: &str) -> String {
+    let mut package = craft_odf::Package::open(bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    String::from_utf8(package.read(name).expect("the part is read").expect("the part is there")).expect("a text")
 }
 
 /// Writes `wb` and reads it back, checking that the read reports nothing.
@@ -193,6 +199,85 @@ fn a_hyperlink_tooltip_is_named_as_a_loss() {
         .insert(at("B1"), Hyperlink { target: "https://example.com/".into(), tooltip: Some("Tip text".into()), external: true, auto_pasted: false });
     let (_, warnings) = write_ods_report(&wb, &no_text).expect("the workbook is written");
     assert!(warnings.join("\n").contains("hyperlink tooltips"), "{warnings:?}");
+}
+
+/// A date is counted from the workbook's own first day, and a file states the day itself.
+#[test]
+fn the_dates_of_a_workbook_that_counts_from_1904_stay_the_same_days() {
+    let mut wb = Workbook::new();
+    wb.date_system = DateSystem::D1904;
+    let date = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("yyyy-mm-dd"));
+    let both = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("yyyy-mm-dd hh:mm:ss"));
+    let clock = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("hh:mm:ss"));
+    let values = [(45_000.0, date), (0.0, date), (44_927.25, both), (0.5, clock), (45_000.0, StyleId::DEFAULT)];
+    let sheet = Arc::make_mut(&mut wb.sheets[0]);
+    for (row, (value, style)) in values.into_iter().enumerate() {
+        sheet.cells.set(CellRef::new(row as u32, 0), Cell { value: Value::Number(value), formula: None, style, py: None, rich: None });
+    }
+    let bytes = write_ods(&wb).expect("the workbook is written");
+    let content = part(&bytes, "content.xml");
+    // Day 45,000 from 1904-01-01.
+    assert!(content.contains(r#"office:date-value="2027-03-16""#), "{content}");
+    let (back, _) = read_ods(&bytes).expect("the file reads back");
+    assert_eq!(back.date_system, DateSystem::D1904);
+    for (row, (value, _)) in values.into_iter().enumerate() {
+        assert_eq!(back.sheets[0].value(CellRef::new(row as u32, 0)), Value::Number(value), "row {row}");
+    }
+}
+
+/// A time gets as many decimals of a second as it takes to read the same number again.
+#[test]
+fn dates_and_times_read_back_as_the_same_numbers() {
+    for system in [DateSystem::D1900, DateSystem::D1904] {
+        let mut wb = Workbook::new();
+        wb.date_system = system;
+        let both = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("yyyy-mm-dd hh:mm:ss"));
+        let clock = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("[h]:mm:ss"));
+        let second = 1.0 / 86_400.0;
+        let days = [45_000.5, 45_000.0 + 1.0 / 3.0, 45_000.123_456_789, 45_000.0 + 7.0 * second, 61.999_999_999, 45_000.999_999_999_9];
+        let times = [0.5, 1.0 / 3.0, 0.1, 7.25 * second, second / 1000.0, 30.7, 0.999_999_999, 1234.567_8];
+        let sheet = Arc::make_mut(&mut wb.sheets[0]);
+        let mut put = |row: usize, value: f64, style| {
+            sheet.cells.set(CellRef::new(row as u32, 0), Cell { value: Value::Number(value), formula: None, style, py: None, rich: None });
+        };
+        for (row, value) in days.into_iter().chain(times).enumerate() {
+            put(row, value, if row < days.len() { both } else { clock });
+        }
+        let (back, _) = read_ods(&write_ods(&wb).expect("the workbook is written")).expect("the file reads back");
+        for (row, value) in days.into_iter().chain(times).enumerate() {
+            let read = back.sheets[0].value(CellRef::new(row as u32, 0)).as_f64().expect("a number");
+            // The last bit can go in the sum of the hours, the minutes and the seconds.
+            assert!((read - value).abs() <= value * f64::EPSILON, "{system:?} row {row}: {read} for {value}");
+        }
+    }
+}
+
+/// Characters no XML file can hold are left out, and are named.
+#[test]
+fn characters_a_file_cannot_hold_are_named_in_a_note_and_in_the_properties_too() {
+    let mut wb = Workbook::new();
+    wb.props.title = "Quarterly\u{1}".into();
+    let (_, warnings) = round_trip(&wb);
+    let title = warnings.join("\n");
+    assert!(!title.is_empty(), "the title's character is named");
+    let mut wb = Workbook::new();
+    let note = Comment {
+        uid: Default::default(),
+        author: "Sam\u{1}".into(),
+        text: "a".into(),
+        replies: vec![],
+        other_threads: vec![],
+        threaded: false,
+        resolved: false,
+        visible: false,
+        dates: vec![],
+        note_box: None,
+        preserved_note_text: None,
+    };
+    Arc::make_mut(&mut wb.sheets[0]).comments.insert(at("A1"), note);
+    let (back, warnings) = round_trip(&wb);
+    assert_eq!(warnings.join("\n"), title);
+    assert_eq!(back.sheets[0].comments[&at("A1")].author, "Sam");
 }
 
 /// LibreOffice reads the calculation settings, the null date and the document properties that the

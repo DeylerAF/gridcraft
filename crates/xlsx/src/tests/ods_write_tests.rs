@@ -33,6 +33,63 @@ fn formula(sheet: &mut Sheet, row: u32, col: u32, text: &str, value: Value) {
     sheet.cells.set(at(row, col), cell);
 }
 
+/// What a merge covers is not shown, and it is still what the formulas read and what comes out when the cells are split.
+#[test]
+fn what_a_merge_covers_is_written_too() {
+    let mut wb = Workbook::new();
+    let bold = wb.styles.derive(StyleId::DEFAULT, |s| s.font.bold = true);
+    let sheet = Arc::make_mut(&mut wb.sheets[0]);
+    sheet.merges.push(RangeRef::new(at(0, 0), at(2, 2)));
+    put(sheet, 0, 0, Value::text("shown"), bold);
+    put(sheet, 0, 1, Value::Number(4.0), bold);
+    put(sheet, 1, 2, Value::text("under"), StyleId::DEFAULT);
+    formula(sheet, 2, 0, "=B1*2", Value::Number(8.0));
+    formula(sheet, 4, 0, "=SUM(A1:C3)", Value::Number(12.0));
+    sheet.shapes.push(gridcraft_model::Shape {
+        id: 1,
+        kind: gridcraft_model::ShapeKind::Rectangle,
+        anchor: gridcraft_model::Anchor { cell: at(1, 1), dx: 2.0, dy: 3.0, width: 40.0, height: 20.0, ..Default::default() },
+        fill: Color::rgb(0xF2, 0xC1, 0x2E),
+        line: Color::Auto,
+        text: String::new(),
+        format: Default::default(),
+        rotation: 0.0,
+        geometry: None,
+        math: Default::default(),
+    });
+    let (bytes, warnings) = write_ods_report(&wb, &|sheet: &Sheet, at| sheet.value(at).display().to_string()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, report) = read_ods(&bytes).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let (was, now) = (&wb.sheets[0], &back.sheets[0]);
+    assert_eq!(now.merges, was.merges);
+    for (row, col) in [(0, 0), (0, 1), (1, 2), (2, 0), (4, 0), (1, 1)] {
+        assert_eq!(now.value(at(row, col)), was.value(at(row, col)), "{row} {col}");
+    }
+    let formula_of = |sheet: &Sheet, row| sheet.cell(at(row, 0)).and_then(|c| c.formula.as_ref()).map(|f| f.text.to_string());
+    assert_eq!(formula_of(now, 2), formula_of(was, 2));
+    assert!(back.styles.get(now.style_id(at(0, 1))).font.bold);
+    assert_eq!(now.shapes.iter().map(|s| (s.anchor.cell, s.anchor.dx.round(), s.anchor.dy.round())).collect::<Vec<_>>(), [(at(1, 1), 2.0, 3.0)]);
+    // A note there is shown nowhere, and the file has no place for it.
+    let mut noted = wb.clone();
+    let note = Comment {
+        uid: Default::default(),
+        author: "Ana".into(),
+        text: "a".into(),
+        replies: vec![],
+        other_threads: vec![],
+        threaded: false,
+        resolved: false,
+        visible: false,
+        dates: vec![],
+        note_box: None,
+        preserved_note_text: None,
+    };
+    Arc::make_mut(&mut noted.sheets[0]).comments.insert(at(1, 1), note);
+    let (_, warnings) = write_ods_report(&noted, &|sheet: &Sheet, at| sheet.value(at).display().to_string()).unwrap();
+    assert!(warnings.join(" ").contains("notes and links under merged cells"), "{warnings:?}");
+}
+
 /// A workbook that uses every feature the writer keeps: formats, markup and control-free texts,
 /// formulas with quoted sheet names, merges, hidden rows, widths, freezes, tab colours, notes,
 /// links, a name, and a value in the last row of the grid.

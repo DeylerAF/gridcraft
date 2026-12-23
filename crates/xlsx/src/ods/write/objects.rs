@@ -2,7 +2,7 @@
 //! to, and the package parts the frames point to. The reader of the parent module reads each frame
 //! back to the same object, and a kind the file does not hold is left out, with a warning.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
@@ -34,7 +34,7 @@ pub(super) fn marker_xml(parts: &Parts) -> String {
 }
 
 /// The cells that hold an object. Each needs its element in the file, even when it holds nothing.
-pub(super) fn anchors(sheet: &Sheet) -> Vec<CellRef> {
+pub(super) fn anchors(sheet: &Sheet) -> BTreeSet<CellRef> {
     let images = sheet.images.iter().map(|i| i.anchor.cell);
     images.chain(sheet.charts.iter().map(|c| c.anchor.cell)).chain(sheet.shapes.iter().map(|s| s.anchor.cell)).collect()
 }
@@ -62,10 +62,7 @@ impl ZOrder {
 
 /// The frames of the objects anchored in cell `addr`, in the order the sheet holds them.
 pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
-    let here = sheet.images.iter().any(|i| i.anchor.cell == addr)
-        || sheet.charts.iter().any(|c| c.anchor.cell == addr)
-        || sheet.shapes.iter().any(|s| s.anchor.cell == addr);
-    if !here {
+    if !ctx.anchored.contains(&addr) {
         return String::new();
     }
     // Each object keeps its place in the sheet's order, back to front, as its `draw:z-index`.

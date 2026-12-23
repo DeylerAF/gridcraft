@@ -238,14 +238,47 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             .map(|p| p + "</sheetData>".len())
             .or_else(|| xml.find("<sheetData/>").map(|p| p + "<sheetData/>".len()))
             .unwrap_or(0);
-        let pos = ["<webPublishItems", "<tableParts", "<extLst", "</worksheet>"]
-            .iter()
-            .filter_map(|tag| xml[after_data..].find(tag).map(|p| after_data + p))
-            .min()
-            .unwrap_or(xml.len());
+        let pos = own_child(&xml, after_data, &["webPublishItems", "tableParts", "extLst"]);
         xml.insert_str(pos, &notes_frag);
     }
     (xml, rels)
+}
+
+/// Where the first of the elements `names` starts among the ones of a part's root, from `from`, which is between two of
+/// them, or else where the root ends. An element of the same name inside another one is not it: the rule of a data bar has
+/// an `extLst` of its own.
+fn own_child(xml: &str, from: usize, names: &[&str]) -> usize {
+    let (mut at, mut depth) = (from, 0usize);
+    while let Some(open) = xml.get(at..).and_then(|rest| rest.find('<')).map(|p| at + p) {
+        let Some(tag) = xml.get(open + 1..) else { break };
+        // The tag ends at the first `>` that is not inside a value.
+        let mut quote = None;
+        let end = tag.bytes().position(|b| match quote {
+            Some(q) => {
+                quote = quote.filter(|_| b != q);
+                false
+            }
+            None => {
+                quote = (b == b'"' || b == b'\'').then_some(b);
+                b == b'>'
+            }
+        });
+        let Some(inner) = end.and_then(|end| tag.get(..end)) else { break };
+        if inner.starts_with('/') {
+            if depth == 0 {
+                return open;
+            }
+            depth -= 1;
+        } else {
+            let name = inner.split([' ', '/', '\t', '\n', '\r']).next().unwrap_or_default();
+            if depth == 0 && names.contains(&name) {
+                return open;
+            }
+            depth += usize::from(!inner.ends_with('/'));
+        }
+        at = open + 1 + inner.len() + 1;
+    }
+    xml.len()
 }
 
 fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32) -> Vec<CraftColumn> {

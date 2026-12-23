@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use craft_xml::esc_attr;
-use gridcraft_core::{CellRef, MAX_ROWS, Value};
+use gridcraft_core::{CellRef, DateSystem, MAX_ROWS, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
 
@@ -15,8 +15,7 @@ use super::numfmt::ValueKind;
 use super::objects;
 use super::print;
 use super::sparkline;
-use super::text::esc_attr_counted;
-use super::text::{paragraphs, styled_paragraphs};
+use super::text::{esc_attr_counted, esc_counted, paragraphs, styled_paragraphs};
 use super::validation;
 use super::{Ctx, Losses};
 use crate::ods::protection;
@@ -31,8 +30,8 @@ const MAX_COLS: u32 = 16_384;
 enum Slot<'a> {
     /// A cell (or a merge's anchor with no cell), spanning `rows` by `cols` positions.
     Cell { cell: Option<&'a Cell>, rows: u32, cols: u32 },
-    /// A position covered by a merge, which is not its anchor.
-    Covered,
+    /// A position covered by a merge, which is not its anchor, and what the sheet has there under it.
+    Covered(Option<&'a Cell>),
 }
 
 /// One row of the sheet's output: its XML, its outline level, whether it is hidden and whether it is one
@@ -81,6 +80,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
     ctx.z_order = Arc::new(objects::ZOrder::of(sheet));
+    ctx.anchored = objects::anchors(sheet);
     ctx.sheet = index;
     let rows = placed_rows(ctx, sheet);
     let last_col = last_column(sheet, &rows);
@@ -168,8 +168,8 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u3
         rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: None, rows: 1, cols: 1 });
     }
     // An object sits in the cell it is anchored to, which needs its element even when it is empty.
-    for addr in objects::anchors(sheet) {
-        rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: sheet.cells.get(addr), rows: 1, cols: 1 });
+    for addr in &ctx.anchored {
+        rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: sheet.cells.get(*addr), rows: 1, cols: 1 });
     }
     let mut budget = MAX_COVERED;
     for merge in &sheet.merges {
@@ -182,18 +182,15 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u3
         budget -= area;
         for row in merge.start.row..=merge.end.row {
             for col in merge.start.col..=merge.end.col {
-                let slot = if row == merge.start.row && col == merge.start.col {
-                    Slot::Cell { cell: sheet.cells.get(CellRef::new(row, col)), rows: r, cols: c }
-                } else {
-                    Slot::Covered
-                };
+                let cell = sheet.cells.get(CellRef::new(row, col));
+                let slot = if row == merge.start.row && col == merge.start.col { Slot::Cell { cell, rows: r, cols: c } } else { Slot::Covered(cell) };
                 rows.entry(row).or_default().insert(col, slot);
             }
         }
     }
-    // A covered cell holds no element, so an object anchored under a merge is left out.
-    if objects::anchors(sheet).iter().any(|a| matches!(rows.get(&a.row).and_then(|r| r.get(&a.col)), Some(Slot::Covered))) {
-        ctx.losses.features.insert("objects under merged cells");
+    let covered = |a: &CellRef| matches!(rows.get(&a.row).and_then(|r| r.get(&a.col)), Some(Slot::Covered(_)));
+    if sheet.comments.keys().chain(sheet.hyperlinks.keys()).any(covered) {
+        ctx.losses.features.insert("notes and links under merged cells");
     }
     rows
 }
@@ -419,12 +416,11 @@ fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, 
 /// The cells of one row in column order: blank gaps, then each position, with a run of identical
 /// plain cells written once with a repeat count.
 fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: &BTreeMap<u32, Slot<'_>>, row_default: bool) -> String {
-    let wb = ctx.wb;
     // Each position is rendered once, so what it reports to the losses is counted once.
     let rendered: Vec<(u32, String, bool)> = slots
         .iter()
         .map(|(&col, &slot)| {
-            let (xml, plain) = slot_xml(ctx, wb, sheet, CellRef::new(row, col), slot, col, row_default);
+            let (xml, plain) = slot_xml(ctx, sheet, CellRef::new(row, col), slot, row_default);
             (col, xml, plain)
         })
         .collect();
@@ -462,20 +458,22 @@ fn with_repeat(xml: &str, repeat: u32) -> String {
     xml.replacen(tag, &format!("{tag} table:number-columns-repeated=\"{repeat}\""), 1)
 }
 
-/// The XML of one position, and whether it may repeat (a plain cell, or a covered one).
-fn slot_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, col: u32, row_default: bool) -> (String, bool) {
+/// The XML of one position, and whether it may repeat (a plain cell).
+fn slot_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, row_default: bool) -> (String, bool) {
+    let col_default = row_default || sheet.cols.get(&addr.col).and_then(|l| l.style).is_some();
     match slot {
-        Slot::Covered => ("<table:covered-table-cell/>".into(), true),
-        Slot::Cell { cell, rows, cols } => {
-            let col_default = row_default || sheet.cols.get(&col).and_then(|l| l.style).is_some();
-            cell_xml(ctx, wb, sheet, addr, cell, (rows, cols), col_default)
-        }
+        // What a merge covers is not shown, and it is still what the formulas read.
+        Slot::Covered(cell) => cell_xml(ctx, sheet, addr, cell, None, col_default),
+        Slot::Cell { cell, rows, cols } => cell_xml(ctx, sheet, addr, cell, Some((rows, cols)), col_default),
     }
 }
 
-/// A cell's element. `span` is the size of a merge or a matrix anchor; `col_default` says the
-/// column states a default style, so a cell with the default style must name it.
-fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, span: (u32, u32), col_default: bool) -> (String, bool) {
+/// A cell's element. `span` is the size of a merge or a matrix anchor, and `None` for a cell a merge covers; `col_default`
+/// says the column states a default style, so a cell with the default style must name it.
+fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, span: Option<(u32, u32)>, col_default: bool) -> (String, bool) {
+    let wb = ctx.wb;
+    let covered = span.is_none();
+    let span = span.unwrap_or((1, 1));
     let mut attrs = String::new();
     let mut plain = span == (1, 1);
     // A matrix anchor states its size in the formula attributes; a merge states its span.
@@ -495,12 +493,12 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
         attrs.push_str(&formula_attrs(ctx, cell.formula.as_deref(), addr, span));
         attrs.push_str(&value_attrs(ctx, wb, cell, cell.formula.is_some()));
     }
-    let note = sheet.comments.get(&addr);
-    let link = sheet.hyperlinks.get(&addr);
+    let note = sheet.comments.get(&addr).filter(|_| !covered);
+    let link = sheet.hyperlinks.get(&addr).filter(|_| !covered);
     if note.is_some() || link.is_some() {
         plain = false;
     }
-    if let Some(name) = ctx.cell_validation.get(&addr) {
+    if let Some(name) = ctx.cell_validation.get(&addr).filter(|_| !covered) {
         attrs.push_str(&format!(" table:content-validation-name=\"{}\"", esc_attr(name)));
     }
     if span != (1, 1) && !matrix {
@@ -541,7 +539,8 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
         inner.push_str(&frames);
         plain = false;
     }
-    let xml = if inner.is_empty() { format!("<table:table-cell{attrs}/>") } else { format!("<table:table-cell{attrs}>{inner}</table:table-cell>") };
+    let tag = if covered { "table:covered-table-cell" } else { "table:table-cell" };
+    let xml = if inner.is_empty() { format!("<{tag}{attrs}/>") } else { format!("<{tag}{attrs}>{inner}</{tag}>") };
     (xml, plain)
 }
 
@@ -629,29 +628,56 @@ fn iso_date(wb: &Workbook, n: f64) -> Option<String> {
     if d.day == 0 || !(1900..=9999).contains(&d.year) || (d.year == 1900 && d.month == 2 && d.day == 29) {
         return None;
     }
-    let mut text = format!("{:04}-{:02}-{:02}", d.year, d.month, d.day);
-    if n.fract() != 0.0 {
-        text.push_str(&format!("T{:02}:{:02}:{:02}", d.hour, d.minute, d.second));
-        if d.milli != 0 {
-            text.push_str(&format!(".{:03}", d.milli));
-        }
+    if n.fract() == 0.0 {
+        return Some(format!("{:04}-{:02}-{:02}", d.year, d.month, d.day));
     }
-    Some(text)
+    let since = if wb.date_system == DateSystem::D1904 { crate::ods::calc::DAYS_TO_1904 } else { 0.0 };
+    to_the_second(n.fract(), |clock, rest| {
+        // A clock that rounds to the next midnight is on the next day.
+        let d = gridcraft_core::date::datetime_from_serial(wb.date_system, n.floor() + (clock / DAY) as f64)?;
+        let clock = clock % DAY;
+        let text = format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{rest}", d.year, d.month, d.day, clock / 3600, (clock / 60) % 60, clock % 60);
+        let read = craft_ods::date_serial(&text).map(|(serial, _)| serial - since);
+        Some((text, read == Some(n)))
+    })
+}
+
+/// The seconds of a day.
+const DAY: u64 = 86_400;
+/// How many decimals of a second a time is written with, the first of them that reads back as the same number.
+const DECIMALS: [u32; 4] = [0, 3, 6, 9];
+
+/// A time of `days` days as `write` writes it from its whole seconds and the decimals of the last one (`.25`, or nothing). It
+/// says too whether what it wrote reads back as the same number: the time gets as many decimals as that takes.
+fn to_the_second(days: f64, write: impl Fn(u64, &str) -> Option<(String, bool)>) -> Option<String> {
+    let mut last = None;
+    for decimals in DECIMALS {
+        let parts = 10u64.pow(decimals);
+        let ticks = (days * DAY as f64 * parts as f64).round() as u64;
+        let rest = if ticks.is_multiple_of(parts) { String::new() } else { format!(".{:0width$}", ticks % parts, width = decimals as usize) };
+        let (text, same) = write(ticks / parts, rest.trim_end_matches('0'))?;
+        if same {
+            return Some(text);
+        }
+        last = Some(text);
+    }
+    last
 }
 
 /// Most days a spreadsheet time may hold: the last day a spreadsheet counts, the reader's limit too.
 const MAX_DURATION_DAYS: f64 = 2_958_465.0;
 
-/// A time as an ISO 8601 duration to the millisecond (`PT12H30M00.500S`). A negative time, or one
-/// past the last day a spreadsheet counts, is written as a number and keeps its format.
+/// A time as an ISO 8601 duration (`PT12H30M00.5S`). A negative time, or one past the last day a
+/// spreadsheet counts, is written as a number and keeps its format.
 fn duration(n: f64) -> Option<String> {
     if !n.is_finite() || !(0.0..=MAX_DURATION_DAYS).contains(&n) {
         return None;
     }
-    let ms = (n * 86_400_000.0).round() as u64;
-    let (total, milli) = (ms / 1000, ms % 1000);
-    let fraction = if milli == 0 { String::new() } else { format!(".{milli:03}") };
-    Some(format!("PT{}H{:02}M{:02}{fraction}S", total / 3600, (total / 60) % 60, total % 60))
+    to_the_second(n, |total, rest| {
+        let text = format!("PT{}H{:02}M{:02}{rest}S", total / 3600, (total / 60) % 60, total % 60);
+        let same = craft_ods::duration_days(&text) == Some(n);
+        Some((text, same))
+    })
 }
 
 /// A note as `office:annotation`: its author (left out while personal information is removed)
@@ -668,8 +694,9 @@ fn annotation(ctx: &mut Ctx, note: &Comment) -> String {
     if note.dates.len() > 1 {
         ctx.losses.features.insert("the earlier dates of a comment");
     }
-    let date = note.dates.last().filter(|d| !d.is_empty()).map_or(String::new(), |d| format!("<dc:date>{}</dc:date>", craft_xml::esc(d)));
-    format!("<office:annotation office:display=\"{shown}\"><dc:creator>{}</dc:creator>{date}{text}</office:annotation>", craft_xml::esc(&author))
+    let losses = &mut ctx.losses.text;
+    let date = note.dates.last().filter(|d| !d.is_empty()).map_or(String::new(), |d| format!("<dc:date>{}</dc:date>", esc_counted(d, losses)));
+    format!("<office:annotation office:display=\"{shown}\"><dc:creator>{}</dc:creator>{date}{text}</office:annotation>", esc_counted(&author, losses))
 }
 
 /// The target of a link as the file states it: `#Sheet.A1` inside the document, else the target.

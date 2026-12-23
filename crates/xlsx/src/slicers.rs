@@ -144,8 +144,10 @@ pub fn read_sheet(cx: &mut Ctx<'_>, rels: &[Rel], sheet: &mut Sheet) {
         let Ok(Some(x)) = cx.optional_xml(&rel.target) else { continue };
         for el in x.kids("slicer") {
             let cache = el.attr("cache").unwrap_or("").to_lowercase();
-            let name = el.attr("name").unwrap_or("");
-            let frame = frames.iter().position(|f| f.name.eq_ignore_ascii_case(name)).map(|i| frames.remove(i));
+            // The slicers' part escapes a name as cell text is, and a drawing holds it as it is.
+            let written = el.attr("name").unwrap_or("");
+            let name = decode_xstring(written);
+            let frame = frames.iter().position(|f| f.name.eq_ignore_ascii_case(&name) || f.name == written).map(|i| frames.remove(i));
             if let Some(pivot) = cx.slicers.pivot_caches.get(&cache).cloned() {
                 let Some(SlicerFrame { anchor, below, .. }) = frame else {
                     skipped += 1;
@@ -598,6 +600,23 @@ mod tests {
         assert_eq!(of("xl/worksheets/sheet1.xml").matches(EXT_SHEET).count(), 1);
         assert_eq!(of("[Content_Types].xml").matches(CT_CACHE).count(), 3);
         assert_eq!(of("xl/drawings/drawing1.xml").matches("<sle:slicer").count(), 3);
+    }
+
+    /// A column's name can hold what the files escape: a new line, or the escape itself.
+    #[test]
+    fn a_slicer_of_a_column_with_an_escaped_name_keeps_its_place() {
+        for name in ["Code_x0041_", "Two\nlines", "Tab\there"] {
+            let mut wb = book();
+            let sheet = wb.sheet_mut(0).unwrap();
+            sheet.slicers.truncate(1);
+            sheet.slicers[0].column = name.into();
+            sheet.tables[0].columns[0].name = name.into();
+            sheet.cells.set(sheet.tables[0].range.start, gridcraft_model::Cell::value(gridcraft_core::Value::text(name)));
+            let (back, report) = crate::read_xlsx(&crate::write_xlsx(&wb).unwrap()).unwrap();
+            let now = &back.sheets[0].slicers;
+            assert_eq!(now.len(), 1, "{name:?}: {:?}", report.warnings);
+            assert_eq!((now[0].column.as_str(), now[0].anchor.cell, now[0].anchor.width.round()), (name, CellRef::new(1, 4), 168.0));
+        }
     }
 
     #[test]

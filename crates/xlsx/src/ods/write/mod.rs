@@ -55,6 +55,8 @@ pub(super) struct Ctx<'a> {
     parts: objects::Parts,
     /// The `draw:z-index` of each object of the sheet being written (see `objects::ZOrder`).
     z_order: Arc<objects::ZOrder>,
+    /// The cells of the sheet being written that hold an object.
+    anchored: BTreeSet<CellRef>,
     /// The named cell styles of the conditional formats, written into `styles.xml`.
     cond_styles: conditional::CondStyles,
     /// The number formats of the styles of `styles.xml`.
@@ -106,6 +108,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         cell_validation: BTreeMap::new(),
         parts: objects::Parts::default(),
         z_order: Arc::default(),
+        anchored: BTreeSet::new(),
         cond_styles: conditional::CondStyles::default(),
         numbers: styles::Numbers::default(),
         cond_room: crate::ods::conditional::Room::default(),
@@ -124,6 +127,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     body.push_str(&database::ranges(&mut ctx, wb));
     body.push_str(&pivot::block(&mut ctx, wb));
     workbook_losses(wb, &mut ctx.losses);
+    let meta = meta_xml(wb, &mut ctx.losses.text);
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     // The named cell styles come before the content, which declares the fonts they use.
     let named = styles::named_cell_styles(&mut ctx);
@@ -131,7 +135,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     let common = format!("{}{named}{}", ctx.numbers.xml(), ctx.cond_styles.xml());
     pkg.file("styles.xml", "text/xml", styles_xml(&common, &ctx.autos.fonts, &ctx.pages).as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
-    pkg.file("meta.xml", "text/xml", meta_xml(wb).as_bytes());
+    pkg.file("meta.xml", "text/xml", meta.as_bytes());
     for (path, (media, data)) in &ctx.parts.pictures {
         pkg.stored(path, media, data.as_slice());
     }
@@ -335,7 +339,7 @@ fn view_modes(sheet: &Sheet) -> (u8, i64, u8, i64) {
 
 /// `meta.xml`: the document properties. The author is left out while personal information is
 /// removed.
-fn meta_xml(wb: &Workbook) -> String {
+fn meta_xml(wb: &Workbook, losses: &mut text::TextLosses) -> String {
     let p = &wb.props;
     let author = if wb.remove_personal_info { "" } else { p.author.as_str() };
     let mut items = String::new();
@@ -348,12 +352,12 @@ fn meta_xml(wb: &Workbook) -> String {
         ("meta:initial-creator", author),
     ] {
         if !value.is_empty() {
-            items.push_str(&format!("<{tag}>{}</{tag}>", esc(value)));
+            items.push_str(&format!("<{tag}>{}</{tag}>", text::esc_counted(value, losses)));
         }
     }
     // The company is personal information too, so it goes with the author when that is removed.
     if !p.company.is_empty() && !wb.remove_personal_info {
-        items.push_str(&format!("<meta:user-defined meta:name=\"Company\">{}</meta:user-defined>", esc(&p.company)));
+        items.push_str(&format!("<meta:user-defined meta:name=\"Company\">{}</meta:user-defined>", text::esc_counted(&p.company, losses)));
     }
     format!("{XML_DECL}<office:document-meta{ns} office:version=\"1.3\"><office:meta>{items}</office:meta></office:document-meta>", ns = namespaces())
 }

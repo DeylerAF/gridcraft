@@ -116,6 +116,12 @@ pub(super) fn esc_attr_counted(text: &str, losses: &mut TextLosses) -> String {
     esc_attr(text)
 }
 
+/// `text` as the inside of an element, the characters XML 1.0 cannot hold counted as [`esc_attr_counted`] counts them.
+pub(super) fn esc_counted(text: &str, losses: &mut TextLosses) -> String {
+    losses.dropped += text.chars().filter(|c| !is_xml_char(*c)).count() as u64;
+    esc(text)
+}
+
 /// The lines of `text`, split at `\n`, `\r\n` or a lone `\r`. Text with no line break is one line,
 /// and the empty text is one empty line.
 fn lines(text: &str) -> impl Iterator<Item = &str> {

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use craft_xml::{Canonical, Doctype, El, Event, Node, Options as XmlOptions};
-use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
+use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{Cell, CondFormat, Sheet, StyleId, Workbook};
 
 use super::MAX_LINES;
@@ -472,6 +472,7 @@ impl<'a> Reader<'a> {
             }
         }
         objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread, &self.styles)?;
+        let counts_from = if self.wb.date_system == DateSystem::D1904 { super::calc::DAYS_TO_1904 } else { 0.0 };
         let pieces = {
             let mut cx = RowCx {
                 map: self.sheets,
@@ -481,6 +482,7 @@ impl<'a> Reader<'a> {
                 budget: &mut self.budget,
                 col_defaults: &state.col_defaults,
                 row_default,
+                counts_from,
             };
             row_pieces(el, &mut cx)?
         };

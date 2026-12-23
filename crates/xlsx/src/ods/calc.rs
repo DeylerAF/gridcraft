@@ -12,6 +12,8 @@ use crate::ReadReport;
 const NULL_1900: &str = "1899-12-30";
 /// The null date of the 1904 date system.
 const NULL_1904: &str = "1904-01-01";
+/// The days from the null date of the 1900 date system to the one of 1904.
+pub(super) const DAYS_TO_1904: f64 = 1462.0;
 
 /// Reads `table:calculation-settings` into the workbook's calculation settings and date system.
 /// A null date that is neither system's is read as 1900 with a warning.

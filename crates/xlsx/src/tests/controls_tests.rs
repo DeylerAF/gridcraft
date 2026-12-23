@@ -1044,3 +1044,41 @@ fn unmodelled_attributes_kept_for_a_sheet_are_capped_in_all() {
     assert!(kept <= 1 << 20, "{kept} bytes of unmodelled attributes kept");
     assert!(sh.controls.iter().any(|c| c.extra.len() == 32), "the first controls keep their attributes");
 }
+
+/// The names of the elements of the sheet's part, in order.
+fn sheet_children(bytes: &[u8]) -> Vec<String> {
+    let mut pkg = Package::open(bytes).unwrap();
+    let sheet = craft_xml::parse(text(&mut pkg, "xl/worksheets/sheet1.xml").as_bytes()).unwrap();
+    sheet.elements().map(|el| el.name.clone()).collect()
+}
+
+/// A data bar's rule and a filter have an `extLst` of their own, which is not the sheet's.
+#[test]
+fn controls_are_written_beside_the_rules_of_the_sheet_and_not_inside_one() {
+    use gridcraft_core::RangeRef;
+    use gridcraft_model::{BarLook, CfRule, CfValueKind, Color, CondFormat};
+    let mut wb = book();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.cond_formats.push(CondFormat {
+        ranges: vec![RangeRef::parse("A1:A9").unwrap()],
+        rule: CfRule::DataBar {
+            min: CfValueKind::Min,
+            max: CfValueKind::Max,
+            color: Color::Rgb(0x638EC6),
+            gradient: true,
+            show_value: true,
+            look: Some(Box::new(BarLook::default())),
+        },
+        priority: 1,
+        stop_if_true: false,
+    });
+    let bytes = write_xlsx(&wb).unwrap();
+    let children = sheet_children(&bytes);
+    let at = |name: &str| children.iter().position(|child| child == name).unwrap_or_else(|| panic!("no {name}: {children:?}"));
+    let order = ["sheetData", "conditionalFormatting", "legacyDrawing", "mc:AlternateContent", "extLst"].map(at);
+    assert!(order.is_sorted(), "{children:?}");
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(back.sheet(0).unwrap().controls.len(), 4);
+    assert_eq!(back.sheet(0).unwrap().cond_formats, wb.sheet(0).unwrap().cond_formats);
+}

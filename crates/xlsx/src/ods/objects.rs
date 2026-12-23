@@ -14,8 +14,8 @@ mod shape;
 use std::sync::Arc;
 
 use craft_xml::El;
-use gridcraft_core::{CellRef, MAX_COLS};
-use gridcraft_model::{Anchor, AnchorMode, Image, Shape, Workbook};
+use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
+use gridcraft_model::{Anchor, AnchorMode, Image, LineIndex, Shape, Workbook};
 
 use super::SheetMap;
 use super::styles::CellStyles;
@@ -146,6 +146,9 @@ pub(super) fn attach(
     for (index, objects) in read.sheets {
         let Some(slot) = wb.sheets.get_mut(index) else { continue };
         let sheet = Arc::make_mut(slot);
+        // The places of the lines are worked out once: a sheet can have a size of its own for each of its rows.
+        let rows = LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS);
+        let cols = LineIndex::new(&sheet.cols, sheet.default_col_width, MAX_COLS);
         let mut next_id = 1u32;
         // (z-index, id) of each object kept: an object with none sorts above all the others.
         let mut order: Vec<(u32, u32)> = Vec::new();
@@ -160,9 +163,9 @@ pub(super) fn attach(
             let (cell, dx, dy) = match object.cell {
                 Some(cell) => (cell, object.x, object.y),
                 None => {
-                    let row = sheet.row_at(object.y.max(0.0));
-                    let col = sheet.col_at(object.x.max(0.0));
-                    (CellRef::new(row, col), object.x - sheet.col_left(col), object.y - sheet.row_top(row))
+                    let row = rows.at(object.y.max(0.0));
+                    let col = cols.at(object.x.max(0.0));
+                    (CellRef::new(row, col), object.x - cols.start(col), object.y - rows.start(row))
                 }
             };
             let anchor = Anchor {

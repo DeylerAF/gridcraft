@@ -276,6 +276,19 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
     let (wb, _) = read_ods(&bytes).unwrap();
     assert_eq!(wb.sheets[0].cells.len(), 1);
     assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(1.0));
+    // So do the looks of cells that are not there: a program with wider sheets styles its whole rows.
+    let styled = format!(
+        r#"<office:automatic-styles><style:style style:name="ce1" style:family="table-cell"><style:text-properties fo:font-weight="bold"/></style:style></office:automatic-styles><office:body><office:spreadsheet><table:table table:name="Data"><table:table-row><table:table-cell office:value-type="float" office:value="1"/><table:table-cell table:style-name="ce1" table:number-columns-repeated="{}"/></table:table-row></table:table></office:spreadsheet></office:body>"#,
+        gridcraft_core::MAX_COLS * 4
+    );
+    let wide = content("").replace(r#"<office:body><office:spreadsheet></office:spreadsheet></office:body>"#, &styled).replacen(
+        "<office:document-content",
+        r#"<office:document-content xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0""#,
+        1,
+    );
+    let (wb, _) = read_ods(&make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", wide.as_bytes())])).unwrap();
+    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Number(1.0));
+    assert!(wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, 5))).font.bold);
     // Data after the clipped edge is still an error, never silently dropped.
     let late = ods(
         r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576"><table:table-cell/></table:table-row><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
