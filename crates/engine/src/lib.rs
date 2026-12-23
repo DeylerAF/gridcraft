@@ -234,6 +234,9 @@ pub struct DocState {
     /// The Distinct Count PivotTable value fields (sheet, pivot, value) an .xlsx save has already
     /// told the user about (#3336), so only a field not yet disclosed raises the notice again.
     pub distinct_disclosed: Vec<(usize, usize, usize)>,
+    /// What opening this .ods spreadsheet left out (the reader's warnings): an in-place Save writes
+    /// the file without it, so the save names it first. Cleared once an .ods save has written it.
+    pub ods_read_losses: Vec<String>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -406,6 +409,7 @@ impl DocState {
             edits: None,
             go_to_recent: vec![],
             distinct_disclosed: vec![],
+            ods_read_losses: vec![],
         }
     }
     pub fn is_dirty(&self) -> bool {

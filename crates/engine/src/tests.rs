@@ -4217,8 +4217,10 @@ fn an_opened_ods_saves_as_ods_and_an_import_never_reuses_its_source() {
     native.execute("file.open", json!({"path": source})).unwrap();
     native.take_ui_requests();
     native.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    // The engine raises no dialog for an in-place Save: the interface asks first from the save losses,
+    // which name what opening the file left out (see saving_an_opened_ods_over_itself_names_what_it_drops).
     native.execute("file.save", json!({})).unwrap();
-    assert!(!native.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))), "Save writes the file without asking");
+    assert!(!native.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))), "Save raises no dialog of its own");
     assert!(!native.doc().unwrap().is_dirty());
     assert_ne!(std::fs::read(&source).unwrap(), bytes);
     let mut reopened = s();
@@ -4243,6 +4245,53 @@ fn an_opened_ods_saves_as_ods_and_an_import_never_reuses_its_source() {
     let mut copy = s();
     copy.execute("file.open", json!({"name": "converted.ods", "base64": crate::io::base64_encode(&std::fs::read(output).unwrap())})).unwrap();
     assert_eq!(v(&copy, "A1"), Value::Number(43.0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An in-place Save of an opened .ods drops what opening it left out. The save result names it, and the
+/// next save names only what the writer cannot hold, because the file now holds what the document does.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn saving_an_opened_ods_over_itself_names_what_it_drops() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-ods-losses-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = dir.join("source.ods");
+    std::fs::write(&source, ods_fixture()).unwrap();
+    let mut s = s();
+    s.execute("file.open", json!({"path": source})).unwrap();
+    s.take_ui_requests();
+    let losses = crate::cmd::file::save_losses(&s, "file.save", &json!({}));
+    assert!(losses.messages().iter().any(|m| m.contains("were not read")), "the save names what opening left out: {:?}", losses.messages());
+    let saved = s.execute("file.save", json!({})).unwrap();
+    let warnings = saved["warnings"].as_array().expect("the save result warns");
+    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Saving as .ods loses"))), "{warnings:?}");
+    let again = crate::cmd::file::save_losses(&s, "file.save", &json!({}));
+    assert!(!again.messages().iter().any(|m| m.contains("were not read")), "the file holds what the document holds now");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// An encrypted .ods opened with its password is not the file Save writes over: the file has no path,
+/// Save asks for a new file, and the encrypted original stays as it was.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_encrypted_ods_opened_with_its_password_is_never_saved_over_the_original() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-ods-encrypted-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let file = dir.join("secret.ods");
+    let encrypted = gridcraft_xlsx::testing::encrypt_ods(&ods_fixture(), "Pass1234");
+    std::fs::write(&file, &encrypted).unwrap();
+    let mut s = s();
+    let opened = s.execute("file.open", json!({"path": file, "password": "Pass1234"})).unwrap();
+    assert!(opened["warnings"].as_array().is_some_and(|w| w.iter().any(|x| x.as_str() == Some(crate::io::DECRYPTED_NOTICE))));
+    assert!(s.doc().unwrap().path.is_none(), "a decrypted .ods has no file of its own to save to");
+    s.take_ui_requests();
+    s.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    s.execute("file.save", json!({})).unwrap();
+    assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")), "Save asks for a new file");
+    assert_eq!(std::fs::read(&file).unwrap(), encrypted, "the encrypted original is untouched");
+    assert!(gridcraft_xlsx::is_encrypted_ods(&std::fs::read(&file).unwrap()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

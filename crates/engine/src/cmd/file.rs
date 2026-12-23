@@ -60,7 +60,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("open".into(), json!({})));
         return ok();
     };
-    let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted;
+    // An encrypted ODS sniffs as an ODS (its mimetype is plain); only its manifest says it is encrypted.
+    let encrypted = gridcraft_xlsx::sniff(&bytes) == gridcraft_xlsx::Format::Encrypted || gridcraft_xlsx::is_encrypted_ods(&bytes);
     let (mut wb, warnings) = crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?;
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
@@ -87,8 +88,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     // spreadsheet (an .ots template, ODS content under another name) is an import: Save asks for a file.
     let by_name = crate::io::FileKind::from_path(&name);
     let sniffed = gridcraft_xlsx::sniff(&bytes);
-    let native_ods = by_name == Some(crate::io::FileKind::Ods) && sniffed == gridcraft_xlsx::Format::Ods;
-    let imported = !native_ods
+    let native_ods = !encrypted && by_name == Some(crate::io::FileKind::Ods) && sniffed == gridcraft_xlsx::Format::Ods;
+    let imported = !encrypted
+        && !native_ods
         && (matches!(by_name, Some(crate::io::FileKind::Ods | crate::io::FileKind::Xlsb | crate::io::FileKind::Xls))
             || matches!(sniffed, gridcraft_xlsx::Format::Ods | gridcraft_xlsx::Format::Xlsb | gridcraft_xlsx::Format::Xls));
     let title = if imported {
@@ -108,6 +110,9 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
+    if native_ods {
+        doc.ods_read_losses = warnings.iter().filter(|w| *w != crate::io::DECRYPTED_NOTICE).cloned().collect();
+    }
     if read_only {
         doc.read_only_source = str_param(p, "path").map(str::to_string);
     }
@@ -173,6 +178,10 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // A workbook format clears the dirty flag and becomes the document's file; for an ODS file the
     // warnings name what it could not hold.
+    if kind == Some(crate::io::FileKind::Ods) {
+        // The file now holds what the document holds: what opening it left out is gone from it.
+        d.ods_read_losses.clear();
+    }
     if matches!(kind, Some(crate::io::FileKind::Xlsx | crate::io::FileKind::Json | crate::io::FileKind::Ods)) {
         // The new file is the workbook's own now, so `CELL("filename")` reports it (#1489). Set
         // before the `saved` snapshot, or the workbook would read as dirty the moment it was

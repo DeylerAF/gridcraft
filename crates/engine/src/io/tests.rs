@@ -1991,3 +1991,17 @@ fn an_encrypted_ods_asks_for_its_password_and_opens_with_it() {
     assert_eq!(warnings.first().map(String::as_str), Some(DECRYPTED_NOTICE));
     assert_eq!(opened.sheets[0].cell(gridcraft_core::CellRef::new(0, 0)).map(|c| c.value.clone()), Some(gridcraft_core::Value::text("hidden")));
 }
+
+/// The CLI's convert names what the ODS format cannot hold, as the engine's save does: the writer's
+/// warnings come back with the bytes, and a format that keeps everything returns none.
+#[test]
+fn saving_as_ods_returns_what_the_format_cannot_hold() {
+    use gridcraft_model::Orientation;
+    let mut book = Workbook::new();
+    book.sheet_mut(0).unwrap().print.orientation = Orientation::Landscape;
+    let (bytes, warnings) = save_file_bytes_report(&book, "out.ods").unwrap();
+    assert!(!bytes.is_empty());
+    assert!(warnings.iter().any(|w| w.contains("print settings")), "{warnings:?}");
+    let (_, none) = save_file_bytes_report(&Workbook::new(), "out.ods").unwrap();
+    assert!(none.is_empty(), "{none:?}");
+}

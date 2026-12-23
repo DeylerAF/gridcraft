@@ -650,9 +650,22 @@ pub fn save_bytes_as_report(wb: &Workbook, path: &str, kind: FileKind) -> Result
     }
 }
 
+/// What writing `wb` as .ods would leave out: the warnings of the ODS writer, without the bytes.
+pub fn ods_warnings(wb: &Workbook) -> Result<Vec<String>> {
+    ods_report(wb).map(|(_, warnings)| warnings)
+}
+
 /// The ODS file of `wb` and its warnings. A cell's text is the one the program displays, as in CSV.
 fn ods_report(wb: &Workbook) -> Result<(Vec<u8>, Vec<String>)> {
     gridcraft_xlsx::write_ods_report(wb, &|sh, c| crate::display::value_text(wb, sh, c)).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+/// [`save_file_bytes`] with the warnings its encoding returns (see [`save_bytes_report`]).
+pub fn save_file_bytes_report(wb: &Workbook, path: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    match source_dir(path).and_then(|f| gridcraft_xlsx::rebase_links(wb, &f)) {
+        Some(rebased) => save_bytes_report(&rebased, path),
+        None => save_bytes_report(wb, path),
+    }
 }
 
 /// [`save_bytes`] for the file at `path`: relative paths to linked workbooks are rewritten for
