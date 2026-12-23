@@ -56,11 +56,7 @@ pub(super) fn styled_paragraphs(out: &mut String, parts: &[(Option<&str>, &str)]
                 continue;
             }
             match style {
-                Some(name) => {
-                    inner.push_str(&format!("<text:span text:style-name=\"{}\">", esc_attr(name)));
-                    runs(&mut inner, &text[s..e], losses);
-                    inner.push_str("</text:span>");
-                }
+                Some(name) => styled_runs(&mut inner, &text[s..e], name, losses),
                 None => runs(&mut inner, &text[s..e], losses),
             }
         }
@@ -69,6 +65,23 @@ pub(super) fn styled_paragraphs(out: &mut String, parts: &[(Option<&str>, &str)]
             None if inner.is_empty() => out.push_str("<text:p/>"),
             None => out.push_str(&format!("<text:p>{inner}</text:p>")),
         }
+    }
+}
+
+/// `piece`, a part of one line, in a `text:span` of `style`. A tab is written outside the span: LibreOffice
+/// drops a `text:tab` inside a span when it reads the file, so each stretch of text between tabs has a span
+/// of its own, and the tabs stand between them.
+fn styled_runs(out: &mut String, piece: &str, style: &str, losses: &mut TextLosses) {
+    for (i, stretch) in piece.split('\t').enumerate() {
+        if i > 0 {
+            out.push_str("<text:tab/>");
+        }
+        if stretch.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("<text:span text:style-name=\"{}\">", esc_attr(style)));
+        runs(out, stretch, losses);
+        out.push_str("</text:span>");
     }
 }
 
@@ -221,6 +234,20 @@ mod tests {
         let (xml, losses) = para("\u{1}  x", None);
         assert_eq!(xml, "<text:p><text:s text:c=\"2\"/>x</text:p>");
         assert_eq!(losses.dropped, 1);
+    }
+
+    #[test]
+    fn a_tab_in_a_styled_part_stands_outside_its_span() {
+        let mut out = String::new();
+        let mut losses = TextLosses::default();
+        styled_paragraphs(&mut out, &[(Some("It"), "x\tb"), (None, "c")], None, &mut losses);
+        assert_eq!(
+            out,
+            "<text:p><text:span text:style-name=\"It\">x</text:span><text:tab/><text:span text:style-name=\"It\">b</text:span>c</text:p>"
+        );
+        let mut out = String::new();
+        styled_paragraphs(&mut out, &[(Some("It"), "\t\tz")], None, &mut TextLosses::default());
+        assert_eq!(out, "<text:p><text:tab/><text:tab/><text:span text:style-name=\"It\">z</text:span></text:p>");
     }
 
     #[test]

@@ -18,7 +18,7 @@ use gridcraft_model::{
 
 use crate::IoError;
 use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
-use crate::package::{Rel, craft_error};
+use crate::package::{Rel, craft_error, prefix};
 use crate::read::Ctx;
 use crate::styles::read_color;
 use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
@@ -929,14 +929,16 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
 }
 
 /// Whether craft's reading of an inline string may join its `<t>` elements differently from each one
-/// on its own: the item has more than one run, or text of its own outside its runs.
+/// on its own: the item has more than one run, or a `<t>` of its own beside its runs. A plain item has
+/// no runs and one `<t>` (the schema allows one), so craft's text is that element's text, read as it is.
 fn joins_differently(s: &craft_xlsx::StringItem) -> bool {
-    s.runs.len() > 1 || s.runs.iter().flat_map(|r| r.text.chars()).ne(s.text.chars())
+    s.runs.len() > 1 || (!s.runs.is_empty() && s.runs.iter().flat_map(|r| r.text.chars()).ne(s.text.chars()))
 }
 
 /// The `<is>` elements of the inline strings that [`joins_differently`], read again from the sheet
-/// part, so that each `<t>` is decoded on its own as a shared string's is. Nothing is read when the
-/// sheet has no such string.
+/// part, so that each `<t>` is decoded on its own as a shared string's is. The part is streamed a row
+/// at a time: the element cap then holds per row, so a valid sheet of any size is read again and its
+/// rich strings keep their runs. Nothing is read when the sheet has no such string.
 fn inline_items_to_read_again(cx: &mut Ctx<'_>, part: &str, name: &str, rows: &[CraftRow]) -> HashMap<CellRef, El> {
     let wanted: HashSet<CellRef> = rows
         .iter()
@@ -947,8 +949,8 @@ fn inline_items_to_read_again(cx: &mut Ctx<'_>, part: &str, name: &str, rows: &[
     if wanted.is_empty() {
         return HashMap::new();
     }
-    let root = match cx.pkg.read_xml(part) {
-        Ok(Some(root)) => root,
+    let bytes = match cx.pkg.read(part) {
+        Ok(Some(bytes)) => bytes,
         Ok(None) => return HashMap::new(),
         Err(e) => {
             cx.warn(format!("the inline strings of sheet \"{name}\" are read joined ({e})"));
@@ -956,42 +958,55 @@ fn inline_items_to_read_again(cx: &mut Ctx<'_>, part: &str, name: &str, rows: &[
         }
     };
     let mut items = HashMap::new();
-    for (at, c) in cell_addresses(&root) {
-        if let Some(is) = c.child("is").filter(|_| wanted.contains(&at)) {
-            items.insert(at, is.clone());
+    let mut next_row = 0u32;
+    // A row's children are its cells and at most one extLst; any other element is dropped as the reader
+    // drops one it does not know.
+    let how = xml::Streaming { split: &["row"], children: &[("c", usize::MAX), ("extLst", 1)] };
+    let streamed = xml::parse_streaming(&bytes, how, &mut |row| {
+        for (at, c) in row_cells(&row, &mut next_row) {
+            if let Some(is) = c.child("is").filter(|_| wanted.contains(&at)) {
+                items.insert(at, is.clone());
+            }
         }
+        Ok(())
+    });
+    match streamed {
+        Err(f) => cx.warn(format!("the inline strings of sheet \"{name}\" are read joined ({})", prefix(part, f.error))),
+        // A row past the element cap, or a cell it could not keep, leaves its strings read joined.
+        Ok(_) if wanted.iter().any(|at| !items.contains_key(at)) => {
+            cx.warn(format!("some inline strings of sheet \"{name}\" are read joined (a row holds more elements than the reading keeps)"))
+        }
+        Ok(_) => {}
     }
     items
 }
 
-/// The `<c>` elements of a sheet part, each with the cell craft places it in. A row or cell without
-/// `r` takes the place after the last one (the first row, or the first column of a row), as craft's
-/// reader does, so a cell without its address is found where craft found it. A row or cell whose
-/// address does not parse, or is off the grid, is skipped, as craft skips it.
-fn cell_addresses(root: &El) -> Vec<(CellRef, &El)> {
+/// The `<c>` elements of one `<row>`, each with the cell craft places it in. A row or cell without `r`
+/// takes the place after the last one (the first row, or the first column of a row), as craft's reader
+/// does, so a cell without its address is found where craft found it. `next_row` is the row that a row
+/// without `r` takes, and it moves past this row. A row or cell whose address does not parse, or is off
+/// the grid, is skipped, as craft skips it.
+fn row_cells<'a>(row: &'a El, next_row: &mut u32) -> Vec<(CellRef, &'a El)> {
+    let index = match row.attr_u32("r") {
+        Some(r) if (1..=MAX_ROWS).contains(&r) => r - 1,
+        Some(_) => return Vec::new(),
+        None if *next_row < MAX_ROWS => *next_row,
+        None => return Vec::new(),
+    };
+    *next_row = index.saturating_add(1);
     let mut out = Vec::new();
-    let mut next_row = 0u32;
-    for row in root.child("sheetData").into_iter().flat_map(|d| d.kids("row")) {
-        let index = match row.attr_u32("r") {
-            Some(r) if (1..=MAX_ROWS).contains(&r) => r - 1,
-            Some(_) => continue,
-            None if next_row < MAX_ROWS => next_row,
+    let mut next_col = 0u32;
+    for c in row.kids("c") {
+        let at = match c.attr("r") {
+            Some(a) => match CellRef::parse(a.trim()) {
+                Some(at) => at,
+                None => continue,
+            },
+            None if next_col < MAX_COLS => CellRef::new(index, next_col),
             None => continue,
         };
-        next_row = index.saturating_add(1);
-        let mut next_col = 0u32;
-        for c in row.kids("c") {
-            let at = match c.attr("r") {
-                Some(a) => match CellRef::parse(a.trim()) {
-                    Some(at) => at,
-                    None => continue,
-                },
-                None if next_col < MAX_COLS => CellRef::new(index, next_col),
-                None => continue,
-            };
-            next_col = at.col.saturating_add(1);
-            out.push((at, c));
-        }
+        next_col = at.col.saturating_add(1);
+        out.push((at, c));
     }
     out
 }
