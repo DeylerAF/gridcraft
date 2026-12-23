@@ -4189,7 +4189,8 @@ fn ods_import_keeps_cached_values_and_reports_limits() {
         assert!(!r["warnings"].as_array().unwrap().is_empty());
         assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Message(_))));
         assert!(s.doc().unwrap().path.is_none());
-        assert!(s.doc().unwrap().display_title().ends_with(".xlsx"));
+        // An .ods opened from bytes keeps its name; any other spreadsheet is an import (.xlsx).
+        assert!(s.doc().unwrap().display_title().ends_with(if name == "source.ods" { ".ods" } else { ".xlsx" }));
         assert_eq!(v(&s, "A1"), Value::Number(42.0));
         assert_eq!(v(&s, "B1"), Value::from("Original data"));
         // The formula is read now, and its cached value is kept.
@@ -4203,30 +4204,45 @@ fn ods_import_keeps_cached_values_and_reports_limits() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn ods_import_never_reuses_source_as_save_target() {
+fn an_opened_ods_saves_as_ods_and_an_import_never_reuses_its_source() {
     let nonce = unique_nonce();
     let dir = std::env::temp_dir().join(format!("gridcraft-ods-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
     let bytes = ods_fixture();
-    for name in ["source.ods", "disguised.xlsx"] {
-        let path = dir.join(name);
-        std::fs::write(&path, &bytes).unwrap();
-        let mut s = s();
-        s.execute("file.open", json!({"path": path})).unwrap();
-        s.take_ui_requests();
-        s.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
-        s.execute("file.save", json!({})).unwrap();
-        assert!(s.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")));
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        assert!(s.execute("file.saveAs", json!({"path": dir.join("source.ods")})).is_err());
-        assert!(s.execute("file.saveBytes", json!({"format": "ods"})).is_err());
-        let output = dir.join("converted.xlsx");
-        s.execute("file.saveAs", json!({"path": output})).unwrap();
-        assert!(!s.doc().unwrap().is_dirty());
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
-        s.execute("file.open", json!({"name": "converted.xlsx", "base64": crate::io::base64_encode(&std::fs::read(output).unwrap())})).unwrap();
-        assert_eq!(v(&s, "A1"), Value::Number(43.0));
-    }
+
+    // An .ods spreadsheet is the document: Save writes it back to its own file as .ods.
+    let source = dir.join("source.ods");
+    std::fs::write(&source, &bytes).unwrap();
+    let mut native = s();
+    native.execute("file.open", json!({"path": source})).unwrap();
+    native.take_ui_requests();
+    native.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    native.execute("file.save", json!({})).unwrap();
+    assert!(!native.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(..))), "Save writes the file without asking");
+    assert!(!native.doc().unwrap().is_dirty());
+    assert_ne!(std::fs::read(&source).unwrap(), bytes);
+    let mut reopened = s();
+    reopened.execute("file.open", json!({"name": "source.ods", "base64": crate::io::base64_encode(&std::fs::read(&source).unwrap())})).unwrap();
+    assert_eq!(v(&reopened, "A1"), Value::Number(43.0));
+
+    // The same spreadsheet under another name is an import: Save asks for a file and never writes
+    // over the source, and Save As may write an .ods.
+    let disguised = dir.join("disguised.xlsx");
+    std::fs::write(&disguised, &bytes).unwrap();
+    let mut import = s();
+    import.execute("file.open", json!({"path": disguised})).unwrap();
+    import.take_ui_requests();
+    import.execute("cell.set", json!({"cell": "A1", "input": "43"})).unwrap();
+    import.execute("file.save", json!({})).unwrap();
+    assert!(import.take_ui_requests().iter().any(|r| matches!(r, crate::UiRequest::Dialog(name, _) if name == "saveAs")));
+    assert_eq!(std::fs::read(&disguised).unwrap(), bytes);
+    let output = dir.join("converted.ods");
+    import.execute("file.saveAs", json!({"path": output})).unwrap();
+    assert!(!import.doc().unwrap().is_dirty());
+    assert_eq!(std::fs::read(&disguised).unwrap(), bytes);
+    let mut copy = s();
+    copy.execute("file.open", json!({"name": "converted.ods", "base64": crate::io::base64_encode(&std::fs::read(output).unwrap())})).unwrap();
+    assert_eq!(v(&copy, "A1"), Value::Number(43.0));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

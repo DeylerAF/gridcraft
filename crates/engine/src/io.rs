@@ -1,4 +1,5 @@
-//! Opening and saving files: XLSX, legacy XLS import, XLSB and ODS data import, SYLK import, CSV/TSV, JSON (debug), HTML export.
+//! Opening and saving files: XLSX, legacy XLS import, XLSB import, ODS spreadsheets (read and written),
+//! SYLK import, CSV/TSV, JSON (debug), HTML export.
 
 use std::fmt::Write as _;
 
@@ -578,7 +579,7 @@ pub fn save_bytes(wb: &Workbook, path: &str) -> Result<Vec<u8>> {
     // a typo like `.cvs` would otherwise produce a file no other app recognises.
     let Some(kind) = FileKind::from_path(path) else {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
-        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .csv, .tsv, .json or .html.")));
+        return Err(EngineError::Other(format!("{name}: unknown file format. Save as .xlsx, .ods, .csv, .tsv, .json or .html.")));
     };
     save_bytes_as(wb, path, kind)
 }
@@ -604,7 +605,7 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
             Err(EngineError::Other("Excel 97-2003 (.xls) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
         FileKind::Xlsb => Err(EngineError::Other("XLSB is supported for data import only. Save as .xlsx or another supported export format.".into())),
-        FileKind::Ods => Err(EngineError::Other("ODS is supported for data import only. Save as .xlsx or another supported export format.".into())),
+        FileKind::Ods => ods_report(wb).map(|(bytes, _)| bytes),
         FileKind::Sylk => {
             Err(EngineError::Other("SYLK (.slk) is supported for import only. Save as .xlsx or another supported export format.".into()))
         }
@@ -614,6 +615,28 @@ pub fn save_bytes_as(wb: &Workbook, path: &str, kind: FileKind) -> Result<Vec<u8
         FileKind::Json => crate::macros::json_bytes(wb),
         FileKind::Html => to_html(wb, sheet).map(String::into_bytes),
     }
+}
+
+/// [`save_bytes`] with the warnings its encoding returns: what the file cannot hold. Only the ODS
+/// writer returns any; the other formats return none.
+pub fn save_bytes_report(wb: &Workbook, path: &str) -> Result<(Vec<u8>, Vec<String>)> {
+    match FileKind::from_path(path) {
+        Some(kind) => save_bytes_as_report(wb, path, kind),
+        None => save_bytes(wb, path).map(|bytes| (bytes, Vec::new())),
+    }
+}
+
+/// [`save_bytes_as`] with the warnings its encoding returns (see [`save_bytes_report`]).
+pub fn save_bytes_as_report(wb: &Workbook, path: &str, kind: FileKind) -> Result<(Vec<u8>, Vec<String>)> {
+    match kind {
+        FileKind::Ods => ods_report(wb),
+        _ => save_bytes_as(wb, path, kind).map(|bytes| (bytes, Vec::new())),
+    }
+}
+
+/// The ODS file of `wb` and its warnings. A cell's text is the one the program displays, as in CSV.
+fn ods_report(wb: &Workbook) -> Result<(Vec<u8>, Vec<String>)> {
+    gridcraft_xlsx::write_ods_report(wb, &|sh, c| crate::display::value_text(wb, sh, c)).map_err(|e| EngineError::Other(e.to_string()))
 }
 
 /// [`save_bytes`] for the file at `path`: relative paths to linked workbooks are rewritten for
