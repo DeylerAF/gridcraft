@@ -1284,3 +1284,163 @@ fn paste_special_notes_respect_sheet_protection() {
     s.execute("edit.pasteSpecial", json!({"what": "comments", "at": "C1"})).unwrap();
     assert_eq!(note(&s, "C1").as_deref(), Some("Original"));
 }
+
+fn cf_book() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    s
+}
+
+/// Adds a sheet named "Two" and makes the first sheet the active one again.
+fn second_sheet(s: &mut Session) -> usize {
+    s.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    let two = s.doc().unwrap().wb.sheet_index("Two").unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    two
+}
+
+/// A workbook of two sheets, "Sheet1" and "Two", where "Two" was last left on `active` and scrolled
+/// to `top`.
+fn two_sheets_at(active: &str, top: &str) -> Vec<u8> {
+    let mut wb = gridcraft_model::Workbook::new();
+    let mut two = gridcraft_model::Sheet::new("Two");
+    two.view_active = gridcraft_core::CellRef::parse(active).unwrap();
+    two.view_top_left = gridcraft_core::CellRef::parse(top).unwrap();
+    wb.sheets.push(std::sync::Arc::new(two));
+    gridcraft_xlsx::write_xlsx(&wb).unwrap()
+}
+
+fn open_bytes_in(s: &mut Session, bytes: &[u8]) {
+    s.execute("file.open", json!({"name": "two.xlsx", "base64": crate::io::base64_encode(bytes)})).unwrap();
+}
+
+fn saved_bytes(s: &mut Session) -> Vec<u8> {
+    let out = s.execute("file.saveBytes", json!({})).unwrap();
+    crate::io::base64_decode(out["base64"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn a_sheet_first_shown_opens_at_the_cell_its_file_gave_it() {
+    let mut s = Session::new();
+    open_bytes_in(&mut s, &two_sheets_at("C5", "A1"));
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "C5");
+}
+
+#[test]
+fn leaving_a_sheet_keeps_its_active_cell_and_does_not_make_the_file_dirty() {
+    let mut s = cf_book();
+    let two = second_sheet(&mut s);
+    s.execute("selection.set", json!({"cell": "D7"})).unwrap();
+    let dirty = s.doc().unwrap().is_dirty();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    assert_eq!(s.doc().unwrap().is_dirty(), dirty, "switching sheets is view state");
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[0].view_active.a1(), "D7", "the save writes the cell the sheet was left on");
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "D7");
+}
+
+#[test]
+fn a_save_writes_the_cell_the_active_sheet_is_shown_on() {
+    let mut s = cf_book();
+    s.execute("selection.set", json!({"cell": "E9"})).unwrap();
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[0].view_active.a1(), "E9");
+}
+
+#[test]
+fn a_sheet_never_shown_keeps_its_cell_and_scroll_through_a_save() {
+    let mut s = Session::new();
+    open_bytes_in(&mut s, &two_sheets_at("C5", "A31"));
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[1].view_active.a1(), "C5");
+    assert_eq!(back.sheets[1].view_top_left.a1(), "A31");
+}
+
+#[test]
+fn a_sheet_top_left_cell_survives_switching_sheets_and_a_save() {
+    let mut s = Session::new();
+    open_bytes_in(&mut s, &two_sheets_at("C5", "A31"));
+    for sheet in ["Two", "Sheet1", "Two"] {
+        s.execute("sheet.activate", json!({"sheet": sheet})).unwrap();
+    }
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[1].view_top_left.a1(), "A31");
+    assert_eq!(back.sheets[1].view_active.a1(), "C5");
+}
+
+#[test]
+fn a_sheet_left_on_a1_opens_at_a1_again_not_at_the_cell_its_file_gave_it() {
+    let mut s = Session::new();
+    open_bytes_in(&mut s, &two_sheets_at("C5", "A1"));
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "C5");
+    s.execute("selection.set", json!({"cell": "A1"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "A1");
+}
+
+/// A workbook whose first sheet, "Sheet1", was last left on `active` and scrolled to `top`.
+fn first_sheet_at(active: &str, top: &str) -> Vec<u8> {
+    let mut wb = gridcraft_model::Workbook::new();
+    let mut first = gridcraft_model::Sheet::new("Sheet1");
+    first.view_active = gridcraft_core::CellRef::parse(active).unwrap();
+    first.view_top_left = gridcraft_core::CellRef::parse(top).unwrap();
+    wb.sheets[0] = std::sync::Arc::new(first);
+    gridcraft_xlsx::write_xlsx(&wb).unwrap()
+}
+
+#[test]
+fn the_active_sheet_keeps_the_cell_and_scroll_nobody_changed() {
+    let mut s = Session::new();
+    open_bytes_in(&mut s, &first_sheet_at("C5", "A31"));
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "C5");
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[0].view_active.a1(), "C5");
+    assert_eq!(back.sheets[0].view_top_left.a1(), "A31");
+}
+
+/// A workbook whose "Two" sheet was last left on `active`, with the range `range` selected.
+fn two_sheets_selected(active: &str, range: &str) -> Vec<u8> {
+    let mut wb = gridcraft_model::Workbook::new();
+    let mut two = gridcraft_model::Sheet::new("Two");
+    two.view_active = gridcraft_core::CellRef::parse(active).unwrap();
+    two.view_range = gridcraft_core::RangeRef::parse(range);
+    wb.sheets.push(std::sync::Arc::new(two));
+    gridcraft_xlsx::write_xlsx(&wb).unwrap()
+}
+
+#[test]
+fn a_sheet_opens_on_the_range_its_file_selected_and_saves_it_back() {
+    let mut s = Session::new();
+    open_bytes_in(&mut s, &two_sheets_selected("C5", "C5:D9"));
+    s.execute("sheet.activate", json!({"sheet": "Two"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.ranges, vec![gridcraft_core::RangeRef::parse("C5:D9").unwrap()]);
+    assert_eq!(s.doc().unwrap().selection.active.a1(), "C5");
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[1].view_range, gridcraft_core::RangeRef::parse("C5:D9"));
+    assert_eq!(back.sheets[1].view_active.a1(), "C5");
+}
+
+#[test]
+fn a_selected_range_is_saved_with_its_sheet() {
+    let mut s = cf_book();
+    s.execute("selection.set", json!({"range": "C2:E4"})).unwrap();
+    let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(&mut s)).unwrap();
+    assert_eq!(back.sheets[0].view_range, gridcraft_core::RangeRef::parse("C2:E4"));
+    assert_eq!(back.sheets[0].view_active.a1(), "C2");
+}
+
+#[test]
+fn leaving_a_sheet_keeps_its_selected_range_without_making_the_file_dirty() {
+    let mut s = cf_book();
+    let two = second_sheet(&mut s);
+    s.execute("selection.set", json!({"range": "B2:C3"})).unwrap();
+    let dirty = s.doc().unwrap().is_dirty();
+    s.execute("sheet.activate", json!({"sheet": two})).unwrap();
+    assert_eq!(s.doc().unwrap().is_dirty(), dirty, "switching sheets is view state");
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.ranges, vec![gridcraft_core::RangeRef::parse("B2:C3").unwrap()]);
+}

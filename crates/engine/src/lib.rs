@@ -357,6 +357,16 @@ impl std::io::Write for ByteCounter {
     }
 }
 
+/// Whether a sheet already holds the view state `view` (its active cell and saved range).
+fn view_matches(sh: &gridcraft_model::Sheet, (active, range): (CellRef, Option<RangeRef>)) -> bool {
+    sh.view_active == active && sh.view_range == range
+}
+
+fn set_view(sh: &mut gridcraft_model::Sheet, (active, range): (CellRef, Option<RangeRef>)) {
+    sh.view_active = active;
+    sh.view_range = range;
+}
+
 impl DocState {
     /// A document for `wb`, which came from where `trust` says: [`Trust::FromFile`] for anything
     /// read from bytes (a file, a download, a recovery copy), [`Trust::Local`] only for a workbook
@@ -380,7 +390,10 @@ impl DocState {
         wb.refresh_equations();
         let scripts_trusted = !cmd::extra::has_scripts(&wb);
         let wb = Arc::new(wb);
-        let mut sel = Selection::at(wb.active().map(|s| s.view_active).unwrap_or_default());
+        let mut sel = match wb.active() {
+            Some(sh) => Selection::from_view(sh.view_active, sh.view_range),
+            None => Selection::default(),
+        };
         // A merged active cell is selected whole, as a click on it selects it (#1348).
         if let Some(sh) = wb.active() {
             sel.expand_merges(sh);
@@ -415,13 +428,13 @@ impl DocState {
         self.wb.active_sheet()
     }
     /// Records the view state that is saved with the file (`sheetView topLeftCell`, the active
-    /// cell): the first visible cell of the scrolling area per sheet index in `tops`, and the
-    /// active sheet's active cell. View state never makes the workbook dirty.
+    /// cell and selection): the first visible cell of the scrolling area per sheet index in `tops`,
+    /// and the active sheet's selection. View state never makes the workbook dirty.
     pub fn store_view(&mut self, tops: &[(usize, CellRef)]) {
-        let active = self.selection.active;
+        let view = self.selection.view_state();
         let si = self.wb.active_sheet();
         let changed = tops.iter().any(|(i, c)| self.wb.sheets.get(*i).is_some_and(|sh| sh.view_top_left != *c))
-            || self.wb.sheets.get(si).is_some_and(|sh| sh.view_active != active);
+            || self.wb.sheets.get(si).is_some_and(|sh| !view_matches(sh, view));
         if !changed {
             return;
         }
@@ -435,13 +448,43 @@ impl DocState {
             }
         }
         if let Some(sh) = wb.sheets.get_mut(si)
-            && sh.view_active != active
+            && !view_matches(sh, view)
         {
-            Arc::make_mut(sh).view_active = active;
+            set_view(Arc::make_mut(sh), view);
         }
         if !dirty {
             self.saved = self.wb.clone();
         }
+    }
+    /// Writes each sheet's selection into its view (see [`Selection::view_state`]), so that a save
+    /// writes it. A view that holds its selection already is not touched, and when none needs it
+    /// the workbook is not copied. View state never makes the workbook dirty.
+    pub fn record_views(&mut self, views: &[(usize, Selection)]) {
+        let differs = |wb: &Workbook| views.iter().any(|(i, sel)| wb.sheets.get(*i).is_some_and(|sh| !view_matches(sh, sel.view_state())));
+        if !differs(&self.wb) {
+            return;
+        }
+        let dirty = self.is_dirty();
+        let wb = Arc::make_mut(&mut self.wb);
+        for (i, sel) in views {
+            if let Some(sh) = wb.sheets.get_mut(*i)
+                && !view_matches(sh, sel.view_state())
+            {
+                set_view(Arc::make_mut(sh), sel.view_state());
+            }
+        }
+        if !dirty {
+            self.saved = self.wb.clone();
+        }
+    }
+    /// Writes the selections before the workbook is saved: each sheet shown in this session keeps the
+    /// selection it was left on, and the active sheet the one shown.
+    pub fn sync_view_selection(&mut self) {
+        let active = self.wb.active_sheet();
+        let mut views: Vec<(usize, Selection)> =
+            self.sheet_selections.iter().cloned().enumerate().filter(|(i, sel)| *i != active && *sel != Selection::default()).collect();
+        views.push((active, self.selection.clone()));
+        self.record_views(&views);
     }
     pub fn display_title(&self) -> String {
         self.path

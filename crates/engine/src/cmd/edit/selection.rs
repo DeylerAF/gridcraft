@@ -51,20 +51,33 @@ impl crate::DocState {
         if let Some(slot) = self.sheet_selections.get_mut(cur) {
             *slot = self.selection.clone();
         }
+        // The default selection is what a sheet never shown holds, so a sheet left on it writes it to
+        // its view (the workbook is copied only when that view differs). The others are saved from
+        // `sheet_selections` when the workbook is.
+        if self.selection == crate::Selection::default() {
+            self.record_views(&[(cur, crate::Selection::default())]);
+        }
         // View state: set in place, so the workbook is neither copied nor made dirty.
         self.wb.set_active_sheet(i);
         self.selection = self.remembered_sheet_selection(i);
     }
 
     fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
-        let mut selection = self.sheet_selections.get(sheet).cloned().unwrap_or_default();
-        // A first visit starts at A1 and selects the whole merged cell it belongs to (#1348).
-        if selection == crate::Selection::default()
-            && let Some(sh) = self.wb.sheet(sheet)
-        {
-            selection.expand_merges(sh);
+        match self.sheet_selections.get(sheet).filter(|s| **s != crate::Selection::default()) {
+            Some(remembered) => remembered.clone(),
+            // A sheet shown for the first time starts on the selection its file gave it. A first
+            // visit selects the whole merged cell it belongs to (#1348).
+            None => {
+                let mut selection = match self.wb.sheet(sheet) {
+                    Some(sh) => crate::Selection::from_view(sh.view_active, sh.view_range),
+                    None => crate::Selection::default(),
+                };
+                if let Some(sh) = self.wb.sheet(sheet) {
+                    selection.expand_merges(sh);
+                }
+                selection
+            }
         }
-        selection
     }
 }
 
