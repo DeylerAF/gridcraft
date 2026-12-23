@@ -52,6 +52,8 @@ pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
     do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false)
 }
 
+/// The Sort command. A `cellColor` or `fontColor` key compares the colour each cell shows (conditional
+/// formats and table style included), as the colour filter does. A filtered list is filtered again after the sort.
 pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
     let (sheet, r) = sort_target(s, p)?;
     let d = s.doc()?;
