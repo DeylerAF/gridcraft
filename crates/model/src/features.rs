@@ -1,6 +1,7 @@
 //! Sheet features beyond cells: tables, conditional formatting, data validation, comments,
 //! hyperlinks, charts, images, autofilter, print settings.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gridcraft_core::{CellRef, RangeRef};
@@ -1277,18 +1278,96 @@ pub enum ControlKind {
     Button,
     Slider,
     Spin,
+    /// Checked, unchecked or mixed: TRUE, FALSE or #N/A in its linked cell.
+    CheckBox,
+    /// One of a group; choosing it writes its position in the group to the group's cell.
+    OptionButton,
+    /// A list of the cells of its source, one choice written to its linked cell.
+    DropDown,
+    /// A list of the cells of its source: one choice, or several in `selected`.
+    ListBox,
+    /// A frame that groups the option buttons inside it. It does nothing.
+    GroupBox,
+    /// A caption on the sheet. It does nothing.
+    Label,
 }
 
 impl ControlKind {
-    /// The kind's name in the window: Button, Slider, Spin Button.
+    /// The kind's name in the window: Button, Slider, Spin Button, Check Box, Option Button,
+    /// Drop Down, List Box, Group Box, Label.
     pub fn label(self) -> &'static str {
         match self {
             ControlKind::Button => "Button",
             ControlKind::Slider => "Slider",
             ControlKind::Spin => "Spin Button",
+            ControlKind::CheckBox => "Check Box",
+            ControlKind::OptionButton => "Option Button",
+            ControlKind::DropDown => "Drop Down",
+            ControlKind::ListBox => "List Box",
+            ControlKind::GroupBox => "Group Box",
+            ControlKind::Label => "Label",
         }
     }
+
+    /// Kinds whose value a linked cell holds: sliders, spin buttons, check boxes, option buttons,
+    /// drop-downs and list boxes.
+    pub fn has_value(self) -> bool {
+        !matches!(self, ControlKind::Button | ControlKind::GroupBox | ControlKind::Label)
+    }
+
+    /// Kinds with a caption: buttons, check boxes, option buttons, group boxes and labels.
+    pub fn has_text(self) -> bool {
+        matches!(self, ControlKind::Button | ControlKind::CheckBox | ControlKind::OptionButton | ControlKind::GroupBox | ControlKind::Label)
+    }
+
+    /// Kinds whose choices come from the cells of a source range: drop-downs and list boxes.
+    pub fn has_source(self) -> bool {
+        matches!(self, ControlKind::DropDown | ControlKind::ListBox)
+    }
 }
+
+/// The state of a check box or option button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CheckState {
+    #[default]
+    Unchecked,
+    Checked,
+    /// Neither: a check box whose linked cell holds #N/A.
+    Mixed,
+}
+
+/// How a list box takes its choices.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ListSelection {
+    /// One choice; the position is the control's value.
+    #[default]
+    Single,
+    /// Several choices, toggled one at a time (`selected`).
+    Multi,
+    /// Several choices: a click chooses one, Shift extends, Ctrl toggles.
+    Extend,
+}
+
+fn is_unchecked(s: &CheckState) -> bool {
+    *s == CheckState::Unchecked
+}
+
+fn is_single(s: &ListSelection) -> bool {
+    *s == ListSelection::Single
+}
+
+fn is_default_lines(n: &u32) -> bool {
+    *n == DEFAULT_LINES
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// Rows a drop-down shows unless its properties say otherwise (Excel's default).
+pub const DEFAULT_LINES: u32 = 8;
 
 /// The largest value a slider or spin button takes (Excel's scroll bar limit). Values are whole
 /// numbers from 0 to this.
@@ -1325,7 +1404,8 @@ pub enum MacroInput {
     Fixed(String),
 }
 
-/// A form control (button, slider, spin button) floating over the sheet.
+/// A form control (button, slider, spin button, check box, option button, drop-down, list box,
+/// group box, label) floating over the sheet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FormControl {
@@ -1334,13 +1414,45 @@ pub struct FormControl {
     pub anchor: Anchor,
     /// The name shown in the Selection Pane (`Button 3`); empty means the kind and id.
     pub name: String,
-    /// The caption of a button.
+    /// The caption of a kind that has one (see [`ControlKind::has_text`]).
     pub text: String,
     /// The linked cell as reference text: `$B$2` on the control's own sheet, or `Sheet2!$B$2`.
     /// Structural edits rewrite it like a formula reference.
     pub link: Option<String>,
-    /// The current value of a slider or spin button (the linked cell holds it too).
+    /// The current value of a slider, spin button, drop-down or single-choice list box: a
+    /// number, or for a list the position of its choice (0 = none). The linked cell holds it too.
     pub value: u32,
+    /// The state of a check box or option button.
+    #[serde(skip_serializing_if = "is_unchecked")]
+    pub state: CheckState,
+    /// The input range of a drop-down or list box as reference text (`$A$1:$A$9`, or
+    /// `Data!$A$1:$A$9`). Structural edits rewrite it like `link`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The chosen positions (1-based, creation order of the items) of a list box with several
+    /// choices. Such a list writes no cell.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<u32>,
+    /// How a list box takes its choices.
+    #[serde(skip_serializing_if = "is_single")]
+    pub selection: ListSelection,
+    /// Rows a drop-down shows.
+    #[serde(skip_serializing_if = "is_default_lines")]
+    pub lines: u32,
+    /// The first option button of its group (Excel's `firstButton`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub first_in_group: bool,
+    /// Drawn without 3-D shading (Excel's `noThreeD`).
+    #[serde(skip_serializing_if = "is_false")]
+    pub flat: bool,
+    /// The caption's font: the attributes of its `<font>` element (`face`, `size`, `color`…).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub font: BTreeMap<String, String>,
+    /// Attributes of the control's properties part the model has no field for, written back as
+    /// they were read, so an untouched control keeps them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, String>,
+    /// The minimum of a slider or spin button.
     pub min: u32,
     pub max: u32,
     /// Incremental change: one arrow click or arrow key.
@@ -1367,6 +1479,15 @@ impl Default for FormControl {
             text: String::new(),
             link: None,
             value: 0,
+            state: CheckState::default(),
+            source: None,
+            selected: Vec::new(),
+            selection: ListSelection::default(),
+            lines: DEFAULT_LINES,
+            first_in_group: false,
+            flat: false,
+            font: BTreeMap::new(),
+            extra: BTreeMap::new(),
             min: 0,
             max: 100,
             step: 1,
@@ -1388,7 +1509,7 @@ impl FormControl {
     /// Checks the numbers of a slider or spin button: 0 ≤ min < max ≤ 30000, 1 ≤ step ≤ max − min,
     /// and (sliders) page ≥ step. Each rule has its own message.
     pub fn check_numbers(&self) -> Result<(), String> {
-        if self.kind == ControlKind::Button {
+        if !matches!(self.kind, ControlKind::Slider | ControlKind::Spin) {
             return Ok(());
         }
         if self.max > CONTROL_MAX {

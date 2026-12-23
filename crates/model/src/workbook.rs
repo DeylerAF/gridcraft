@@ -684,7 +684,7 @@ impl Workbook {
     /// a cell formula there does), chart series (a chart's source block
     /// the edit breaks is dropped; one already broken is kept), sparklines, PivotTable sources
     /// (not one that is a table's name alone, which reads the table first) and form controls'
-    /// linked cells. The engine's reference-moving edits (renaming sheets and names, deleting sheets,
+    /// linked cells and list sources. The engine's reference-moving edits (renaming sheets and names, deleting sheets,
     /// renaming tables, inserting and deleting lines and cells, cut-moves) go through it. Not
     /// visited: table calculated-column and totals formulas, a PivotChart's link to its
     /// PivotTable, a slicer's table, and Python cells' `xl()` references (the engine rewrites
@@ -807,14 +807,15 @@ impl Workbook {
                 });
                 v
             });
-            // A form control's linked cell.
-            let controls = sh.controls.iter().any(|c| c.link.as_deref().is_some_and(changes)).then(|| {
-                let mut v = sh.controls.clone();
-                v.iter_mut().flat_map(|c| c.link.as_mut()).for_each(|t| {
-                    rewrite_text(t, &f);
+            // A form control's linked cell and the source range of its list.
+            let controls =
+                sh.controls.iter().any(|c| c.link.as_deref().is_some_and(changes) || c.source.as_deref().is_some_and(changes)).then(|| {
+                    let mut v = sh.controls.clone();
+                    v.iter_mut().flat_map(|c| c.link.as_mut().into_iter().chain(c.source.as_mut())).for_each(|t| {
+                        rewrite_text(t, &f);
+                    });
+                    v
                 });
-                v
-            });
             if cells.is_empty()
                 && cond_formats.is_none()
                 && validations.is_none()
