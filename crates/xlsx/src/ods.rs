@@ -80,7 +80,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     }
     let mut package = craft_odf::Package::open(bytes, &craft_odf::Limits::DEFAULT).map_err(map_odf)?;
     if package.is_encrypted() {
-        return Err(IoError::Format("the ODS file is password-protected; open it with its password".into()));
+        return Err(IoError::Format("the ODS file is encrypted (password-protected); open it with its password".into()));
     }
     let content = package.read("content.xml").map_err(map_odf)?.ok_or_else(|| IoError::Format("the ODS package has no content.xml".into()))?;
 
