@@ -447,6 +447,7 @@ fn a_drop_down_whose_source_is_gone_keeps_the_position_its_cell_names() {
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
 fn a_commit_that_changed_many_cells_stays_quick_with_many_linked_controls_whose_cells_are_empty() {
     let mut s = s();
     // Two thousand check boxes whose cells are empty, so none of them takes a value.
@@ -466,6 +467,7 @@ fn a_commit_that_changed_many_cells_stays_quick_with_many_linked_controls_whose_
 }
 
 #[test]
+#[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
 fn option_buttons_of_many_group_boxes_are_grouped_and_quick_to_sync_while_no_cell_holds_a_value() {
     let mut s = s();
     let mut boxes = Vec::new();
@@ -527,4 +529,53 @@ fn each_group_of_option_buttons_starts_with_a_marked_first_button_in_the_file() 
     // Moving the small button out of its box leaves the large one alone in it, so it is the first.
     s.execute("object.move", json!({"kind": "control", "id": small, "at": "A30"})).unwrap();
     assert_eq!((first_of(&s.doc().unwrap().wb, small), first_of(&s.doc().unwrap().wb, large)), (Some(true), Some(true)));
+}
+
+/// Check boxes in a binary tree of `depth` levels: the macro of each one starts its two children.
+fn tree(s: &mut crate::Session, depth: u32) -> Vec<u64> {
+    let n = (1u32 << depth) - 1;
+    let ids: Vec<u64> = (0..n)
+        .map(|k| id(&s.execute("insert.checkBoxControl", json!({"at": format!("D{}", k + 2), "link": format!("B{}", k + 1)})).unwrap()))
+        .collect();
+    for k in 0..n {
+        let kids: Vec<u64> = [2 * k + 1, 2 * k + 2].into_iter().filter(|&c| c < n).map(|c| ids[c as usize]).collect();
+        if kids.is_empty() {
+            continue;
+        }
+        let steps: Vec<Json> = kids.iter().map(|&c| json!({"command": "control.setValue", "params": {"id": c, "value": true}})).collect();
+        s.execute("macro.save", json!({"name": format!("Kids{k}"), "steps": steps})).unwrap();
+        s.execute("control.assign", json!({"id": ids[k as usize], "macro": format!("Kids{k}")})).unwrap();
+    }
+    ids
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)] // a native-only timing test: the clock is read off wasm
+fn a_click_that_starts_a_binary_tree_of_control_actions_runs_each_node_once_and_quickly() {
+    let mut s = s();
+    // 255 nodes, eight levels: each node's macro is run once, not once per level above it.
+    let ids = tree(&mut s, 8);
+    let start = std::time::Instant::now();
+    s.execute("control.setValue", json!({"id": ids[0], "value": true})).unwrap();
+    let took = start.elapsed();
+    // Every node was reached: the last leaf's cell is set.
+    assert_eq!(at(&s, "B255"), Value::Bool(true));
+    assert!(s.macro_steps < 5_000, "{} steps", s.macro_steps);
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}
+
+#[test]
+fn a_nested_run_that_would_write_over_data_fails_the_click_and_changes_nothing() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "Z9", "input": "keep"})).unwrap();
+    let outer = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    let inner = id(&s.execute("insert.checkBoxControl", json!({"at": "D3", "link": "$B$2"})).unwrap());
+    s.execute("macro.save", json!({"name": "Inner", "steps": [{"command": "cell.set", "params": {"cell": "Z9", "input": "over"}}]})).unwrap();
+    s.execute("control.assign", json!({"id": inner, "macro": "Inner"})).unwrap();
+    s.execute("macro.save", json!({"name": "Outer", "steps": [{"command": "control.setValue", "params": {"id": inner, "value": true}}]})).unwrap();
+    s.execute("control.assign", json!({"id": outer, "macro": "Outer"})).unwrap();
+    // The nested run's conflict is found inside the click, which is put back as a whole.
+    let e = err(s.execute("control.setValue", json!({"id": outer, "value": true})));
+    assert!(e.contains("Inner") && e.contains("Z9"), "{e}");
+    assert_eq!((at(&s, "Z9"), at(&s, "B1"), at(&s, "B2")), (Value::Text("keep".into()), Value::Empty, Value::Empty));
 }

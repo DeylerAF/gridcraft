@@ -1178,8 +1178,11 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     }
     let mut m = Machine::new(p, true);
     (m.clock, m.time_limit_ms, m.executed, m.param_bytes) = (run.clock, run.time_limit_ms, run.executed, run.param_bytes);
+    // The runs this dry run starts know they are inside it (see `make_way`), also when it panics.
+    s.macro_dry = s.macro_dry.saturating_add(1);
     // A panic in the runner itself is raised again after the state is put back.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run_to_end(s)));
+    s.macro_dry = s.macro_dry.saturating_sub(1);
     let (after, touched) = match s.docs.iter_mut().find(|d| d.uid == p.doc) {
         Some(d) => (d.wb.clone(), d.touched.take().unwrap_or_default()),
         None => (before.clone(), Vec::new()),
@@ -1463,6 +1466,15 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let mut machine = Machine::new(&b.prepared, false);
     machine.time_limit_ms = b.time_limit_ms;
     if rule == OnConflict::Overwrite {
+        return Ok((machine, false));
+    }
+    // A run a dry run's step starts gets no footprint of its own: its steps would run once more for
+    // the footprint, and each level of nesting would double the work (a control's action starting two
+    // more, eight levels deep, ran 4^8 steps). It still stops at a step that writes over data, as
+    // the guard below does for any run, so the dry run fails with the same conflict.
+    if s.macro_dry > 0 {
+        let start = s.docs.iter().find(|d| d.uid == b.prepared.doc).ok_or(EngineError::NoDocument)?.wb.clone();
+        machine.guard = Some(Guard::new(start, None, rule == OnConflict::Ask));
         return Ok((machine, false));
     }
     // The dry runs and the run share one budget (steps, parameters) as they share one clock.

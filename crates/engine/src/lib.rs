@@ -709,6 +709,9 @@ pub struct Session {
     /// How many macro steps' commands are running. A control action a step starts is nested in a
     /// macro: it gets no approval from the step's parameters, and the nesting is limited.
     pub(crate) macro_nest: u32,
+    /// How many dry runs (footprints) are running. A macro run a dry run's step starts is one of its
+    /// steps: the dry run already holds what it writes, so it does not check itself again.
+    pub(crate) macro_dry: u32,
     /// The macro steps the running top-level command has executed, its nested runs included (the
     /// budget they share). Reset when a top-level command starts.
     pub(crate) macro_steps: u64,
