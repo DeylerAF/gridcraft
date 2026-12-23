@@ -841,7 +841,7 @@ impl Machine {
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.
         let sandbox = (!file_step).then(crate::io::ScriptSandbox::enter);
-        let r = s.execute(id, resolved);
+        let r = as_step(s, |s| s.execute(id, resolved));
         drop(sandbox);
         let edits = s.docs.iter_mut().find(|d| d.uid == self.doc).and_then(|d| d.edits.take()).unwrap_or_default();
         // Macros never open dialogs or web pages, and never start editing a cell; messages for
@@ -879,6 +879,18 @@ impl Machine {
             }
         }
         Ok(())
+    }
+}
+
+/// Runs `f`, a macro step's command, with [`Session::macro_nest`] raised while it runs: a control
+/// action the command starts is then nested in a macro. Lowered again even when `f` panics.
+fn as_step<R>(s: &mut Session, f: impl FnOnce(&mut Session) -> R) -> R {
+    s.macro_nest = s.macro_nest.saturating_add(1);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s)));
+    s.macro_nest = s.macro_nest.saturating_sub(1);
+    match r {
+        Ok(r) => r,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 

@@ -1035,8 +1035,14 @@ fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
 /// What a control does when a button is pressed or a control's value changes: its action, through
 /// the macro policy with the document's trust (a macro from a file someone else made asks first, a
 /// command is checked against [`BUTTON_DENIED`]). `p` carries `approve`, `onConflict`, `overwrite`
-/// and `timeLimit` for a macro. A control without an action does nothing.
+/// and `timeLimit` for a macro, from the person who pressed or changed the control; a macro step
+/// that changes it gives none (see below). A control without an action does nothing.
 fn run_action(s: &mut Session, c: &FormControl, p: &Json) -> Result<Json> {
+    // A control a macro step changes runs its action for that macro, which asks like any other
+    // macro from a file: the `approve`, `onConflict`, `overwrite` and `timeLimit` of the step's
+    // parameters are the macro's to give, not the person's, so they don't count here.
+    let no_approval = json!({});
+    let p = if s.macro_nest > 0 { &no_approval } else { p };
     let name = c.display_name();
     match c.action.clone() {
         None => Ok(Json::Null),

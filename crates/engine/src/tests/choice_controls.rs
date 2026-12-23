@@ -362,3 +362,26 @@ fn a_source_with_a_sheet_name_that_needs_quotes_is_stored_quoted() {
     assert_eq!(refs_of(&s, 0, quoted).1.as_deref(), Some("'My Sheet'!$A$1:$A$3"));
     assert_eq!(entry(&mut s, plain)["items"], json!(["apple", "2", "pear"]));
 }
+
+#[test]
+fn an_approval_in_a_macro_step_does_not_approve_a_macro_that_a_control_starts() {
+    let mut s = s();
+    // The person approves Outer, a macro from a file. Its step gives `approve` to a control whose
+    // macro, also from the file, writes Z9: that macro still asks.
+    s.execute("macro.save", json!({"name": "Inner", "steps": [{"command": "cell.set", "params": {"cell": "Z9", "input": "x"}}]})).unwrap();
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    s.execute("control.assign", json!({"id": c, "macro": "Inner"})).unwrap();
+    s.execute(
+        "macro.save",
+        json!({"name": "Outer", "steps": [{"command": "control.setValue", "params": {"id": c, "value": true, "approve": true}}]}),
+    )
+    .unwrap();
+    s.doc_mut().unwrap().trust = Trust::FromFile;
+    let e = err(s.execute("macro.run", json!({"name": "Outer", "approve": true})));
+    assert!(e.contains("came with a workbook you opened"), "{e}");
+    assert_eq!(at(&s, "Z9"), Value::Empty, "the inner macro did not run");
+    assert_eq!(at(&s, "B1"), Value::Empty, "the outer run changed nothing");
+    // The person's own answer to the inner macro's question still runs it.
+    s.execute("control.setValue", json!({"id": c, "value": true, "approve": true})).unwrap();
+    assert_ne!(at(&s, "Z9"), Value::Empty);
+}
