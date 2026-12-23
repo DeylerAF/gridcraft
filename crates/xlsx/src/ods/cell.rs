@@ -179,8 +179,8 @@ fn annotation(el: &El) -> Result<Option<Comment>, IoError> {
     }))
 }
 
-/// The `xlink:href` of each `text:a` in a cell's text, in document order. A note's own links are
-/// not the cell's.
+/// The `xlink:href` of each `text:a` in a cell's text, in document order. A note's own links and
+/// the links of a drawing in the cell are not the cell's.
 fn links(el: &El) -> Vec<&str> {
     let mut out = Vec::new();
     let mut stack: Vec<&El> = vec![el];
@@ -188,7 +188,7 @@ fn links(el: &El) -> Vec<&str> {
         if let Some(href) = (e.name == "text:a").then(|| e.attr("xlink:href")).flatten() {
             out.push(href);
         }
-        let mut children: Vec<&El> = e.elements().filter(|c| c.name != "office:annotation").collect();
+        let mut children: Vec<&El> = e.elements().filter(|c| c.name != "office:annotation" && !c.name.starts_with("draw:")).collect();
         children.reverse();
         stack.extend(children);
     }

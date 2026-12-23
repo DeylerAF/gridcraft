@@ -152,6 +152,9 @@ impl Text {
                 }
                 Node::El(child) => match child.name.as_str() {
                     "office:annotation" | "office:annotation-end" => {}
+                    // A drawing in a cell (a picture, a chart, a shape) is read as an object of the
+                    // sheet, not as text of the cell.
+                    name if name.starts_with("draw:") => {}
                     "text:p" | "text:h" => {
                         if self.paragraphs > 0 {
                             self.raw("\n")?;

@@ -4,11 +4,11 @@
 
 use std::sync::Arc;
 
-use crate::{read_ods, write_ods};
-use gridcraft_core::{CellRef, Value};
+use crate::{read_ods, write_ods, write_ods_report};
+use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{
     Anchor, Cell, Chart, ChartKind, Color, Image, LegendPos, Series, Shape, ShapeFormat, ShapeGeometry, ShapeKind, ShapeTextAlign, ShapeTextAnchor,
-    Sheet, StyleId, Workbook,
+    Sheet, StyleId, Validation, ValidationKind, Workbook,
 };
 
 fn crc32(data: &[u8]) -> u32 {
@@ -617,4 +617,67 @@ fn libreoffice_written_shapes_read_back_with_their_kinds_and_places() {
     assert!(kinds.contains(&ShapeKind::Rectangle), "rectangles are read: {kinds:?}");
     assert!(shapes.iter().any(|s| s.geometry.as_ref().is_some_and(|g| g.preset == "star5")), "the star keeps its preset");
     assert!(shapes.iter().any(|s| s.text == "Two\nlines"), "the text keeps its two lines");
+}
+
+/// A picture on a cell that holds a value, and a shape on a blank cell, both under one validation:
+/// the validated cells and the objects' cells share their elements. Each object reads back at its
+/// own cell, the validation keeps its range, and the blank cell stays blank.
+#[test]
+fn an_object_on_a_validated_cell_reads_back_at_its_cell() {
+    let mut s = Sheet::new("Checks");
+    put(&mut s, "A1", Value::Number(1.0));
+    put(&mut s, "A2", Value::Number(2.0));
+    s.validations.push(Validation {
+        ranges: vec![RangeRef::new(at("A1"), at("A3"))],
+        kind: ValidationKind::Whole,
+        f1: "0".into(),
+        f2: Some("9".into()),
+        ..Default::default()
+    });
+    s.images.push(Image {
+        id: 1,
+        anchor: Anchor { cell: at("A2"), width: 96.0, height: 72.0, ..Default::default() },
+        data: Arc::new(png(4, 3, [0x20, 0x90, 0x40])),
+        mime: "image/png".into(),
+        alt: "On a value".into(),
+    });
+    s.shapes.push(Shape {
+        id: 2,
+        kind: ShapeKind::Rectangle,
+        anchor: Anchor { cell: at("A3"), width: 120.0, height: 60.0, ..Default::default() },
+        fill: Color::rgb(0xF2, 0xC1, 0x2E),
+        line: Color::Auto,
+        text: "Checked".into(),
+        format: ShapeFormat::default(),
+        rotation: 0.0,
+        geometry: None,
+        math: Default::default(),
+    });
+    let (bytes, warnings) = write_ods_report(&workbook(vec![s]), &|_, _| String::new()).expect("the workbook is written");
+    assert!(warnings.is_empty(), "nothing is left out of this workbook: {warnings:?}");
+    let (back, report) = read_ods(&bytes).expect("the file reads back");
+    assert!(report.warnings.is_empty(), "the reader warns about its own file: {:?}", report.warnings);
+    let got = &back.sheets[0];
+    assert_eq!(got.images.len(), 1, "the picture is read");
+    assert_eq!(got.images[0].anchor.cell, at("A2"), "the picture stays on its value");
+    assert_eq!(got.shapes.len(), 1, "the shape is read");
+    assert_eq!(got.shapes[0].anchor.cell, at("A3"), "the shape stays on its blank cell");
+    assert_eq!(got.shapes[0].text, "Checked");
+    assert_eq!(got.validations.len(), 1, "the validation is read");
+    assert_eq!(got.validations[0].ranges, vec![RangeRef::new(at("A1"), at("A3"))]);
+    assert_eq!(got.value(at("A3")), Value::Empty, "the text of the shape is not the cell's");
+}
+
+/// The text and the link of a text box that sits in a cell are the box's, not the cell's: the cell
+/// is blank and has no link, and the box is read as an object.
+#[test]
+fn a_drawing_in_a_cell_adds_no_text_or_link_to_the_cell() {
+    let body = "<table:table table:name=\"Drawn\"><table:table-row><table:table-cell>\
+        <draw:frame draw:name=\"Box\" svg:x=\"0cm\" svg:y=\"0cm\" svg:width=\"3cm\" svg:height=\"1cm\">\
+        <draw:text-box><text:p>Inside <text:a xlink:href=\"https://example.com/\">a link</text:a></text:p></draw:text-box>\
+        </draw:frame></table:table-cell></table:table-row></table:table>";
+    let (wb, _) = read_ods(&package(body, &[])).expect("the file reads");
+    let sheet = &wb.sheets[0];
+    assert_eq!(sheet.value(at("A1")), Value::Empty, "the cell holds no text of the drawing");
+    assert!(sheet.hyperlinks.is_empty(), "the link of the drawing is not the cell's");
 }
