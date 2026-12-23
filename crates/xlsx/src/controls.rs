@@ -133,7 +133,7 @@ fn positions(t: &str) -> Vec<u32> {
         if out.len() >= MAX_SELECTED {
             break;
         }
-        let (a, b) = tok.split_once(|c: char| c == '-' || c == ':').unwrap_or((tok, tok));
+        let (a, b) = tok.split_once(['-', ':']).unwrap_or((tok, tok));
         let (Ok(a), Ok(b)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>()) else { continue };
         for p in a.max(1)..=b.min(MAX_POSITION) {
             if out.len() >= MAX_SELECTED {
@@ -412,9 +412,7 @@ fn caption_box(c: &FormControl) -> String {
         return String::new();
     }
     let h = c.extra.get("textHAlign").map_or("left", String::as_str);
-    let align = if c.kind == ControlKind::Button {
-        "center"
-    } else if h.eq_ignore_ascii_case("center") {
+    let align = if c.kind == ControlKind::Button || h.eq_ignore_ascii_case("center") {
         "center"
     } else if h.eq_ignore_ascii_case("right") {
         "right"
