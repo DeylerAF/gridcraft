@@ -455,12 +455,14 @@ enum Run {
     Cid,
 }
 
-/// The font resource a run of text is drawn with: a standard font's run, or a registered face's
-/// (by entry, so runs of one emphasis and one face share a resource).
+/// The font resource a run of text is drawn with: a standard font's run, a registered face's
+/// (by entry, so runs of one emphasis and one face share a resource), or the alias of one character
+/// of a font program that shares its glyph with an earlier character (see [`embed::FaceUse`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Piece {
     Std(Run),
     Face(FaceId),
+    Alias(usize, char),
 }
 
 /// The synthetic emphasis (bold, italic) of a font: a registered face's own, else none.
@@ -693,6 +695,8 @@ pub struct Page {
     faces: Arc<Mutex<embed::FaceUse>>,
     /// Registered faces this page draws from, by resource name.
     face_entries: BTreeSet<FaceId>,
+    /// The aliases (program and character) this page draws with, by resource name.
+    face_aliases: BTreeSet<(usize, char)>,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -1089,7 +1093,7 @@ impl Page {
         let shaping = arabic::shaping(font, text);
         self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;
         if shaping == arabic::Shaping::Shaped {
-            self.shaped_text(matrix_string(plain), size, font, color, text, direction);
+            self.shaped_text(matrix_string(skewed), size, font, color, text, direction);
         } else {
             self.standard_text(skewed, size, font, color, text, direction);
         }
@@ -1139,17 +1143,25 @@ impl Page {
             _ => None,
         };
         // Runs: consecutive characters drawn by one font resource. A character a registered face draws
-        // goes to that face; otherwise WinAnsi runs use the standard font, and runs it cannot encode the
-        // CID font (or the Latin Extended-A face), as before.
+        // goes to that face, or to its own alias when another character already names its glyph; the
+        // run then holds the CIDs as hex digits. Otherwise WinAnsi runs use the standard font, and runs
+        // it cannot encode the CID font (or the Latin Extended-A face), as before.
         let mut parts: Vec<(Piece, String)> = Vec::new();
         for c in visual.chars() {
-            let piece = match primary.and_then(|p| face::glyph_for(p, c)) {
-                Some(glyph) => Piece::Face(glyph.entry),
-                None => Piece::Std(if symbol { Run::Ansi } else { run_kind(c) }),
+            let (piece, unit) = match primary.and_then(|p| face::glyph_for(p, c)) {
+                Some(glyph) => {
+                    let Some(code) = embed::lock(&self.faces).cid(glyph.program, glyph.gid, glyph.width, c) else {
+                        self.error.get_or_insert_with(|| Error("PDF text uses more glyphs than a font can hold".into()));
+                        return;
+                    };
+                    let piece = if code.alias { Piece::Alias(glyph.program, c) } else { Piece::Face(glyph.entry) };
+                    (piece, format!("{:04X}", code.cid))
+                }
+                None => (Piece::Std(if symbol { Run::Ansi } else { run_kind(c) }), c.to_string()),
             };
             match parts.last_mut() {
-                Some((last, run)) if *last == piece => run.push(c),
-                _ => parts.push((piece, c.to_string())),
+                Some((last, run)) if *last == piece => run.push_str(&unit),
+                _ => parts.push((piece, unit)),
             }
         }
         let size_text = n(size);
@@ -1168,14 +1180,13 @@ impl Page {
                     (format!("F{}", slot + 1), body)
                 }
                 Piece::Face(entry) => {
-                    let Some(primary) = primary else { continue };
-                    let Some(body) = self.face_codes(primary, run) else {
-                        self.error.get_or_insert_with(|| Error("PDF text uses more glyphs than a font can hold".into()));
-                        return;
-                    };
                     embed::lock(&self.faces).note_face(entry);
                     self.face_entries.insert(entry);
-                    (embed::resource_key(entry), body)
+                    (embed::resource_key(entry), format!("<{run}>"))
+                }
+                Piece::Alias(program, c) => {
+                    self.face_aliases.insert((program, c));
+                    (embed::alias_key(program, c), format!("<{run}>"))
                 }
             };
             let first_run = runs.is_empty();
@@ -1199,21 +1210,6 @@ impl Page {
         }
         let s = if visual != text { format!("/Span << /ActualText {} >> BDC\n{s}\nEMC", arabic::unicode_string(text, true)) } else { s };
         self.text_op(&s);
-    }
-
-    /// The hex string of `text`'s CIDs in `primary` (the glyphs each character is drawn with), or
-    /// `None` when a character has no glyph or the font program is full.
-    fn face_codes(&mut self, primary: FaceId, text: &str) -> Option<String> {
-        let mut uses = embed::lock(&self.faces);
-        let mut hex = String::with_capacity(text.len() * 4 + 2);
-        hex.push('<');
-        for c in text.chars() {
-            let glyph = face::glyph_for(primary, c)?;
-            let cid = uses.cid(glyph.program, glyph.gid, glyph.width, &c.to_string())?;
-            let _ = write!(hex, "{cid:04X}");
-        }
-        hex.push('>');
-        Some(hex)
     }
 
     fn text_op(&mut self, s: &str) {
@@ -1381,6 +1377,7 @@ impl PdfDoc {
             missing_arabic_font: false,
             faces: Arc::clone(&self.faces),
             face_entries: BTreeSet::new(),
+            face_aliases: BTreeSet::new(),
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]
@@ -1522,8 +1519,13 @@ impl PdfDoc {
             let arabic_fonts = page.arabic.write_objects(&mut next, &mut out)?;
             let mut face_resources = String::new();
             for entry in &page.face_entries {
-                if let Some(font) = face_fonts.get(entry) {
+                if let Some(font) = face_fonts.faces.get(entry) {
                     let _ = write!(face_resources, "/{} {font} 0 R ", embed::resource_key(*entry));
+                }
+            }
+            for (program, c) in &page.face_aliases {
+                if let Some(font) = face_fonts.aliases.get(&(*program, *c)) {
+                    let _ = write!(face_resources, "/{} {font} 0 R ", embed::alias_key(*program, *c));
                 }
             }
             let page_fonts = format!("{font_dict}{arabic_fonts}{face_resources}");

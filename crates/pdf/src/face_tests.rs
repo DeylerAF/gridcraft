@@ -81,6 +81,12 @@ fn glyph(advance: u16) -> Vec<u8> {
 }
 
 fn build_font(spec: &Spec) -> Vec<u8> {
+    build_font_sharing(spec, &[])
+}
+
+/// [`build_font`], with each `(c, of)` pair mapping `c` to the glyph of `of` as well: two characters
+/// that share a glyph, as many fonts draw a no-break space with the space's glyph.
+fn build_font_sharing(spec: &Spec, shared: &[(char, char)]) -> Vec<u8> {
     let mut mapped: Vec<(u32, u16)> = Vec::new();
     let mut glyphs: Vec<Vec<u8>> = vec![Vec::new()];
     let mut advances: Vec<u16> = vec![spec.upem / 2];
@@ -101,6 +107,11 @@ fn build_font(spec: &Spec) -> Vec<u8> {
         }
         advances.push(*adv);
         mapped.push((*c as u32, (i + 1) as u16));
+    }
+    for (c, of) in shared {
+        if let Some(&(_, gid)) = mapped.iter().find(|(m, _)| *m == *of as u32) {
+            mapped.push((*c as u32, gid));
+        }
     }
     let n = glyphs.len() as u16;
     let mut tables = Vec::new();
@@ -423,6 +434,18 @@ fn hostile_font_bytes_are_refused_or_bounded_and_never_panic() {
 fn text_skew(text: &str) -> f32 {
     let tm = text.lines().find(|line| line.ends_with(" Tm")).expect("the text is positioned with Tm");
     tm.split_whitespace().nth(2).and_then(|v| v.parse().ok()).expect("the matrix has a skew entry")
+}
+
+#[test]
+fn characters_that_share_a_glyph_each_copy_as_themselves() {
+    // A no-break space drawn with the glyph of 'A', as many fonts draw it with the space's glyph.
+    let spec = Spec { chars: &[('A', 600), ('B', 600)], upem: 1000, fs_type: 0, outlines: true, self_composite: false };
+    let face = register(build_font_sharing(&spec, &[('\u{a0}', 'A')]));
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, "A\u{a0}B");
+    let text = text_of(doc);
+    assert!(text.contains("<0001> <0041>"), "CID 1 copies as A");
+    assert!(text.contains("<0001> <00A0>"), "the no-break space has a font of its own, whose CID 1 copies as it");
 }
 
 #[test]

@@ -23,13 +23,31 @@ pub(crate) struct FaceUse {
     programs: BTreeMap<usize, ProgramUse>,
     /// Faces (and emphasised variants) drawn anywhere in the document.
     faces: BTreeSet<FaceId>,
+    /// Characters that draw a glyph whose CID another character named first, by (program, character):
+    /// the glyph's CID. Each gets a font of its own, whose ToUnicode maps that CID to the character.
+    aliases: BTreeMap<(usize, char), u16>,
 }
 
 #[derive(Default)]
 struct ProgramUse {
-    /// Glyph `i` has CID `i + 1`: (glyph id, advance in 1/1000 em, the text it was drawn for).
-    glyphs: Vec<(u32, u16, String)>,
+    /// Glyph `i` has CID `i + 1`: (glyph id, advance in 1/1000 em, the character it was first drawn for).
+    glyphs: Vec<(u32, u16, char)>,
     cids: HashMap<u32, u16>,
+}
+
+/// How one character is drawn: the CID of its glyph, and whether it needs a font of its own (an alias),
+/// because a ToUnicode map names one character per CID and another character named that CID first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Code {
+    pub cid: u16,
+    pub alias: bool,
+}
+
+/// The Type0 font objects the faces of a document take: one per face drawn, and one per alias.
+#[derive(Default)]
+pub(crate) struct Fonts {
+    pub faces: BTreeMap<FaceId, u32>,
+    pub aliases: BTreeMap<(usize, char), u32>,
 }
 
 /// Lock the document's face table; a poisoned lock still holds consistent data (it is only appended to).
@@ -43,26 +61,38 @@ impl FaceUse {
         self.faces.insert(face);
     }
 
-    /// The CID of glyph `gid` of `program`, numbered on first use. `None` when the program already
-    /// holds the most glyphs a font can have.
-    pub(crate) fn cid(&mut self, program: usize, gid: u32, width: u16, text: &str) -> Option<u16> {
+    /// How character `c`, drawn with glyph `gid` of `program`, is coded: the glyph's CID, numbered on
+    /// first use. `None` when the program already holds the most glyphs a font can have, or the
+    /// document the most aliases.
+    pub(crate) fn cid(&mut self, program: usize, gid: u32, width: u16, c: char) -> Option<Code> {
         let uses = self.programs.entry(program).or_default();
-        if let Some(cid) = uses.cids.get(&gid) {
-            return Some(*cid);
+        if let Some(&cid) = uses.cids.get(&gid) {
+            let first = uses.glyphs.get(usize::from(cid).saturating_sub(1)).map(|glyph| glyph.2);
+            if first == Some(c) {
+                return Some(Code { cid, alias: false });
+            }
+            if !self.aliases.contains_key(&(program, c)) {
+                if self.aliases.len() >= MAX_GLYPHS_PER_PROGRAM {
+                    return None;
+                }
+                self.aliases.insert((program, c), cid);
+            }
+            return Some(Code { cid, alias: true });
         }
         if uses.glyphs.len() >= MAX_GLYPHS_PER_PROGRAM {
             return None;
         }
-        uses.glyphs.push((gid, width, text.to_string()));
+        uses.glyphs.push((gid, width, c));
         let cid = u16::try_from(uses.glyphs.len()).ok()?;
         uses.cids.insert(gid, cid);
-        Some(cid)
+        Some(Code { cid, alias: false })
     }
 
     /// Writes the faces of the document: per font program a subset font file, a font descriptor,
-    /// and a ToUnicode map; per face drawn a Type0 font and its descendant CID font. Object ids are
-    /// taken from `next`. Returns the Type0 font object of each face.
-    pub(crate) fn write(&self, next: &mut u32, out: &mut craft_pdf::classic::Writer) -> Result<BTreeMap<FaceId, u32>, Error> {
+    /// and a ToUnicode map; per face drawn a Type0 font and its descendant CID font; per alias a Type0
+    /// font of its own with a ToUnicode map of its character. Object ids are taken from `next`.
+    /// Returns the Type0 font objects of the faces and of the aliases.
+    pub(crate) fn write(&self, next: &mut u32, out: &mut craft_pdf::classic::Writer) -> Result<Fonts, Error> {
         let mut objects: BTreeMap<usize, ProgramObjects> = BTreeMap::new();
         for (&program, uses) in &self.programs {
             if uses.glyphs.is_empty() {
@@ -71,38 +101,51 @@ impl FaceUse {
             let object = write_program(program, uses, next, out)?;
             objects.insert(program, object);
         }
-        let mut fonts = BTreeMap::new();
+        let mut fonts = Fonts::default();
         for &face in &self.faces {
             let Some((program, _, _)) = face_program(face) else { return Err(Error("a drawn font face is no longer registered".into())) };
             let Some(po) = objects.get(&program) else { continue };
-            let type0 = *next;
-            let cid_font = *next + 1;
-            *next += 2;
             // An emphasised variant names the same program: its stroke and skew are drawn by the page.
-            let name = po.name.clone();
-            out.object(
-                type0,
-                &format!(
-                    "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid_font} 0 R] /ToUnicode {} 0 R >>",
-                    po.to_unicode
-                ),
-            )?;
-            let cid_dict = if po.truetype {
-                format!(
-                    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{}] /CIDToGIDMap /Identity >>",
-                    po.descriptor, po.widths
-                )
-            } else {
-                format!(
-                    "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{}] >>",
-                    po.descriptor, po.widths
-                )
-            };
-            out.object(cid_font, &cid_dict)?;
-            fonts.insert(face, type0);
+            let (type0, cid_font) = (*next, *next + 1);
+            *next += 2;
+            write_type0(po, type0, cid_font, po.to_unicode, out)?;
+            fonts.faces.insert(face, type0);
+        }
+        for (&(program, c), &cid) in &self.aliases {
+            let Some(po) = objects.get(&program) else { continue };
+            let (type0, cid_font, to_unicode) = (*next, *next + 1, *next + 2);
+            *next += 3;
+            out.stream(to_unicode, "", to_unicode_cmap(&[(usize::from(cid), c)]).as_bytes())?;
+            write_type0(po, type0, cid_font, to_unicode, out)?;
+            fonts.aliases.insert((program, c), type0);
         }
         Ok(fonts)
     }
+}
+
+/// Writes a Type0 font (Identity-H) and its descendant CID font over the program `po`: the same font
+/// file and widths for each, and the ToUnicode map `to_unicode`.
+fn write_type0(po: &ProgramObjects, type0: u32, cid_font: u32, to_unicode: u32, out: &mut craft_pdf::classic::Writer) -> Result<(), Error> {
+    let name = &po.name;
+    out.object(
+        type0,
+        &format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid_font} 0 R] /ToUnicode {to_unicode} 0 R >>"
+        ),
+    )?;
+    let cid_dict = if po.truetype {
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{}] /CIDToGIDMap /Identity >>",
+            po.descriptor, po.widths
+        )
+    } else {
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{}] >>",
+            po.descriptor, po.widths
+        )
+    };
+    out.object(cid_font, &cid_dict)?;
+    Ok(())
 }
 
 /// The objects one font program takes, and what its faces need from them.
@@ -146,7 +189,8 @@ fn write_program(program: usize, uses: &ProgramUse, next: &mut u32, out: &mut cr
     let file_key = if truetype { "FontFile2" } else { "FontFile3" };
     out.stream(file, &entries, &subset)?;
     out.object(descriptor, &descriptor_dict(&name, &snap.metrics, file_key, file))?;
-    out.stream(to_unicode, "", to_unicode_cmap(&uses.glyphs).as_bytes())?;
+    let pairs: Vec<(usize, char)> = uses.glyphs.iter().enumerate().map(|(i, (_, _, c))| (i + 1, *c)).collect();
+    out.stream(to_unicode, "", to_unicode_cmap(&pairs).as_bytes())?;
     let widths = format!("1 [{}]", uses.glyphs.iter().map(|(_, w, _)| w.to_string()).collect::<Vec<_>>().join(" "));
     Ok(ProgramObjects { name, truetype, descriptor, to_unicode, widths })
 }
@@ -185,16 +229,15 @@ fn descriptor_dict(name: &str, m: &Metrics, file_key: &str, file: u32) -> String
     )
 }
 
-/// The ToUnicode CMap: each CID (the subset's glyph id) maps to the text it was drawn for.
-fn to_unicode_cmap(glyphs: &[(u32, u16, String)]) -> String {
+/// The ToUnicode CMap: each (CID, character) pair maps the CID to the character it was drawn for.
+fn to_unicode_cmap(pairs: &[(usize, char)]) -> String {
     let mut cmap = String::from(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /GridCraftFace def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
     );
-    let mapped: Vec<(usize, &str)> = glyphs.iter().enumerate().map(|(i, (_, _, text))| (i + 1, text.as_str())).collect();
-    for group in mapped.chunks(100) {
+    for group in pairs.chunks(100) {
         let _ = writeln!(cmap, "{} beginbfchar", group.len());
-        for (cid, text) in group {
-            let _ = writeln!(cmap, "<{cid:04X}> {}", crate::arabic::unicode_string(text, false));
+        for (cid, c) in group {
+            let _ = writeln!(cmap, "<{cid:04X}> {}", crate::arabic::unicode_string(&c.to_string(), false));
         }
         cmap.push_str("endbfchar\n");
     }
@@ -205,6 +248,11 @@ fn to_unicode_cmap(glyphs: &[(u32, u16, String)]) -> String {
 /// The Type0 font resource key of a face on a page.
 pub(crate) fn resource_key(face: FaceId) -> String {
     format!("X{}", face.0)
+}
+
+/// The Type0 font resource key of the alias of character `c` in a font program on a page.
+pub(crate) fn alias_key(program: usize, c: char) -> String {
+    format!("Y{program}U{:X}", c as u32)
 }
 
 #[cfg(test)]
@@ -221,9 +269,19 @@ mod tests {
     #[test]
     fn cids_follow_first_use() {
         let mut uses = FaceUse::default();
-        assert_eq!(uses.cid(0, 7, 500, "a"), Some(1));
-        assert_eq!(uses.cid(0, 9, 500, "b"), Some(2));
-        assert_eq!(uses.cid(0, 7, 500, "a"), Some(1));
-        assert_eq!(uses.cid(1, 7, 500, "a"), Some(1));
+        assert_eq!(uses.cid(0, 7, 500, 'a'), Some(Code { cid: 1, alias: false }));
+        assert_eq!(uses.cid(0, 9, 500, 'b'), Some(Code { cid: 2, alias: false }));
+        assert_eq!(uses.cid(0, 7, 500, 'a'), Some(Code { cid: 1, alias: false }));
+        assert_eq!(uses.cid(1, 7, 500, 'a'), Some(Code { cid: 1, alias: false }));
+    }
+
+    #[test]
+    fn a_character_that_shares_a_glyph_is_an_alias_of_its_cid() {
+        let mut uses = FaceUse::default();
+        assert_eq!(uses.cid(0, 7, 500, 'a'), Some(Code { cid: 1, alias: false }));
+        assert_eq!(uses.cid(0, 7, 500, '\u{a0}'), Some(Code { cid: 1, alias: true }));
+        assert_eq!(uses.aliases.get(&(0, '\u{a0}')), Some(&1));
+        assert_eq!(uses.cid(0, 7, 500, 'a'), Some(Code { cid: 1, alias: false }), "the first character keeps the face's own font");
+        assert_eq!(uses.aliases.len(), 1, "a character is an alias once");
     }
 }
