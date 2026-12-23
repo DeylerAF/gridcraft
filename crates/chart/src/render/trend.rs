@@ -2,7 +2,7 @@ use super::frame::{Bx, value_range};
 use super::lines::decimate;
 use super::{
     ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
-    fit_trendline, moving_average,
+    fit_trendline, moving_average, regional,
 };
 
 // ---------------------------------------------------------------- trendlines
@@ -165,7 +165,7 @@ pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
         if y + lh > plot.bottom() {
             break;
         }
-        let t = ctx.fit(t, LABEL_SIZE, plot.w - 8.0);
+        let t = ctx.fit(&regional(t.clone(), ctx.region), LABEL_SIZE, plot.w - 8.0);
         ctx.text(plot.right() - 4.0, y, &t, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Top));
     }
 }

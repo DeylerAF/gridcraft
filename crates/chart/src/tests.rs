@@ -317,7 +317,7 @@ fn pareto_legend_uses_the_supplied_label() {
     let mut c = chart(ChartKind::Pareto);
     c.legend = LegendPos::Bottom;
     let d = sample(ChartKind::Pareto);
-    let entries = legend_entries_with(&c, &d, &ChartLabels { cumulative: "Kumuliert %" });
+    let entries = legend_entries_with(&c, &d, &ChartLabels { cumulative: "Kumuliert %", ..ChartLabels::default() });
     assert!(entries.iter().any(|(name, _, sw)| name == "Kumuliert %" && *sw == Swatch::Line), "{entries:?}");
 }
 

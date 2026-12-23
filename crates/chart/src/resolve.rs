@@ -3,7 +3,7 @@
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
 use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
-use gridcraft_numfmt::{NumberFormat, format_value};
+use gridcraft_numfmt::{NumberFormat, format_value_in};
 
 use crate::{ChartData, Rgba, SeriesData, TrendlineData};
 
@@ -477,7 +477,7 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
         if let Some(c) = at {
             let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
             if !code.eq_ignore_ascii_case("general") {
-                return clip_label(&format_value(v, &NumberFormat::parse_cached(code), wb.date_system).text, room);
+                return clip_label(&format_value_in(v, &NumberFormat::parse_cached(code), wb.date_system, wb.region).text, room);
             }
         }
     }
@@ -488,6 +488,7 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
     }
     match v {
         Value::Text(t) => clip_label(t, room),
+        Value::Number(_) => clip_label(&crate::axis::regional(value_text(v), wb.region), room),
         _ => clip_label(&value_text(v), room),
     }
 }
@@ -586,8 +587,10 @@ fn series_name(wb: &Workbook, sheet: usize, name: &str) -> String {
     }
     if t.starts_with('=') || parse_ref(wb, sheet, t).is_some() && t.contains('!') || is_defined_name(wb, sheet, t) {
         let vals = eval_list(wb, sheet, t);
-        let parts: Vec<String> = vals.iter().map(value_text).filter(|s| !s.is_empty()).take(8).collect();
-        return parts.join(" ");
+        // a name is what its cells show: a day, a year, a percentage
+        let src = parse_ref(wb, sheet, t).and_then(|(at, r)| wb.sheet(at).map(|s| (s, r)));
+        let shown = vals.iter().enumerate().map(|(i, v)| category_label(wb, src, i, v, usize::MAX));
+        return shown.filter(|s| !s.is_empty()).take(8).collect::<Vec<_>>().join(" ");
     }
     t.to_string()
 }
