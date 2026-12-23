@@ -20,8 +20,8 @@ use gridcraft_model::{
 use serde_json::{Value as Json, json};
 
 use choices::source_range;
-pub(crate) use choices::sync_linked_values;
 pub use choices::{group_of, item_count, items};
+pub(crate) use choices::{mark_first_buttons, sync_linked_values};
 
 use super::{
     CommandSpec, EngineError, PROTECTED, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, find_command,

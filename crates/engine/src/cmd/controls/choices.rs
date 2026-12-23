@@ -260,3 +260,28 @@ pub(crate) fn sync_linked_values(wb: &mut Workbook, edited: &[Key]) {
         }
     }
 }
+
+/// Marks the first option button of each group (in creation order) as Excel's `firstButton` does,
+/// so a file says where each group starts. The groups come from the sheets' geometry, so this runs
+/// after every commit and every load: an option button or group box may have been added, moved or
+/// removed. Sheets without option buttons are not touched.
+pub(crate) fn mark_first_buttons(wb: &mut Workbook) {
+    for si in 0..wb.sheets.len() {
+        let Some(sh) = wb.sheet(si) else { continue };
+        if !sh.controls.iter().any(|c| c.kind == ControlKind::OptionButton) {
+            continue;
+        }
+        let mut first = vec![false; sh.controls.len()];
+        for g in option_groups(sh) {
+            if let Some(f) = g.first().and_then(|&i| first.get_mut(i)) {
+                *f = true;
+            }
+        }
+        let Some(sh) = wb.sheet_mut(si) else { continue };
+        for (c, f) in sh.controls.iter_mut().zip(first) {
+            if c.kind == ControlKind::OptionButton && c.first_in_group != f {
+                c.first_in_group = f;
+            }
+        }
+    }
+}

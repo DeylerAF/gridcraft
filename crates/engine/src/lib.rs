@@ -405,6 +405,8 @@ impl DocState {
     fn with_calc(mut wb: Workbook, calc: Calc, path: Option<String>, title: String, trust: Trust) -> DocState {
         // Equations arrive without a layout (files never store one); painting reads only the cache.
         wb.refresh_equations();
+        // A file may leave out the first button of a group; the writer needs it to say where it starts.
+        cmd::controls::mark_first_buttons(&mut wb);
         let scripts_trusted = !cmd::extra::has_scripts(&wb);
         let wb = Arc::new(wb);
         let mut sel = match wb.active() {

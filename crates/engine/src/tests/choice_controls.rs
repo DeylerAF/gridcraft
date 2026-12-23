@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_model::{CheckState, FormControl};
+use gridcraft_model::{CheckState, FormControl, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::s;
@@ -502,4 +502,29 @@ fn option_buttons_of_many_group_boxes_are_grouped_and_quick_to_sync_while_no_cel
     let first = boxes.first().copied().unwrap() + 1;
     assert_eq!(entry(&mut s, first)["value"], json!(false));
     assert_eq!(entry(&mut s, first + 1)["value"], json!(true));
+}
+
+#[test]
+fn each_group_of_option_buttons_starts_with_a_marked_first_button_in_the_file() {
+    let mut s = s();
+    s.execute("insert.groupBox", json!({"at": "A1", "width": 240.0, "height": 120.0, "text": "Size"})).unwrap();
+    let small = id(&s
+        .execute("insert.optionButton", json!({"at": "A1", "dx": 10.0, "dy": 10.0, "width": 100.0, "height": 18.0, "text": "Small", "link": "$B$1"}))
+        .unwrap());
+    let large = id(&s
+        .execute("insert.optionButton", json!({"at": "A1", "dx": 10.0, "dy": 40.0, "width": 100.0, "height": 18.0, "text": "Large", "link": "$B$1"}))
+        .unwrap());
+    let loose = id(&s.execute("insert.optionButton", json!({"at": "A20", "text": "Outside", "link": "$B$2"})).unwrap());
+    let first_of = |wb: &Workbook, id: u64| wb.sheet(0).and_then(|sh| sh.controls.iter().find(|c| u64::from(c.id) == id)).map(|c| c.first_in_group);
+    // The first button of each group, in creation order, is marked; the others are not.
+    assert_eq!(first_of(&s.doc().unwrap().wb, small), Some(true));
+    assert_eq!(first_of(&s.doc().unwrap().wb, large), Some(false));
+    assert_eq!(first_of(&s.doc().unwrap().wb, loose), Some(true));
+    // The file says the same: the marks are written as firstButton and read back.
+    let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
+    let (back, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
+    assert_eq!((first_of(&back, small), first_of(&back, large), first_of(&back, loose)), (Some(true), Some(false), Some(true)));
+    // Moving the small button out of its box leaves the large one alone in it, so it is the first.
+    s.execute("object.move", json!({"kind": "control", "id": small, "at": "A30"})).unwrap();
+    assert_eq!((first_of(&s.doc().unwrap().wb, small), first_of(&s.doc().unwrap().wb, large)), (Some(true), Some(true)));
 }
