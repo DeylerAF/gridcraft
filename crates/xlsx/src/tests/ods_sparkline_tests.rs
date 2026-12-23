@@ -1,11 +1,13 @@
 //! Sparklines of ODS files: the `calcext:sparkline-groups` LibreOffice writes read as the model's
 //! sparklines, the settings the model cannot hold counted, and hostile input bounded.
 
+use std::sync::Arc;
+
 use gridcraft_core::CellRef;
-use gridcraft_model::{Color, SparklineAxis, SparklineEmpty, SparklineKind};
+use gridcraft_model::{Color, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineGroup, SparklineKind, Workbook};
 
 use super::make_zip;
-use crate::read_ods;
+use crate::{read_ods, write_ods, write_ods_report};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const MANIFEST: &[u8] = br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"#;
@@ -119,4 +121,163 @@ fn the_sparklines_of_a_file_are_capped_and_the_rest_are_counted() {
     let (wb, report) = read_ods(&package(&spark_body(&block))).unwrap();
     assert_eq!(wb.sheets[1].sparklines.len(), cap);
     assert!(report.warnings.iter().any(|w| w.starts_with("3 sparklines were not read")), "{:#?}", report.warnings);
+}
+
+/// The settings of a sparkline the file keeps, without the group's identity (which the file renumbers).
+fn kept(sp: &Sparkline) -> String {
+    let group = sp.group.map(|g| (g.minimum, g.maximum, g.empty, g.display_hidden));
+    format!("{} {:?} {:?} {:?} {} {:?} {:?}", sp.cell, sp.kind, sp.color, sp.markers, sp.source, group, sp.group.is_some())
+}
+
+/// `kept`, with a sparkline without a group read as the group LibreOffice writes for it: automatic axes
+/// and gaps for empty cells, which mean the same.
+fn kept_as_libreoffice(sp: &Sparkline) -> String {
+    let default = SparklineGroup {
+        id: 0,
+        minimum: Some(SparklineAxis::Individual),
+        maximum: Some(SparklineAxis::Individual),
+        empty: Some(SparklineEmpty::Gap),
+        display_hidden: None,
+    };
+    let mut sp = sp.clone();
+    sp.group = Some(sp.group.unwrap_or(default));
+    kept(&sp)
+}
+
+/// A workbook of three sheets with sparklines of each kind, a formula that is not a range, and a
+/// sparkline on a sheet whose name needs quotes and whose data is on that sheet.
+fn sparkline_workbook() -> Workbook {
+    let at = |s: &str| CellRef::parse(s).unwrap();
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(Sheet::new("Data")));
+    let mut sales = Sheet::new("Sales Data");
+    sales.sparklines =
+        vec![Sparkline { cell: at("C1"), source: "A1:B1".into(), kind: SparklineKind::Line, color: Color::Auto, markers: false, group: None }];
+    wb.sheets.push(Arc::new(sales));
+    let mut spark = Sheet::new("Spark");
+    let line = SparklineGroup {
+        id: 0,
+        minimum: Some(SparklineAxis::Custom(Some(0.0))),
+        maximum: Some(SparklineAxis::Custom(Some(10.5))),
+        empty: Some(SparklineEmpty::Gap),
+        display_hidden: None,
+    };
+    let column = SparklineGroup {
+        id: 2,
+        minimum: Some(SparklineAxis::Group),
+        maximum: Some(SparklineAxis::Individual),
+        empty: Some(SparklineEmpty::Zero),
+        display_hidden: Some(true),
+    };
+    spark.sparklines = vec![
+        Sparkline {
+            cell: at("G1"),
+            source: "Data!A1:E1".into(),
+            kind: SparklineKind::Line,
+            color: Color::Rgb(0x376092),
+            markers: true,
+            group: Some(line),
+        },
+        Sparkline {
+            cell: at("G2"),
+            source: "Data!A2:E2".into(),
+            kind: SparklineKind::Line,
+            color: Color::Rgb(0x376092),
+            markers: true,
+            group: Some(line),
+        },
+        Sparkline {
+            cell: at("H1"),
+            source: "'Sales Data'!A1:B1".into(),
+            kind: SparklineKind::Column,
+            color: Color::Rgb(0x00aa00),
+            markers: false,
+            group: Some(column),
+        },
+        Sparkline { cell: at("H2"), source: "=Data!A1:E1*2".into(), kind: SparklineKind::Line, color: Color::Auto, markers: false, group: None },
+        Sparkline {
+            cell: at("I1"),
+            source: "Data!A1:B1".into(),
+            kind: SparklineKind::WinLoss,
+            color: Color::Theme(5, 0),
+            markers: false,
+            group: None,
+        },
+    ];
+    wb.sheets.push(Arc::new(spark));
+    wb
+}
+
+#[test]
+fn the_sparklines_of_a_workbook_read_back_with_their_settings() {
+    let wb = sparkline_workbook();
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).unwrap();
+    let (back, _) = read_ods(&bytes).unwrap();
+
+    let written: Vec<String> =
+        wb.sheets[2].sparklines.iter().filter(|s| s.source.starts_with("Data!") || s.source.starts_with("'Sales")).map(kept).collect();
+    let read: Vec<String> = back.sheets[2].sparklines.iter().map(kept).collect();
+    // The formula that is not a range is left out: four of the five come back.
+    assert_eq!(read.len(), 4, "{read:#?}");
+    assert_eq!(read[0], written[0]);
+    assert_eq!(read[1], written[1]);
+    assert_eq!(read[2], written[2]);
+    assert!(read[3].starts_with("I1 WinLoss Theme(5, 0) false Data!A1:B1 None false"), "{}", read[3]);
+
+    let sales = &back.sheets[1].sparklines;
+    assert_eq!(sales.len(), 1);
+    assert_eq!(sales[0].cell, CellRef::parse("C1").unwrap());
+    assert_eq!(sales[0].source, "'Sales Data'!A1:B1", "a source without a sheet plots its own sheet");
+
+    assert!(warnings.iter().any(|w| w.contains("sparklines whose data is not one range of cells")), "{warnings:#?}");
+}
+
+#[test]
+fn a_theme_tab_colour_is_written_as_the_rgb_it_resolves_to() {
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let mut sheet = Sheet::new("Tab");
+    sheet.tab_color = Some(Color::Theme(4, 0));
+    wb.sheets.push(Arc::new(sheet));
+    let expected = Color::Theme(4, 0).resolve(&wb.theme).map(|[r, g, b]| Color::Rgb(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)));
+    let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();
+    assert!(expected.is_some());
+    assert_eq!(back.sheets[0].tab_color, expected, "the tab keeps its colour");
+}
+
+/// Needs `soffice` and the environment variables GRIDCRAFT_ODS_SCRATCH (a folder for the files) and
+/// GRIDCRAFT_ODS_PROFILE (LibreOffice's profile). Without them the test says so and passes.
+#[test]
+fn libreoffice_reads_the_sparklines_of_a_written_ods_and_writes_them_back() {
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to run the LibreOffice sparkline test");
+        return;
+    };
+    let Some(profile) = std::env::var_os("GRIDCRAFT_ODS_PROFILE").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_PROFILE to run the LibreOffice sparkline test");
+        return;
+    };
+    let _lock = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(&scratch).expect("a scratch folder");
+    let ods = scratch.join("sparklines.ods");
+    let wb = sparkline_workbook();
+    std::fs::write(&ods, write_ods(&wb).expect("a writable workbook")).expect("the ODS file");
+    let out = scratch.join("resaved");
+    std::fs::create_dir_all(&out).expect("a folder for LibreOffice's copy");
+    let status = std::process::Command::new("soffice")
+        .arg(format!("-env:UserInstallation=file://{}", profile.display()))
+        .args(["--headless", "--convert-to", "ods", "--outdir"])
+        .arg(&out)
+        .arg(&ods)
+        .status();
+    if !status.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: soffice could not convert the file");
+        return;
+    }
+    let bytes = std::fs::read(out.join("sparklines.ods")).expect("LibreOffice's ODS");
+    let (back, _) = read_ods(&bytes).expect("a readable ODS");
+    let ours: Vec<String> = wb.sheets[2].sparklines.iter().filter(|s| s.source != "=Data!A1:E1*2").map(kept_as_libreoffice).collect();
+    let theirs: Vec<String> = back.sheets[2].sparklines.iter().map(kept_as_libreoffice).collect();
+    assert_eq!(theirs, ours, "LibreOffice keeps what it reads from the file and writes it back");
 }

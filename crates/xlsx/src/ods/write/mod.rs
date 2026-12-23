@@ -13,6 +13,7 @@ mod formula;
 mod numfmt;
 mod objects;
 mod shape;
+mod sparkline;
 mod styles;
 mod text;
 mod validation;
