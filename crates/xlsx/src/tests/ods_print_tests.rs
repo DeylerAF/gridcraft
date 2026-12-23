@@ -777,6 +777,41 @@ fn a_libreoffice_double_underline_reads_as_the_double_code() {
 }
 
 #[test]
+fn a_percentage_scale_beside_a_fit_is_named_and_the_fit_is_kept() {
+    let want = PrintSettings { scale: 85, fit_to: Some((1, 1)), ..PrintSettings::default() };
+    let (bytes, warnings) = write_ods_report(&named_sheet("S", want), &|_, _| String::new()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("percentage scale beside a fit to pages")), "{warnings:?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    assert_eq!(back.sheets[0].print.fit_to, Some((1, 1)));
+}
+
+#[test]
+fn a_fit_with_no_page_count_is_named() {
+    let want = PrintSettings { fit_to: Some((0, 0)), ..PrintSettings::default() };
+    let (_, warnings) = write_ods_report(&named_sheet("S", want), &|_, _| String::new()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("a fit to pages with no number of pages")), "{warnings:?}");
+}
+
+#[test]
+fn a_scale_outside_the_range_is_written_at_the_limit_and_named() {
+    let want = PrintSettings { scale: 1000, ..PrintSettings::default() };
+    let (bytes, warnings) = write_ods_report(&named_sheet("S", want), &|_, _| String::new()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("a scale outside 10 to 400")), "{warnings:?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    assert_eq!(back.sheets[0].print.scale, 400);
+}
+
+#[test]
+fn a_scale_outside_the_range_in_a_file_is_read_at_the_limit_and_named() {
+    let styles = r##"<style:page-layout style:name="pm1"><style:page-layout-properties style:scale-to="1000%"/></style:page-layout>"##;
+    let masters = r##"<style:master-page style:name="Default" style:page-layout-name="pm1"/>"##;
+    let table = format!(r##"<table:table table:name="S"><table:table-row>{}</table:table-row></table:table>"##, value("1"));
+    let (back, report) = read_ods(&package(styles, masters, "", &table)).unwrap();
+    assert_eq!(back.sheets[0].print.scale, 400);
+    assert!(report.warnings.iter().any(|w| w.contains("outside 10 to 400")), "{:?}", report.warnings);
+}
+
+#[test]
 fn a_two_row_print_title_reads_back_as_one_block() {
     // The writer puts both title rows in one header group; they read back as one block of two rows.
     let print = PrintSettings { title_rows: Some((0, 1)), ..PrintSettings::default() };

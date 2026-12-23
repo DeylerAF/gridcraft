@@ -208,6 +208,10 @@ fn read_scale(percent_text: Option<&str>, wide: Option<&str>, tall: Option<&str>
     if percent_text.is_some() && percent(percent_text).is_none() {
         report.warn("A scale that is not a percentage is read as 100 %.");
     }
+    let stated = percent_text.and_then(|t| t.trim().strip_suffix('%')).and_then(|v| v.trim().parse::<f64>().ok());
+    if stated.is_some_and(|v| v.is_finite() && !(10.0..=400.0).contains(&v)) {
+        report.warn("A scale outside 10 to 400 % is read at the nearest of those limits.");
+    }
 }
 
 /// The header or footer element `name` of a master page, when it is shown: absent or hidden ones

@@ -25,6 +25,8 @@ const HEADER_DISTANCE: &str = "a header distance larger than the top margin is w
 const FOOTER_DISTANCE: &str = "a footer distance larger than the bottom margin is written as the bottom margin";
 const HEADER_LINE: &str = "a header area shorter than its text makes the top margin larger than asked";
 const FOOTER_LINE: &str = "a footer area shorter than its text makes the bottom margin larger than asked";
+/// The scale range of a percentage scale, in percent: the range LibreOffice and Excel both use.
+const SCALE_RANGE: std::ops::RangeInclusive<u16> = 10..=400;
 
 /// One master page and its layout, as XML.
 struct Master {
@@ -124,11 +126,22 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     // fit with no page count, which the file cannot state (no page count is no attribute).
     let scale = match p.fit_to {
         Some((wide, tall)) => {
+            if p.scale != 100 {
+                losses.features.insert("the percentage scale beside a fit to pages");
+            }
+            if wide == 0 && tall == 0 {
+                losses.features.insert("a fit to pages with no number of pages");
+            }
             let wide = if wide > 0 { format!(" style:scale-to-X=\"{wide}\"") } else { String::new() };
             let tall = if tall > 0 { format!(" style:scale-to-Y=\"{tall}\"") } else { String::new() };
             format!("{wide}{tall}")
         }
-        None => format!(" style:scale-to=\"{}%\"", p.scale),
+        None => {
+            if !SCALE_RANGE.contains(&p.scale) {
+                losses.features.insert("a scale outside 10 to 400 % (the nearest limit is written)");
+            }
+            format!(" style:scale-to=\"{}%\"", p.scale.clamp(*SCALE_RANGE.start(), *SCALE_RANGE.end()))
+        }
     };
     let centring = match (p.center_h, p.center_v) {
         (true, true) => " style:table-centering=\"both\"",
