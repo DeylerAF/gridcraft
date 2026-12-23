@@ -275,12 +275,13 @@ pub fn accounting_format_for(s: &Session) -> String {
     }
 }
 
-/// The Currency preset of the session: the chosen region's money format (its canonical code), else
-/// the built-in `$` format.
+/// The Currency preset of the session: the chosen region's money format (its canonical code) while
+/// the default currency is still USD, else the built-in `$` format, as with no region. A changed
+/// default currency keeps the region's money format out, as it does for Accounting.
 pub fn currency_format_for(s: &Session) -> String {
     match chosen_region(s) {
-        Some(r) => r.currency_format.to_string(),
-        None => format_code_for("Currency").to_string(),
+        Some(r) if s.prefs.default_accounting_currency == "USD" => r.currency_format.to_string(),
+        _ => format_code_for("Currency").to_string(),
     }
 }
 

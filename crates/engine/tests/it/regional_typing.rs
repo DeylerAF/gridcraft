@@ -399,3 +399,20 @@ fn a_regional_csv_reopens_each_date_as_the_same_day() {
     let (en, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead::default()).unwrap();
     assert_eq!(en.active().unwrap().value(CellRef::parse("A1").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 5, 4).unwrap()));
 }
+
+#[test]
+fn the_currency_preset_keeps_the_default_currency_when_a_region_is_chosen() {
+    // The region's money format is the Currency preset only while the default currency is USD, as
+    // with no region: a changed default currency gives the same format either way.
+    let mut regional = session("es-ES");
+    regional.execute("options.defaultAccounting", json!({"currency": "GBP"})).unwrap();
+    regional.execute("home.numberFormat", json!({"range": "A1", "format": "Currency"})).unwrap();
+
+    let mut plain = Session::new();
+    plain.new_workbook();
+    plain.execute("options.defaultAccounting", json!({"currency": "GBP"})).unwrap();
+    plain.execute("home.numberFormat", json!({"range": "A1", "format": "Currency"})).unwrap();
+
+    assert_ne!(snapshot(&regional, "A1").2, region_of("es-ES").currency_format, "the euro format doesn't apply");
+    assert_eq!(snapshot(&regional, "A1").2, snapshot(&plain, "A1").2);
+}
