@@ -1526,6 +1526,22 @@ fn skip_blanks_with_no_conditional_format_is_not_limited_by_the_populated_cells(
 }
 
 #[test]
+fn populated_runs_gives_up_only_past_the_limit_it_is_given() {
+    // The conditional-format copy caps the populated cells it scans; the validation paste passes no
+    // cap (u64::MAX) and keeps every one, as it did before the copies went with the cells.
+    let mut s = cf_book();
+    for row in 1..=3 {
+        s.execute("cell.set", json!({"cell": format!("A{row}"), "input": "1"})).unwrap();
+    }
+    let sheet: gridcraft_model::Sheet = s.doc().unwrap().wb.sheet(0).unwrap().clone();
+    let no_rows = std::collections::BTreeSet::new();
+    let runs = |max| paste_special::populated_runs(&sheet, RangeRef::parse("A1:A3").unwrap(), false, CellRef::new(0, 2), 0..=0, 0..=0, &no_rows, max);
+    assert_eq!(runs(2), None, "three populated cells pass a limit of two");
+    assert_eq!(runs(3), Some(vec![RangeRef::parse("C1:C3").unwrap()]));
+    assert_eq!(runs(u64::MAX), Some(vec![RangeRef::parse("C1:C3").unwrap()]));
+}
+
+#[test]
 fn the_format_painter_brings_the_rule_of_the_painted_cells() {
     let mut s = cf_book();
     expression_rule(&mut s, "A1:A2", "=A1>0");

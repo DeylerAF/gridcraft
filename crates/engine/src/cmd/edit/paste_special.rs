@@ -557,9 +557,12 @@ fn paste_validations(
     let dest_rules =
         cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.validations.iter().any(|dv| dv.ranges.iter().any(|r| r.intersection(&pasted).is_some())));
     if skip_blanks && dest_rules {
-        cleared = populated_runs(src_sheet, src, transpose, pasted.start, 0..=i64::from(tiles_r) - 1, 0..=i64::from(tiles_c) - 1, skip_rows)
-            .ok_or_else(|| EngineError::Other(TOO_MANY_VALIDATION_AREAS.into()))?;
-        // The range limit applies to the cuts, not the number of populated cells.
+        // The populated cells are not capped: they are at most the copied block's populated cells
+        // times the tiles, and a tiled paste covers at most 4 million cells. The range limit below
+        // applies to the cuts.
+        cleared =
+            populated_runs(src_sheet, src, transpose, pasted.start, 0..=i64::from(tiles_r) - 1, 0..=i64::from(tiles_c) - 1, skip_rows, u64::MAX)
+                .ok_or_else(|| EngineError::Other(TOO_MANY_VALIDATION_AREAS.into()))?;
     }
     let mut total = 0usize;
     for dv in &src_sheet.validations {
@@ -668,8 +671,8 @@ fn tile_offsets(part: RangeRef, src: RangeRef, transpose: bool) -> (i64, i64, i6
 
 /// The destination cells a Skip Blanks copy writes where the block holds something, in every tile,
 /// joined into runs. The destination's rules over them are cut before the copy is added. `None`
-/// when the populated cells times the tiles would be too many to hold.
-fn populated_runs(
+/// when the populated cells times the tiles pass `max_cells`.
+pub(crate) fn populated_runs(
     src_sheet: &gridcraft_model::Sheet,
     src: RangeRef,
     transpose: bool,
@@ -677,6 +680,7 @@ fn populated_runs(
     rows: std::ops::RangeInclusive<i64>,
     cols: std::ops::RangeInclusive<i64>,
     skip_rows: &BTreeSet<u32>,
+    max_cells: u64,
 ) -> Option<Vec<RangeRef>> {
     let (h, w) = tile_size(src, transpose);
     let mut cells: Vec<(u32, u32)> = Vec::new();
@@ -695,7 +699,7 @@ fn populated_runs(
                 }
             }
         }
-        if cells.len() as u64 > MAX_CF_COPY_PIECES {
+        if cells.len() as u64 > max_cells {
             return None;
         }
     }
@@ -851,8 +855,17 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
     // without conditional formats is not limited by its size.
     let keep = match plan.skip_blanks {
         Some(src_sheet) if !sources.is_empty() || dest_has_rules => Some(
-            populated_runs(src_sheet, plan.src, plan.transpose, plan.anchor, plan.rows.clone(), plan.cols.clone(), plan.skip_rows)
-                .ok_or_else(|| EngineError::Other(TOO_MANY_CF_AREAS.into()))?,
+            populated_runs(
+                src_sheet,
+                plan.src,
+                plan.transpose,
+                plan.anchor,
+                plan.rows.clone(),
+                plan.cols.clone(),
+                plan.skip_rows,
+                MAX_CF_COPY_PIECES,
+            )
+            .ok_or_else(|| EngineError::Other(TOO_MANY_CF_AREAS.into()))?,
         ),
         _ => None,
     };
