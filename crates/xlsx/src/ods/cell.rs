@@ -7,12 +7,12 @@ use std::sync::Arc;
 use craft_xml::El;
 use gridcraft_core::{CellError, MAX_COLS, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Cell, Comment, Formula, Hyperlink, NumFmt, StyleId, StyleTable};
+use gridcraft_model::{Cell, Comment, Formula, Hyperlink, NumFmt, RichRun, RichText, StyleId, StyleTable};
 
 use super::content::{is_blank, stored_text};
 use super::formula::{self, Refused};
 use super::styles::CellStyles;
-use super::xml::{attr, count, displayed_text};
+use super::xml::{attr, count, displayed_runs, displayed_text};
 use super::{MAX_CELL_TEXT, MAX_TEXT, SheetMap};
 use crate::IoError;
 
@@ -265,7 +265,7 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
         _ => "office:value",
     };
     let raw = attr(el, key)?.map(str::to_string);
-    let (text, paragraphs) = displayed_text(el, MAX_CELL_TEXT)?;
+    let (text, paragraphs, runs) = displayed_runs(el, MAX_CELL_TEXT)?;
     let formula_text = attr(el, "table:formula")?.map(str::to_string);
     let own_style = attr(el, "table:style-name")?.map(str::to_string);
     // Refused while the row is read, before the rest of it is: the text read so far, once per cell.
@@ -311,6 +311,18 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
             Cell { value: Value::Text(Arc::from(shown)), formula, style: StyleId::DEFAULT, py: None, rich: None }
         }
     };
+    // The formats of parts of a text: each styled span is a run in its own font, over the cell's font.
+    if matches!(cell.value, Value::Text(_)) && runs.iter().any(|(style, _)| style.is_some()) {
+        let cell_font = cx.styles.cell_font(style_name.as_deref());
+        let parts = runs
+            .into_iter()
+            .map(|(style, text)| {
+                let font = style.as_deref().and_then(|name| cx.styles.run_font(&cell_font, name)).filter(|f| *f != cell_font);
+                RichRun { text, font }
+            })
+            .collect();
+        cell.rich = RichText::from_runs(parts);
+    }
     let base = cx.styles.id(style_name.as_deref(), cx.wb);
     cell.style = typed_style(base, value_type, raw.as_deref(), cx.wb);
     // A blank cell is kept only when it states a style of its own. A blank cell that states the

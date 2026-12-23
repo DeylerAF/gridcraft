@@ -4,6 +4,7 @@
 //! keeps its value.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 use gridcraft_core::CellRef;
 use gridcraft_formula::{Anchor, BinOp, Dialect, Expr, RefKind, Reference, SheetSel, UnOp};
@@ -14,6 +15,7 @@ use gridcraft_formula::{Anchor, BinOp, Dialect, Expr, RefKind, Reference, SheetS
 /// such as `IFNA`, `BITAND` or `DAYS`, are known plain, and the prefix would break them.
 const MICROSOFT_FUNCTIONS: &[&str] = &[
     "AGGREGATE",
+    "BAHTTEXT",
     "BETA.DIST",
     "BETA.INV",
     "BINOM.DIST",
@@ -58,6 +60,7 @@ const MICROSOFT_FUNCTIONS: &[&str] = &[
     "HSTACK",
     "HYPGEOM.DIST",
     "IFS",
+    "ISO.CEILING",
     "LET",
     "LOGNORM.DIST",
     "LOGNORM.INV",
@@ -66,6 +69,7 @@ const MICROSOFT_FUNCTIONS: &[&str] = &[
     "MODE.MULT",
     "MODE.SNGL",
     "NEGBINOM.DIST",
+    "NETWORKDAYS.INTL",
     "NORM.DIST",
     "NORM.INV",
     "NORM.S.DIST",
@@ -105,12 +109,55 @@ const MICROSOFT_FUNCTIONS: &[&str] = &[
     "VSTACK",
     "WEBSERVICE",
     "WEIBULL.DIST",
+    "WORKDAY.INTL",
     "WRAPCOLS",
     "WRAPROWS",
     "XLOOKUP",
     "XMATCH",
     "Z.TEST",
 ];
+
+/// The functions of the engine's registry that LibreOffice does not know under any spelling, with or
+/// without the prefix (probed with LibreOffice 26.8 for every name of the registry). A formula that
+/// calls one is written as it is, and LibreOffice shows `#NAME?` for it, so the save warns.
+const UNKNOWN_TO_LIBREOFFICE: &[&str] = &[
+    "ARRAYTOTEXT",
+    "CHIDIST",
+    "CHIINV",
+    "CHITEST",
+    "CUBEKPIMEMBER",
+    "CUBEMEMBER",
+    "CUBEMEMBERPROPERTY",
+    "CUBERANKEDMEMBER",
+    "CUBESET",
+    "CUBESETCOUNT",
+    "CUBEVALUE",
+    "DBCS",
+    "ECMA.CEILING",
+    "GROUPBY",
+    "NORMSDIST",
+    "NORMSINV",
+    "PERCENTOF",
+    "PHONETIC",
+    "PIVOTBY",
+    "REGEXEXTRACT",
+    "REGEXREPLACE",
+    "REGEXTEST",
+    "SKEW.P",
+    "USDOLLAR",
+    "VALUETOTEXT",
+];
+
+/// Adds to `found` the names of the functions in `expr` that [`UNKNOWN_TO_LIBREOFFICE`] lists.
+pub(super) fn unknown_functions(expr: &Expr, found: &mut BTreeSet<String>) {
+    expr.walk(&mut |e| {
+        if let Expr::Call(name, _) = e
+            && UNKNOWN_TO_LIBREOFFICE.contains(&name.as_str())
+        {
+            found.insert(name.clone());
+        }
+    });
+}
 
 /// The OpenFormula spelling of the engine's syntax.
 pub(super) struct OpenFormula;

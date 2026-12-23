@@ -34,6 +34,68 @@ pub(super) fn paragraphs(out: &mut String, text: &str, link: Option<&str>, losse
     }
 }
 
+/// `parts` (a style name, if any, and the text) as paragraphs: the parts join to a cell's text, which is split
+/// into lines as [`paragraphs`] splits it. A part with a style is written in a `text:span` of that style.
+pub(super) fn styled_paragraphs(out: &mut String, parts: &[(Option<&str>, &str)], link: Option<&str>, losses: &mut TextLosses) {
+    let text: String = parts.iter().map(|(_, t)| *t).collect();
+    losses.carriage_returns += text.matches('\r').count() as u64;
+    let mut at = 0;
+    let segments: Vec<(usize, usize, Option<&str>)> = parts
+        .iter()
+        .map(|(style, t)| {
+            let segment = (at, at + t.len(), *style);
+            at += t.len();
+            segment
+        })
+        .collect();
+    for (i, line) in line_ranges(&text).into_iter().enumerate() {
+        let mut inner = String::new();
+        for &(start, end, style) in &segments {
+            let (s, e) = (start.max(line.start), end.min(line.end));
+            if s >= e {
+                continue;
+            }
+            match style {
+                Some(name) => {
+                    inner.push_str(&format!("<text:span text:style-name=\"{}\">", esc_attr(name)));
+                    runs(&mut inner, &text[s..e], losses);
+                    inner.push_str("</text:span>");
+                }
+                None => runs(&mut inner, &text[s..e], losses),
+            }
+        }
+        match (i == 0).then_some(link).flatten() {
+            Some(href) => out.push_str(&format!("<text:p><text:a xlink:href=\"{}\">{inner}</text:a></text:p>", esc_attr(href))),
+            None if inner.is_empty() => out.push_str("<text:p/>"),
+            None => out.push_str(&format!("<text:p>{inner}</text:p>")),
+        }
+    }
+}
+
+/// The byte ranges of the lines of `text`, split as [`lines`] splits it: the same breaks, one range for the
+/// empty text too.
+fn line_ranges(text: &str) -> Vec<std::ops::Range<usize>> {
+    let bytes = text.as_bytes();
+    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\r' => {
+                out.push(start..i);
+                i += if bytes.get(i + 1) == Some(&b'\n') { 2 } else { 1 };
+                start = i;
+            }
+            b'\n' => {
+                out.push(start..i);
+                i += 1;
+                start = i;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push(start..text.len());
+    out
+}
+
 /// `text` as an attribute value. The characters XML 1.0 cannot hold are left out by the escape, so they are
 /// counted in `losses` here, as [`paragraphs`] counts them in text.
 pub(super) fn esc_attr_counted(text: &str, losses: &mut TextLosses) -> String {
@@ -79,11 +141,15 @@ fn runs(out: &mut String, line: &str, losses: &mut TextLosses) {
             spaces += 1;
             continue;
         }
+        // A character that is left out writes nothing, so the spaces after it still start the line.
+        if !is_xml_char(c) {
+            losses.dropped += 1;
+            continue;
+        }
         flush_spaces(out, &mut spaces, !started);
         started = true;
         match c {
             '\t' => out.push_str("<text:tab/>"),
-            c if !is_xml_char(c) => losses.dropped += 1,
             c => out.push_str(&esc(c.encode_utf8(&mut [0; 4]))),
         }
     }
@@ -150,6 +216,10 @@ mod tests {
     fn control_characters_xml_cannot_hold_are_left_out_and_counted() {
         let (xml, losses) = para("a\u{1}b", None);
         assert_eq!(xml, "<text:p>ab</text:p>");
+        assert_eq!(losses.dropped, 1);
+        // The spaces after a left-out character are still at the start of the line: they stay text spaces.
+        let (xml, losses) = para("\u{1}  x", None);
+        assert_eq!(xml, "<text:p><text:s text:c=\"2\"/>x</text:p>");
         assert_eq!(losses.dropped, 1);
     }
 

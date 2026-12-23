@@ -2,6 +2,7 @@
 //! formulas, notes and links, merged ranges, protection, and the names that belong to a sheet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, Value};
@@ -12,7 +13,7 @@ use super::formula;
 use super::numfmt::ValueKind;
 use super::objects;
 use super::text::esc_attr_counted;
-use super::text::paragraphs;
+use super::text::{paragraphs, styled_paragraphs};
 use super::validation;
 use super::{Ctx, Losses};
 
@@ -61,6 +62,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let names = named_expressions(ctx, wb, |n| n.scope == Some(index));
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
+    ctx.z_order = Arc::new(objects::ZOrder::of(sheet));
     let rows = placed_rows(ctx, sheet);
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
@@ -108,6 +110,7 @@ pub(super) fn named_expressions(ctx: &mut Ctx, wb: &Workbook, keep: impl Fn(&gri
         };
         match formula::formula_text(&expr) {
             Ok(text) => {
+                formula::unknown_functions(&expr, &mut ctx.losses.unknown_functions);
                 let (n, t) = (esc_attr_counted(&name.name, &mut ctx.losses.text), esc_attr_counted(&text, &mut ctx.losses.text));
                 out.push_str(&format!("<table:named-expression table:name=\"{n}\" table:expression=\"{t}\"/>"))
             }
@@ -396,12 +399,25 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
         _ => String::new(),
     };
     let href = link.map(href);
+    // The formats of parts of the text, when they join to the text the cell shows: each becomes a span.
+    let parts: Option<Vec<(Option<String>, String)>> = match cell.and_then(Cell::rich_runs) {
+        Some(runs) if runs.iter().flat_map(|r| r.text.chars()).eq(shown.chars()) => {
+            Some(runs.iter().map(|r| (r.font.as_ref().map(|f| ctx.autos.run(f)), r.text.clone())).collect())
+        }
+        _ => None,
+    };
     match (shown.is_empty(), &href) {
         (true, Some(target)) => {
             let target = esc_attr_counted(target, &mut ctx.losses.text);
             inner.push_str(&format!("<text:p><text:a xlink:href=\"{target}\"/></text:p>"));
         }
-        (false, _) => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.text),
+        (false, _) => match &parts {
+            Some(parts) => {
+                let parts: Vec<(Option<&str>, &str)> = parts.iter().map(|(style, text)| (style.as_deref(), text.as_str())).collect();
+                styled_paragraphs(&mut inner, &parts, href.as_deref(), &mut ctx.losses.text);
+            }
+            None => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.text),
+        },
         (true, None) => {}
     }
     let frames = objects::frames(ctx, sheet, addr);
@@ -434,6 +450,7 @@ fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, span: (u32, u32)) -> 
     };
     match formula::formula_text(expr) {
         Ok(text) => {
+            formula::unknown_functions(expr, &mut ctx.losses.unknown_functions);
             let mut attrs = format!(" table:formula=\"{}\"", esc_attr_counted(&text, &mut ctx.losses.text));
             if f.array.is_some() {
                 attrs.push_str(&format!(" table:number-matrix-columns-spanned=\"{}\" table:number-matrix-rows-spanned=\"{}\"", span.1, span.0));

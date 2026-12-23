@@ -12,7 +12,10 @@ use std::process::Command;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, Color, Comment, DefinedName, Formula, Hyperlink, LineInfo, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
+use gridcraft_model::{
+    Cell, Color, Comment, DefinedName, Fill, Font, Formula, Hyperlink, LineInfo, NumFmt, RichRun, RichText, Sheet, StyleId, VertAlign, Workbook,
+};
 
 use crate::{read_ods, read_xlsx, write_ods, write_ods_report, write_xlsx};
 
@@ -387,10 +390,14 @@ fn microsoft_names_fixture() -> Workbook {
     let mut s = Sheet::new("Sheet1");
     put(&mut s, 0, 0, Value::Number(1.0), StyleId::DEFAULT);
     formula(&mut s, 0, 1, "=STDEV.S(A1:A1)", Value::Number(0.0));
-    formula(&mut s, 1, 1, "=IFS(A1>0,\"big\",TRUE(),\"small\")", Value::text("big"));
+    formula(&mut s, 1, 1, "=IFS(A1>0,\"big\",TRUE,\"small\")", Value::text("big"));
     formula(&mut s, 2, 1, "=IFNA(A1,2)", Value::Number(1.0));
     formula(&mut s, 3, 1, "=BITAND(6,3)", Value::Number(2.0));
     formula(&mut s, 4, 1, "=SUM(A1:A1)", Value::Number(1.0));
+    formula(&mut s, 5, 1, "=ISO.CEILING(2.5)", Value::Number(3.0));
+    formula(&mut s, 6, 1, "=WORKDAY.INTL(DATE(2024,1,1),5)", Value::Number(45299.0));
+    formula(&mut s, 7, 1, "=NETWORKDAYS.INTL(DATE(2024,1,1),DATE(2024,1,10))", Value::Number(7.0));
+    formula(&mut s, 8, 1, "=BAHTTEXT(1)", Value::text("x"));
     let mut wb = Workbook::new();
     wb.sheets.clear();
     wb.sheets.push(Arc::new(s));
@@ -406,13 +413,66 @@ fn excel_2010_functions_are_written_with_the_prefix_libreoffice_reads() {
     let bytes = write_ods(&wb).expect("written");
     let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
     let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
-    for want in ["of:=COM.MICROSOFT.STDEV.S(", "of:=COM.MICROSOFT.IFS(", "of:=IFNA(", "of:=BITAND(", "of:=SUM("] {
+    for want in [
+        "of:=COM.MICROSOFT.STDEV.S(",
+        "of:=COM.MICROSOFT.IFS(",
+        "of:=IFNA(",
+        "of:=BITAND(",
+        "of:=SUM(",
+        // The four names that were written plain before, which LibreOffice reads only with the prefix.
+        "of:=COM.MICROSOFT.ISO.CEILING(",
+        "of:=COM.MICROSOFT.WORKDAY.INTL(",
+        "of:=COM.MICROSOFT.NETWORKDAYS.INTL(",
+        "of:=COM.MICROSOFT.BAHTTEXT(",
+    ] {
         assert!(content.contains(want), "{want} is in content.xml: {content}");
     }
     assert!(!content.contains("COM.MICROSOFT.IFNA(") && !content.contains("COM.MICROSOFT.BITAND("), "plain names stay plain");
     let (back, _) = read_ods(&bytes).expect("reads back");
     assert_eq!(formula_text(back.sheets[0].cells.get(at(0, 1))).as_deref(), Some("STDEV.S(A1:A1)"));
-    assert_eq!(formula_text(back.sheets[0].cells.get(at(1, 1))).as_deref(), Some("IFS(A1>0,\"big\",TRUE(),\"small\")"));
+    // A TRUE constant is written as TRUE() and read back as the constant, so the text does not change.
+    assert_eq!(formula_text(back.sheets[0].cells.get(at(1, 1))).as_deref(), Some("IFS(A1>0,\"big\",TRUE,\"small\")"));
+    assert_eq!(formula_text(back.sheets[0].cells.get(at(5, 1))).as_deref(), Some("ISO.CEILING(2.5)"));
+}
+
+/// The functions LibreOffice does not know under any spelling are written as they are, and the save names them
+/// once: at most ten names, then how many more there are. A function it knows is not named.
+#[test]
+fn a_function_libreoffice_does_not_know_is_named_once_by_the_save() {
+    let names = [
+        "CHIDIST",
+        "CUBEVALUE",
+        "SKEW.P",
+        "REGEXTEST",
+        "DBCS",
+        "GROUPBY",
+        "PIVOTBY",
+        "USDOLLAR",
+        "VALUETOTEXT",
+        "ARRAYTOTEXT",
+        "PHONETIC",
+        "NORMSINV",
+    ];
+    let mut s = Sheet::new("Sheet1");
+    for (row, name) in names.iter().enumerate() {
+        formula(&mut s, row as u32, 0, &format!("={name}(1)"), Value::Number(0.0));
+    }
+    formula(&mut s, names.len() as u32, 0, "=SUM(1,2)", Value::Number(3.0));
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+    let named: Vec<&String> = warnings.iter().filter(|w| w.contains("does not know")).collect();
+    assert_eq!(
+        named,
+        [&"formulas call functions that LibreOffice does not know, and it shows #NAME? for them: ARRAYTOTEXT, CHIDIST, CUBEVALUE, DBCS, GROUPBY, NORMSINV, PHONETIC, PIVOTBY, REGEXTEST, SKEW.P and 2 more".to_string()],
+        "{warnings:?}"
+    );
+    let content = String::from_utf8(
+        craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package").read("content.xml").expect("read").expect("content.xml"),
+    )
+    .expect("UTF-8");
+    assert!(content.contains("of:=CHIDIST(1)"), "the formula is written as it is");
 }
 
 /// LibreOffice recalculates the Excel 2010+ functions the writer wrote: its XLSX export spells each with
@@ -522,4 +582,61 @@ fn libreoffice_reads_the_edge_spaces_the_writer_wrote() {
     for (row, text) in texts.iter().enumerate() {
         assert_eq!(lines.get(row).map(String::as_str), Some(*text), "LibreOffice reads row {row}");
     }
+}
+
+/// The characters of `runs` with their fonts, without line breaks (a line break is a paragraph in ODS, not text of a font).
+fn chars_with_fonts(runs: &[RichRun]) -> Vec<(char, Option<Font>)> {
+    runs.iter().flat_map(|r| r.text.chars().map(move |c| (c, r.font.clone()))).filter(|(c, _)| *c != '\n').collect()
+}
+
+/// A text cell whose parts have fonts of their own is written with a span per styled part, and reads back with the
+/// fonts of its parts, character by character.
+#[test]
+fn rich_text_is_written_with_spans_and_read_back_with_the_fonts_of_its_parts() {
+    let runs = vec![
+        RichRun { text: "Bold".into(), font: Some(Font { name: "Arial".into(), size: 14.0, bold: true, ..Font::default() }) },
+        RichRun { text: " and ".into(), font: None },
+        RichRun {
+            text: "red\nline".into(),
+            font: Some(Font { color: Color::Rgb(0xff0000), italic: true, vert: VertAlign::Superscript, ..Font::default() }),
+        },
+    ];
+    let text = "Bold and red\nline";
+    let mut s = Sheet::new("Sheet1");
+    let mut cell = Cell::value(Value::text(text));
+    cell.rich = RichText::from_runs(runs.clone());
+    s.cells.set(at(0, 0), cell);
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let bytes = write_ods(&wb).expect("written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
+    // "Bold", "red" and "line" (the line break after "red" is a paragraph): three styled parts.
+    assert_eq!(content.matches("<text:span text:style-name=").count(), 3, "one span per styled part: {content}");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    let read = back.sheets[0].cells.get(at(0, 0)).expect("the cell");
+    assert!(matches!(&read.value, Value::Text(t) if &**t == text), "the text is the same: {:?}", read.value);
+    let got = read.rich_runs().expect("the runs are read back");
+    assert_eq!(chars_with_fonts(got), chars_with_fonts(&runs));
+}
+
+/// A gradient fill is written as its first colour, the background of the cell, and the save names the gradient once.
+#[test]
+fn a_gradient_fill_is_written_as_its_first_colour_and_named_once() {
+    let gradient = GradientFill::new(
+        GradientKind::linear(90.0),
+        vec![GradientStop::new(1.0, Color::Rgb(0x00ff00)), GradientStop::new(0.0, Color::Rgb(0xabcdef))],
+    );
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let style = wb.styles.derive(StyleId::DEFAULT, |s| s.fill = Fill::gradient(gradient));
+    let mut s = Sheet::new("Sheet1");
+    put(&mut s, 0, 0, Value::text("gradient"), style);
+    wb.sheets.push(Arc::new(s));
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
+    assert!(content.contains("fo:background-color=\"#abcdef\""), "the first stop, at position 0, is the background: {content}");
+    assert_eq!(warnings.iter().filter(|w| w.contains("gradient fills")).count(), 1, "named once: {warnings:?}");
 }

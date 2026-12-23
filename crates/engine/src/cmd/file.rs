@@ -106,6 +106,8 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     let by_name = crate::io::FileKind::from_path(&name);
     let sniffed = gridcraft_xlsx::sniff(&bytes);
     let native_ods = !encrypted && by_name == Some(crate::io::FileKind::Ods) && sniffed == gridcraft_xlsx::Format::Ods;
+    // Any ODS source, an import or a template too: Save As to .ods names what its reader left out.
+    let ods_source = sniffed == gridcraft_xlsx::Format::Ods || (encrypted && by_name == Some(crate::io::FileKind::Ods));
     let imported = !encrypted
         && !native_ods
         && (matches!(by_name, Some(crate::io::FileKind::Ods | crate::io::FileKind::Xlsb | crate::io::FileKind::Xls))
@@ -127,7 +129,7 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Someone else may have made the file: its active content asks before it runs.
     let mut doc = DocState::new(wb, path, title, crate::Trust::FromFile);
-    if native_ods {
+    if ods_source {
         doc.ods_read_losses = warnings.iter().filter(|w| *w != crate::io::DECRYPTED_NOTICE).cloned().collect();
     }
     if read_only {

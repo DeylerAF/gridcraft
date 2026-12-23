@@ -17,6 +17,7 @@ mod text;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::{CellRef, Value};
@@ -30,6 +31,8 @@ const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
 /// The media type of a chart object's folder.
 const CHART_MIME: &str = "application/vnd.oasis.opendocument.chart";
 const XML_DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+/// How many function names one warning names before it says how many more there are.
+const NAMED_FUNCTIONS: usize = 10;
 
 /// What one write needs: the workbook, the display text of each cell, and what it has built.
 pub(super) struct Ctx<'a> {
@@ -44,6 +47,8 @@ pub(super) struct Ctx<'a> {
     cell_validation: BTreeMap<CellRef, String>,
     /// The package parts of the pictures, charts and shapes.
     parts: objects::Parts,
+    /// The `draw:z-index` of each object of the sheet being written (see `objects::ZOrder`).
+    z_order: Arc<objects::ZOrder>,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -56,6 +61,8 @@ pub(super) struct Losses {
     /// Why formulas were written as values only.
     formula_reasons: BTreeSet<&'static str>,
     formulas: u64,
+    /// Functions written as they are that LibreOffice does not know (see `formula::unknown_functions`).
+    unknown_functions: BTreeSet<String>,
     /// Cell styles whose pattern fill is not solid; they keep the pattern's colour.
     fills: u64,
     /// What cell text could not keep as it was (see `text::TextLosses`).
@@ -78,6 +85,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         validations_written: BTreeSet::new(),
         cell_validation: BTreeMap::new(),
         parts: objects::Parts::default(),
+        z_order: Arc::default(),
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);
@@ -256,6 +264,15 @@ fn warnings(losses: &Losses) -> Vec<String> {
     }
     if losses.fills > 0 {
         out.push(format!("{} cell style(s) with a pattern fill are written with the pattern's colour only", losses.fills));
+    }
+    if !losses.unknown_functions.is_empty() {
+        // One warning for all of them: the names, at most ten, then how many more there are.
+        let mut names = losses.unknown_functions.iter().take(NAMED_FUNCTIONS).cloned().collect::<Vec<_>>().join(", ");
+        let more = losses.unknown_functions.len().saturating_sub(NAMED_FUNCTIONS);
+        if more > 0 {
+            names.push_str(&format!(" and {more} more"));
+        }
+        out.push(format!("formulas call functions that LibreOffice does not know, and it shows #NAME? for them: {names}"));
     }
     if losses.text.dropped > 0 {
         out.push(format!("{} character(s) that XML cannot hold were left out of the text", losses.text.dropped));

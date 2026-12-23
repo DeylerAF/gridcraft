@@ -110,8 +110,7 @@ fn a_string_without_a_run_with_rpr_is_plain() -> Result<(), Box<dyn std::error::
 fn an_escape_split_by_a_run_boundary_is_read_as_each_run_reads_it() -> Result<(), Box<dyn std::error::Error>> {
     // `_x0041_` split as `_x00` | `41_` is not an escape: each `<t>` is read on its own, so the text
     // is `_x0041_` (as LibreOffice reads it), the runs keep their formats and join to that text.
-    // A surrogate escape split the same way is not joined either.
-    let cases = [("_x00", "41_", "_x0041_"), ("_xD83D_", "_xDE00_", "_xD83D__xDE00_")];
+    let cases = [("_x00", "41_", "_x0041_"), ("_xD83D", "_xDE00_", "_xD83D_xDE00_")];
     for (first, second, text) in cases {
         let sst = format!(
             r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>{first}</t></r><r><t>{second}</t></r></si></sst>"#
@@ -132,6 +131,82 @@ fn a_plain_string_split_by_a_run_boundary_is_read_as_each_run_reads_it() -> Resu
     let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
     assert_eq!(cell.value, Value::text("_x0041_"));
     assert!(cell.rich.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_surrogate_pair_split_by_a_run_boundary_is_one_character_in_the_first_run() -> Result<(), Box<dyn std::error::Error>> {
+    // The high half ends the first run and the low half starts the second: one character (with the
+    // first run's format), as the pair reads within one `<t>`.
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>_xD83D_</t></r><r><t>_xDE00_</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("😀"));
+    assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), vec![("😀".to_string(), true)]);
+    Ok(())
+}
+
+#[test]
+fn the_text_after_a_split_surrogate_pairs_low_half_keeps_its_own_run() -> Result<(), Box<dyn std::error::Error>> {
+    // The second run starts with the low half, then plain text: the pair is the first run's, and
+    // the text after it stays the second run's (plain), not the first run's (bold).
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>_xD83D_</t></r><r><t>_xDE00_abc</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("😀abc"));
+    assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), vec![("😀".to_string(), true), ("abc".to_string(), false)]);
+    Ok(())
+}
+
+#[test]
+fn a_surrogate_pair_split_again_after_a_low_half_keeps_each_run_its_own_text() -> Result<(), Box<dyn std::error::Error>> {
+    // The second run's rest ends with a high half that the third run's low half completes: each
+    // pair belongs to the run that holds its high half, and the runs keep their formats.
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>x_xD83D_</t></r><r><t>_xDE00_y_xD83D_</t></r><r><rPr><b/></rPr><t>_xDE00_z</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("x😀y😀z"));
+    let want = vec![("x😀".to_string(), true), ("y😀".to_string(), false), ("z".to_string(), true)];
+    assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), want);
+    Ok(())
+}
+
+#[test]
+fn inline_split_escapes_and_surrogate_pairs_are_read_as_shared_strings_are() -> Result<(), Box<dyn std::error::Error>> {
+    // Craft joins an inline string's `<t>` elements before it decodes them; these items are read again
+    // from their own elements. The direct `<t>` of an item with runs is read too.
+    let cases = [
+        (r#"<is><r><rPr><b/></rPr><t>_x00</t></r><r><t>41_</t></r></is>"#, "_x0041_", vec![("_x00", true), ("41_", false)]),
+        (r#"<is><r><rPr><b/></rPr><t>_xD83D_</t></r><r><t>_xDE00_</t></r></is>"#, "😀", vec![("😀", true)]),
+        (r#"<is><t>_x00</t><r><rPr><b/></rPr><t>41_</t></r></is>"#, "_x0041_", vec![("_x00", false), ("41_", true)]),
+    ];
+    for (item, text, want) in cases {
+        let body = format!(r#"<sheetData><row r="1"><c r="A1" t="inlineStr">{item}</c></row></sheetData>"#);
+        let (wb, _) = read_xlsx(&minimal(&body, &[], "", ""))?;
+        let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+        assert_eq!(cell.value, Value::text(text), "{item}");
+        let want: Vec<(String, bool)> = want.into_iter().map(|(t, b)| (t.to_string(), b)).collect();
+        assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), want, "{item}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inline_string_without_an_address_is_read_as_one_with_it_is() -> Result<(), Box<dyn std::error::Error>> {
+    // A row or cell may leave out its `r`: each takes the next row or cell, as craft places it, and
+    // its `<t>` elements are read on their own, as those of a cell with an address are.
+    let item = r#"<is><r><rPr><b/></rPr><t>_x00</t></r><r><t>41_</t></r></is>"#;
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="inlineStr">{item}</c></row><row><c t="inlineStr">{item}</c><c t="inlineStr">{item}</c></row></sheetData>"#
+    );
+    let (wb, _) = read_xlsx(&minimal(&body, &[], "", ""))?;
+    let sheet = wb.sheet(0).ok_or("no sheet")?;
+    let want = vec![("_x00".to_string(), true), ("41_".to_string(), false)];
+    for address in ["A1", "A2", "B2"] {
+        let cell = sheet.cell(at(address)).ok_or("no cell")?;
+        assert_eq!(cell.value, Value::text("_x0041_"), "{address}");
+        assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), want, "{address}");
+    }
     Ok(())
 }
 
@@ -307,5 +382,24 @@ fn equal_rich_strings_share_one_entry_of_the_string_table() -> Result<(), Box<dy
     let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
     assert!(sst.contains(r#"count="3" uniqueCount="1""#), "{sst}");
     assert_eq!(sst.matches("<si>").count(), 1, "{sst}");
+    Ok(())
+}
+
+#[test]
+fn a_run_keeps_the_scheme_link_only_in_the_body_face() -> Result<(), Box<dyn std::error::Error>> {
+    // The body face (Calibri, the default) links to the theme's minor font. A run renamed to another
+    // face keeps the `minor` flag its font was made with, but must not write the link, as a cell's
+    // font does not.
+    let mut wb = Workbook::new();
+    let mut cell = Cell::value(Value::text("ab"));
+    let renamed = Font { name: "Arial".into(), ..Font::default() };
+    cell.rich =
+        RichText::from_runs(vec![RichRun { text: "a".into(), font: Some(Font::default()) }, RichRun { text: "b".into(), font: Some(renamed) }]);
+    wb.sheet_mut(0).ok_or("no sheet")?.cells.set(at("A1"), cell);
+    let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
+    let props: Vec<&str> = sst.split("<rPr>").skip(1).map(|p| p.split("</rPr>").next().unwrap_or_default()).collect();
+    let [body, other] = props.as_slice() else { return Err(format!("two run fonts expected: {sst}").into()) };
+    assert!(body.contains(r#"<rFont val="Calibri"/>"#) && body.contains(r#"<scheme val="minor"/>"#), "{body}");
+    assert!(other.contains(r#"<rFont val="Arial"/>"#) && !other.contains("scheme"), "{other}");
     Ok(())
 }

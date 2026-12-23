@@ -2,12 +2,12 @@
 //! to, and the package parts the frames point to. The reader of the parent module reads each frame
 //! back to the same object, and a kind the file does not hold is left out, with a warning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, Image, Sheet};
+use gridcraft_model::{Anchor, Image, ObjKind, ShapeKind, Sheet};
 
 use super::Ctx;
 use super::chart;
@@ -39,19 +39,59 @@ pub(super) fn anchors(sheet: &Sheet) -> Vec<CellRef> {
     images.chain(sheet.charts.iter().map(|c| c.anchor.cell)).chain(sheet.shapes.iter().map(|s| s.anchor.cell)).collect()
 }
 
+/// The `draw:z-index` of each object of a sheet: its place in the sheet's order, back to front. It is
+/// built once per sheet, since a lookup per object would walk the whole order again.
+#[derive(Default)]
+pub(super) struct ZOrder(HashMap<(ObjKind, u32), usize>);
+
+impl ZOrder {
+    pub(super) fn of(sheet: &Sheet) -> ZOrder {
+        let mut places = HashMap::new();
+        for (at, (o, _)) in sheet.stacked().iter().enumerate() {
+            // The first place wins, as the first object of a kind and id is the one a lookup finds.
+            places.entry((o.kind, o.id)).or_insert(at);
+        }
+        ZOrder(places)
+    }
+
+    /// The place of the object `kind` `id`; 0 for an object the order does not hold.
+    fn get(&self, kind: ObjKind, id: u32) -> usize {
+        self.0.get(&(kind, id)).copied().unwrap_or(0)
+    }
+}
+
 /// The frames of the objects anchored in cell `addr`, in the order the sheet holds them.
 pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
+    let here = sheet.images.iter().any(|i| i.anchor.cell == addr)
+        || sheet.charts.iter().any(|c| c.anchor.cell == addr)
+        || sheet.shapes.iter().any(|s| s.anchor.cell == addr);
+    if !here {
+        return String::new();
+    }
+    // Each object keeps its place in the sheet's order, back to front, as its `draw:z-index`.
+    let order = Arc::clone(&ctx.z_order);
+    let z = |kind: ObjKind, id: u32| order.get(kind, id);
     let mut out = String::new();
     for image in sheet.images.iter().filter(|i| i.anchor.cell == addr) {
-        out.push_str(&picture(ctx, image));
+        out.push_str(&with_z_index(picture(ctx, image), z(ObjKind::Image, image.id)));
     }
     for chart in sheet.charts.iter().filter(|c| c.anchor.cell == addr) {
-        out.push_str(&chart::frame(ctx, chart));
+        out.push_str(&with_z_index(chart::frame(ctx, chart), z(ObjKind::Chart, chart.id)));
     }
     for drawn in sheet.shapes.iter().filter(|s| s.anchor.cell == addr) {
-        out.push_str(&shape::frame(ctx, drawn));
+        let kind = if drawn.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };
+        out.push_str(&with_z_index(shape::frame(ctx, drawn), z(kind, drawn.id)));
     }
     out
+}
+
+/// `frame`, one `draw:` element, with its `draw:z-index`: the attribute goes right after the element's name.
+/// A frame that is left out (an empty string) is kept empty.
+fn with_z_index(frame: String, z: usize) -> String {
+    match frame.find([' ', '>', '/']) {
+        Some(end) => format!("{} draw:z-index=\"{z}\"{}", &frame[..end], &frame[end..]),
+        None => frame,
+    }
 }
 
 /// The `draw:frame` of a picture. Its bytes are a package part named by their content, so a

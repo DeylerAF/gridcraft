@@ -14,6 +14,8 @@ use gridcraft_model::{
 };
 
 const CELL: &str = "table-cell";
+/// The family of the character styles that a `text:span` names.
+const SPAN: &str = "text";
 const TEXT: &str = "style:text-properties";
 const PARA: &str = "style:paragraph-properties";
 const CELL_PROPS: &str = "style:table-cell-properties";
@@ -29,6 +31,67 @@ impl CellStyles {
     /// automatic styles of `content`, an `office:document-content` holding only those.
     pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
         CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
+    }
+
+    /// The font of a run of a text cell in the text style `name` (a `text:span`'s), over `base`, the
+    /// cell's font: only the properties the style states change. A style that names a parent (a
+    /// character style of styles.xml, say) also takes what its parents state, the nearest first.
+    /// `None` when the document declares no such style.
+    pub(super) fn run_font(&self, base: &Font, name: &str) -> Option<Font> {
+        let chain = self.styles.chain(SPAN, name);
+        if chain.is_empty() {
+            return None;
+        }
+        let get = |key: &str| chain.iter().find_map(|s| s.properties.get(TEXT, key));
+        let mut font = base.clone();
+        match get("style:font-name").and_then(|n| self.styles.font(n)) {
+            Some(face) if !face.family.is_empty() => font.name = unquote(&face.family).to_string(),
+            _ => {
+                if let Some(family) = get("fo:font-family") {
+                    font.name = unquote(family).to_string();
+                }
+            }
+        }
+        if let Some(size) = get("fo:font-size").and_then(units::length_pt) {
+            font.size = size as f32;
+        }
+        if let Some(weight) = get("fo:font-weight") {
+            font.bold = weight == "bold" || weight.parse::<u32>().is_ok_and(|n| n >= 600);
+        }
+        if let Some(style) = get("fo:font-style") {
+            font.italic = matches!(style, "italic" | "oblique");
+        }
+        if let Some(underline) = get("style:text-underline-style") {
+            font.underline = match underline {
+                "solid" => Underline::Single,
+                "double" => Underline::Double,
+                _ => Underline::None,
+            };
+        }
+        if let Some(strike) = get("style:text-line-through-style") {
+            font.strike = strike != "none";
+        }
+        if let Some(c) = get("fo:color").and_then(units::rgb) {
+            font.color = Color::Rgb(c);
+        }
+        if let Some(position) = get("style:text-position") {
+            font.vert = if position.starts_with("super") {
+                VertAlign::Superscript
+            } else if position.starts_with("sub") {
+                VertAlign::Subscript
+            } else {
+                VertAlign::Baseline
+            };
+        }
+        Some(font)
+    }
+
+    /// The font of a cell with the cell style `name` (no name is the default style), the base of its runs.
+    pub(super) fn cell_font(&self, name: Option<&str>) -> Font {
+        match name {
+            Some(name) => self.map(name).font,
+            None => Font::default(),
+        }
     }
 
     /// The properties of a style of `family` (`graphic` or `paragraph`) with `name`; no name is the

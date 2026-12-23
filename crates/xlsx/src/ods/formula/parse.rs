@@ -161,11 +161,17 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// A function call, a defined name, or a logical constant.
+    /// A function call, a defined name, or a logical constant. OpenFormula writes the constants as
+    /// `TRUE()` and `FALSE()`, so a call of those with no arguments is the constant too.
     fn name(&mut self, name: String) -> Result<Expr, Refused> {
         if self.eat(&Tok::Open) {
             let args = self.args()?;
-            return Ok(Expr::Call(function_name(&name), args));
+            let call = function_name(&name);
+            return Ok(match call.as_str() {
+                "TRUE" if args.is_empty() => Expr::Bool(true),
+                "FALSE" if args.is_empty() => Expr::Bool(false),
+                _ => Expr::Call(call, args),
+            });
         }
         Ok(match name.to_ascii_uppercase().as_str() {
             "TRUE" => Expr::Bool(true),

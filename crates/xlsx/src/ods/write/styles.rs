@@ -56,6 +56,13 @@ impl Autos {
         name
     }
 
+    /// The name of the automatic text style of a run of rich text in `font`: its face, size, emphasis, colour
+    /// and position, as a span of a cell's text states them.
+    pub(super) fn run(&mut self, font: &Font) -> String {
+        let body = text_props(font, &mut self.fonts);
+        self.style("text", "", "", &body)
+    }
+
     /// The name of the automatic style of cell style `id` (its font, fill, borders, alignment,
     /// protection and number format), or `None` for the default style, which the document declares.
     pub(super) fn cell(&mut self, wb: &Workbook, id: StyleId, losses: &mut Losses) -> String {
@@ -160,7 +167,13 @@ fn fill_props(style: &Style, losses: &mut Losses) -> String {
     if fill.pattern != PatternType::None && fill.pattern != PatternType::Solid {
         losses.fills += 1;
     }
-    match (fill.pattern, fill.fg) {
+    // A gradient is written as its first colour, a solid background; the gradient itself is not written.
+    let gradient = fill.gradient.as_deref().filter(|g| g.stops.len() >= 2);
+    if gradient.is_some() {
+        losses.features.insert("gradient fills");
+    }
+    let colour = gradient.filter(|_| fill.pattern == PatternType::Solid).map_or(fill.fg, |g| g.first_color());
+    match (fill.pattern, colour) {
         (PatternType::None, _) => " fo:background-color=\"transparent\"".into(),
         (_, Color::Rgb(c)) => format!(" fo:background-color=\"#{c:06x}\""),
         _ => " fo:background-color=\"transparent\"".into(),

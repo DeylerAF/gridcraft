@@ -97,15 +97,36 @@ pub(super) fn count(el: &El, name: &str) -> Result<u32, IoError> {
 /// paragraph; `text:s` spaces are kept as written; `text:tab` and `text:line-break` expand.
 /// Returns the text and the number of paragraphs. Annotations are left out.
 pub(super) fn displayed_text(el: &El, max: usize) -> Result<(String, usize), IoError> {
-    let mut out = Text { value: String::new(), paragraphs: 0, max, pending: false, at_start: true };
+    let (value, paragraphs, _) = displayed_runs(el, max)?;
+    Ok((value, paragraphs))
+}
+
+/// [`displayed_text`] with its runs: the text of each stretch written in one style, in order. A stretch is in
+/// the style of the `text:span` (with a `text:style-name`) it is written in, and `None` outside any such span.
+pub(super) fn displayed_runs(el: &El, max: usize) -> Result<(String, usize, Vec<(Option<String>, String)>), IoError> {
+    let mut out =
+        Text { value: String::new(), paragraphs: 0, max, pending: false, at_start: true, style: None, pending_style: None, starts: Vec::new() };
     out.inline(el)?;
-    Ok((out.value, out.paragraphs))
+    let mut runs = Vec::with_capacity(out.starts.len());
+    for (i, (style, start)) in out.starts.iter().enumerate() {
+        let end = out.starts.get(i + 1).map_or(out.value.len(), |next| next.1);
+        if end > *start {
+            runs.push((style.clone(), out.value[*start..end].to_string()));
+        }
+    }
+    Ok((out.value, out.paragraphs, runs))
 }
 
 struct Text {
     value: String,
     paragraphs: usize,
     max: usize,
+    /// The style name of the span being read (`None` outside a styled span).
+    style: Option<String>,
+    /// The style the pending white space was seen in: a space before a span is written in the text around it.
+    pending_style: Option<String>,
+    /// Each stretch of the text that starts in one style: the style, and where it starts in `value`.
+    starts: Vec<(Option<String>, usize)>,
     /// White space seen in the XML and not yet written. It becomes one space before the next
     /// character, unless nothing has been written in the paragraph yet.
     pending: bool,
@@ -120,7 +141,9 @@ impl Text {
             return Ok(());
         }
         if self.pending && !self.at_start {
+            let outer = std::mem::replace(&mut self.style, self.pending_style.clone());
             self.raw(" ")?;
+            self.style = outer;
         }
         self.pending = false;
         self.raw(s)?;
@@ -131,6 +154,9 @@ impl Text {
     fn raw(&mut self, s: &str) -> Result<(), IoError> {
         if self.value.len().saturating_add(s.len()) > self.max {
             return Err(IoError::TooLarge(format!("an ODS cell's text is longer than {} bytes", self.max)));
+        }
+        if self.starts.last().is_none_or(|(style, _)| *style != self.style) {
+            self.starts.push((self.style.clone(), self.value.len()));
         }
         self.value.push_str(s);
         Ok(())
@@ -143,6 +169,9 @@ impl Text {
                 Node::Text(t) | Node::CData(t) => {
                     for c in t.chars() {
                         if matches!(c, ' ' | '\t' | '\r' | '\n') {
+                            if !self.pending {
+                                self.pending_style = self.style.clone();
+                            }
                             self.pending = true;
                         } else {
                             let mut buf = [0u8; 4];
@@ -174,6 +203,14 @@ impl Text {
                         self.write(&" ".repeat(n))?;
                     }
                     "text:tab" => self.write("\t")?,
+                    "text:span" => {
+                        let outer = self.style.clone();
+                        if let Some(name) = child.attr("text:style-name") {
+                            self.style = Some(name.to_string());
+                        }
+                        self.inline(child)?;
+                        self.style = outer;
+                    }
                     "text:line-break" => {
                         self.pending = false;
                         self.raw("\n")?;

@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use craft_xlsx::TextRun;
 use craft_xml::is_xml_char;
-use gridcraft_model::{RichRun, RichText};
+use gridcraft_model::{Font, RichRun, RichText};
 
 use crate::styles::{model_font, read_font, run_props_xml};
-use crate::xml::{El, decode_xstring, esc};
+use crate::xml::{self, El, decode_xstring, esc};
 
 /// The rich text of a shared string item read from XML, for the text the cell shows (`text`, the
 /// item's [`rich_text`](crate::xml::rich_text)). `None` unless a run has an `rPr` (a run without one
@@ -19,17 +19,20 @@ pub(crate) fn from_item(si: &El, text: &str, palette: &[u32]) -> Option<Arc<Rich
     if !si.kids("r").any(|r| r.child("rPr").is_some()) {
         return None;
     }
-    let mut runs = Vec::new();
+    // The fonts of the `<t>` elements, in the order they are decoded in (see `decode_each_t`).
+    let mut fonts: Vec<Option<Font>> = Vec::new();
     for c in &si.children {
         match c.name.as_str() {
-            "t" => runs.push(RichRun { text: decode_xstring(&c.text), font: None }),
+            "t" => fonts.push(None),
             "r" => {
                 let font = c.child("rPr").map(|p| read_font(p, palette));
-                runs.extend(c.kids("t").map(|t| RichRun { text: decode_xstring(&t.text), font: font.clone() }));
+                fonts.extend(c.kids("t").map(|_| font.clone()));
             }
             _ => {}
         }
     }
+    let raws: Vec<&str> = xml::t_elements(si).into_iter().map(|t| t.text.as_str()).collect();
+    let runs = xml::decode_each_t(&raws).into_iter().zip(fonts).map(|(text, font)| RichRun { text, font }).collect();
     joined_to(runs, text)
 }
 
@@ -52,7 +55,8 @@ fn joined_to(runs: Vec<RichRun>, text: &str) -> Option<Arc<RichText>> {
 /// The `<r>` runs of a rich text, for the body of a shared string item. `None` when the runs would
 /// not read back as the same text: each run must read as its own text (the reader's reading), and
 /// the runs as one joined text too, so a reader that decodes the whole item reads the same text.
-pub(crate) fn runs_xml(rich: &RichText) -> Option<String> {
+/// `minor_font` is the workbook's body font, which a run's scheme link needs (see [`run_props_xml`]).
+pub(crate) fn runs_xml(rich: &RichText, minor_font: &str) -> Option<String> {
     let text: Vec<char> = rich.runs.iter().flat_map(|r| r.text.chars()).collect();
     let mut out = String::new();
     let mut raw = String::new();
@@ -67,7 +71,7 @@ pub(crate) fn runs_xml(rich: &RichText) -> Option<String> {
         raw.push_str(&encoded);
         out.push_str("<r>");
         if let Some(font) = &run.font {
-            out.push_str(&run_props_xml(font));
+            out.push_str(&run_props_xml(font, minor_font));
         }
         out.push_str("<t xml:space=\"preserve\">");
         out.push_str(&esc(&encoded));
