@@ -10,6 +10,7 @@ use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings
 
 use super::formula;
 use super::numfmt::ValueKind;
+use super::objects;
 use super::text::paragraphs;
 use super::{Ctx, Losses};
 
@@ -130,6 +131,10 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u3
     for addr in sheet.comments.keys().chain(sheet.hyperlinks.keys()) {
         rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: sheet.cells.get(*addr), rows: 1, cols: 1 });
     }
+    // An object sits in the cell it is anchored to, which needs its element even when it is empty.
+    for addr in objects::anchors(sheet) {
+        rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: sheet.cells.get(addr), rows: 1, cols: 1 });
+    }
     let mut budget = MAX_COVERED;
     for merge in &sheet.merges {
         let (r, c) = (merge.end.row - merge.start.row + 1, merge.end.col - merge.start.col + 1);
@@ -149,6 +154,10 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u3
                 rows.entry(row).or_default().insert(col, slot);
             }
         }
+    }
+    // A covered cell holds no element, so an object anchored under a merge is left out.
+    if objects::anchors(sheet).iter().any(|a| matches!(rows.get(&a.row).and_then(|r| r.get(&a.col)), Some(Slot::Covered))) {
+        ctx.losses.features.insert("objects under merged cells");
     }
     rows
 }
@@ -373,6 +382,11 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
         (false, _) => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.dropped_chars),
         (true, None) => {}
     }
+    let frames = objects::frames(ctx, sheet, addr);
+    if !frames.is_empty() {
+        inner.push_str(&frames);
+        plain = false;
+    }
     let xml = if inner.is_empty() { format!("<table:table-cell{attrs}/>") } else { format!("<table:table-cell{attrs}>{inner}</table:table-cell>") };
     (xml, plain)
 }
@@ -507,7 +521,7 @@ fn pt(px: f32) -> String {
 pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
         (!sheet.charts.is_empty(), "charts"),
-        (!sheet.images.is_empty() || !sheet.cell_pictures.is_empty(), "pictures"),
+        (!sheet.cell_pictures.is_empty(), "pictures in cells"),
         (!sheet.shapes.is_empty(), "shapes"),
         (!sheet.sparklines.is_empty(), "sparklines"),
         (!sheet.pivots.is_empty(), "PivotTables"),

@@ -9,6 +9,7 @@
 mod content;
 mod formula;
 mod numfmt;
+mod objects;
 mod styles;
 mod text;
 
@@ -32,6 +33,8 @@ pub(super) struct Ctx<'a> {
     text: &'a dyn Fn(&Sheet, CellRef) -> String,
     autos: styles::Autos,
     losses: Losses,
+    /// The package parts of the pictures, charts and shapes.
+    parts: objects::Parts,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -58,7 +61,7 @@ pub fn write_ods(wb: &Workbook) -> Result<Vec<u8>, IoError> {
 /// The workbook as the bytes of an `.ods` file, with the text of each cell taken from `text`
 /// (the program's display), and the warnings naming what the file does not hold.
 pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String) -> Result<(Vec<u8>, Vec<String>), IoError> {
-    let mut ctx = Ctx { wb, text, autos: styles::Autos::default(), losses: Losses::default() };
+    let mut ctx = Ctx { wb, text, autos: styles::Autos::default(), losses: Losses::default(), parts: objects::Parts::default() };
     let mut body = content::named_expressions(&mut ctx, wb, |n| n.scope.is_none());
     for (index, sheet) in wb.sheets.iter().enumerate() {
         content::sheet_losses(sheet, &mut ctx.losses);
@@ -69,6 +72,9 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     pkg.file("styles.xml", "text/xml", styles_xml().as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta_xml(wb).as_bytes());
+    for (path, (media, data)) in &ctx.parts.pictures {
+        pkg.stored(path, media, data.as_slice());
+    }
     let bytes = pkg.finish().map_err(map_odf)?;
     Ok((bytes, warnings(&ctx.losses)))
 }
