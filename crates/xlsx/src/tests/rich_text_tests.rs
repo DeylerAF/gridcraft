@@ -178,6 +178,38 @@ fn bold_of_runs(runs: &[RichRun]) -> Vec<(String, bool)> {
     runs.iter().map(|r| (r.text.clone(), r.font.as_ref().is_some_and(|f| f.bold))).collect()
 }
 
+/// Saves a cell with `text` and the `(text, bold)` runs, reads the file back, and returns the
+/// cell's value and its runs as read.
+fn save_and_read_runs(text: &str, parts: &[(&str, bool)]) -> Result<(Value, Option<Vec<(String, bool)>>), Box<dyn std::error::Error>> {
+    let mut wb = Workbook::new();
+    let mut cell = Cell::value(Value::text(text));
+    cell.rich = RichText::from_runs(parts.iter().map(|(t, b)| RichRun { text: t.to_string(), font: b.then(bold).flatten() }).collect());
+    wb.sheet_mut(0).ok_or("no sheet")?.cells.set(at("A1"), cell);
+    let (back, _) = read_xlsx(&write_xlsx(&wb)?)?;
+    let cell = back.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    Ok((cell.value.clone(), cell.rich_runs().map(bold_of_runs)))
+}
+
+#[test]
+fn an_escape_split_by_a_run_boundary_keeps_its_runs_on_save() -> Result<(), Box<dyn std::error::Error>> {
+    // Each case has an escape, or text that looks like one, across a run boundary (`_x0041_`, or
+    // `_xE0F1` followed by an escaped CR): the file must spell it so that each run reads back as its
+    // own text, and the runs keep their formats.
+    let cases: [(&str, &[(&str, bool)]); 4] = [
+        ("_x0041_", &[("_x00", true), ("41_", false)]),
+        ("a_x0041_b", &[("a_x0", false), ("041_", true), ("b", false)]),
+        ("_x0041_", &[("_", true), ("x00", false), ("41_", true)]),
+        ("_xE0F1\rDF", &[("_xE0", true), ("F1\r", false), ("DF", true)]),
+    ];
+    for (text, parts) in cases {
+        let (value, runs) = save_and_read_runs(text, parts)?;
+        assert_eq!(value, Value::text(text), "{parts:?}");
+        let want: Vec<(String, bool)> = parts.iter().map(|(t, b)| (t.to_string(), *b)).collect();
+        assert_eq!(runs.as_deref(), Some(want.as_slice()), "{text:?} split as {parts:?}");
+    }
+    Ok(())
+}
+
 /// A table with one column per name, over `range`.
 fn table(columns: &[&str], range: &str) -> Table {
     Table {
