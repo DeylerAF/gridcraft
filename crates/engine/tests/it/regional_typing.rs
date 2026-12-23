@@ -474,3 +474,32 @@ fn an_explicit_usd_default_currency_is_kept_when_a_region_is_chosen() {
     assert_eq!(snapshot(&regional, "A1").2, snapshot(&plain, "A1").2, "Currency keeps the chosen USD");
     assert_eq!(snapshot(&regional, "A2").2, snapshot(&plain, "A2").2, "Accounting keeps the chosen USD");
 }
+
+/// The value of the first cell-is rule on the active sheet, as the file keeps it.
+fn cell_is_value(s: &Session) -> Option<String> {
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    sh.cond_formats.iter().find_map(|c| match &c.rule {
+        CfRule::CellIs { a, .. } => Some(a.clone()),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_conditional_format_bound_given_as_a_formula_reads_in_the_region() {
+    let mut regional = session("es-ES");
+    regional
+        .execute(
+            "home.conditionalFormat",
+            json!({"range": "A1:A3", "rule": {"type": "cellIs", "operator": "greater", "value": "=ROUND(C1;2)", "preset": "lightRedFill", "regional": true}}),
+        )
+        .unwrap();
+    let mut en = session("en-US");
+    en.execute(
+        "home.conditionalFormat",
+        json!({"range": "A1:A3", "rule": {"type": "cellIs", "operator": "greater", "value": "=ROUND(C1,2)", "preset": "lightRedFill"}}),
+    )
+    .unwrap();
+    assert_eq!(cell_is_value(&regional).as_deref(), Some("ROUND(C1,2)"), "the bound is stored in the file's en-US syntax");
+    assert_eq!(cell_is_value(&regional), cell_is_value(&en));
+}

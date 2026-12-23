@@ -223,6 +223,16 @@ fn regional_stop(stop: &Json, sys: gridcraft_core::date::DateSystem, region: &gr
     Ok(out)
 }
 
+/// A cell-is value typed in `region`. A formula (`=ROUND(C1;2)`) is read in the region's syntax and
+/// keeps its `=`, which is how the rule tells a formula from text; anything else is a number, date
+/// or time, or text kept as typed.
+fn regional_value(text: &str, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> Result<String> {
+    if text.trim_start().starts_with('=') {
+        return Ok(format!("={}", crate::cmd::edit::canonical_formula(text, region)?));
+    }
+    Ok(crate::cmd::edit::canonical_input(text, sys, region))
+}
+
 /// The rule with the values of a `regional: true` rule read in the session's region: `value`,
 /// `value2`, `formula`, colour-scale `stops` and data-bar `min`/`max` become the en-US text or
 /// numbers the file keeps. A rule without the flag is returned unchanged.
@@ -236,7 +246,7 @@ fn regional_rule(s: &Session, rule: &Json) -> Result<Json> {
     if let Some(o) = out.as_object_mut() {
         for key in ["value", "value2"] {
             if let Some(text) = rule.get(key).and_then(Json::as_str) {
-                o.insert(key.into(), Json::String(crate::cmd::edit::canonical_input(text, sys, region)));
+                o.insert(key.into(), Json::String(regional_value(text, sys, region)?));
             }
         }
         if let Some(text) = rule.get("formula").and_then(Json::as_str) {
