@@ -14,6 +14,8 @@ use gridcraft_model::{
 };
 
 const CELL: &str = "table-cell";
+/// The family of the character styles that a `text:span` names.
+const SPAN: &str = "text";
 const TEXT: &str = "style:text-properties";
 const PARA: &str = "style:paragraph-properties";
 const CELL_PROPS: &str = "style:table-cell-properties";
@@ -22,22 +24,25 @@ const CELL_PROPS: &str = "style:table-cell-properties";
 pub(super) struct CellStyles {
     styles: Styles,
     cache: HashMap<String, StyleId>,
-    /// The `style:text-properties` of each automatic text style (a span's style) of the content, by name.
-    spans: HashMap<String, Vec<(String, String)>>,
 }
 
 impl CellStyles {
     /// The document's styles: `styles.xml` when there is one, and the font declarations and
     /// automatic styles of `content`, an `office:document-content` holding only those.
     pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
-        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new(), spans: Self::span_styles(content) }
+        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
     }
 
-    /// The font of a run of a text cell in the automatic text style `name` (a `text:span`'s), over `base`, the
-    /// cell's font: only the properties the style states change. `None` when the content declares no such style.
+    /// The font of a run of a text cell in the text style `name` (a `text:span`'s), over `base`, the
+    /// cell's font: only the properties the style states change. A style that names a parent (a
+    /// character style of styles.xml, say) also takes what its parents state, the nearest first.
+    /// `None` when the document declares no such style.
     pub(super) fn run_font(&self, base: &Font, name: &str) -> Option<Font> {
-        let props = self.spans.get(name)?;
-        let get = |key: &str| props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let chain = self.styles.chain(SPAN, name);
+        if chain.is_empty() {
+            return None;
+        }
+        let get = |key: &str| chain.iter().find_map(|s| s.properties.get(TEXT, key));
         let mut font = base.clone();
         match get("style:font-name").and_then(|n| self.styles.font(n)) {
             Some(face) if !face.family.is_empty() => font.name = unquote(&face.family).to_string(),
@@ -148,21 +153,6 @@ impl CellStyles {
             Some(p) if p.starts_with("sub") => VertAlign::Subscript,
             _ => VertAlign::Baseline,
         };
-    }
-
-    /// The `style:text-properties` of each automatic style of the text family in `content`, by name.
-    fn span_styles(content: &El) -> HashMap<String, Vec<(String, String)>> {
-        let mut spans = HashMap::new();
-        for auto in content.elements().filter(|e| e.name == "office:automatic-styles") {
-            for style in auto.elements().filter(|e| e.name == "style:style" && e.attr("style:family") == Some("text")) {
-                let (Some(name), Some(props)) = (style.attr("style:name"), style.elements().find(|e| e.name == "style:text-properties")) else {
-                    continue;
-                };
-                let attrs = props.attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                spans.insert(name.to_string(), attrs);
-            }
-        }
-        spans
     }
 
     /// The width in pixels of the column style `name` (a size of none is the default width).

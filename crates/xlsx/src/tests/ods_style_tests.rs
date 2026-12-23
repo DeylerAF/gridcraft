@@ -222,3 +222,20 @@ fn a_span_changes_only_what_its_style_states() {
     assert_eq!((runs[0].text.as_str(), runs[0].font.clone()), ("Plain ", None), "the text before the span is the cell's font");
     assert_eq!((runs[1].text.as_str(), runs[1].font.clone()), ("bold", Some(bold)));
 }
+
+/// A span whose style names a parent character style of styles.xml inherits what the parent states,
+/// as LibreOffice writes such spans; the nearest style that states a property wins, so a span that
+/// states its own weight keeps it.
+#[test]
+fn a_span_inherits_what_its_parent_style_states() {
+    let common = r##"<style:style style:name="Strong_20_Emphasis" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>"##;
+    let automatic = r##"<style:style style:name="T1" style:family="text" style:parent-style-name="Strong_20_Emphasis"/><style:style style:name="T2" style:family="text" style:parent-style-name="Strong_20_Emphasis"><style:text-properties fo:font-weight="normal"/></style:style>"##;
+    let cell = r##"<table:table-cell office:value-type="string"><text:p>plain <text:span text:style-name="T1">bold</text:span> <text:span text:style-name="T2">not</text:span></text:p></table:table-cell>"##;
+    let bytes = package("", automatic, &one_row(cell), Some(common));
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let read = wb.sheets[0].cell(CellRef::new(0, 0)).expect("the cell");
+    let runs = read.rich_runs().expect("the bold span is a run of its own");
+    let bold = |r: &gridcraft_model::RichRun| r.font.as_ref().is_some_and(|f| f.bold);
+    let got: Vec<(&str, bool)> = runs.iter().map(|r| (r.text.as_str(), bold(r))).collect();
+    assert_eq!(got, [("plain ", false), ("bold", true), (" not", false)], "{runs:?}");
+}
