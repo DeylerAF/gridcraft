@@ -39,6 +39,10 @@ pub(super) enum Tok {
     Bang,
     /// `~`: union.
     Tilde,
+    /// `:` between two references, outside brackets: the range of two parts (`[.A1]:[.B2]`).
+    Colon,
+    /// `@`: implicit intersection.
+    At,
 }
 
 /// The characters an error literal is made of (`#DIV/0!`, `#N/A`, `#NAME?`).
@@ -97,6 +101,8 @@ pub(super) fn tokenize(src: &str) -> Option<Vec<Tok>> {
             '>' => (Some(Tok::Gt), 1),
             '!' => (Some(Tok::Bang), 1),
             '~' => (Some(Tok::Tilde), 1),
+            ':' => (Some(Tok::Colon), 1),
+            '@' => (Some(Tok::At), 1),
             _ => return None,
         };
         out.extend(tok);

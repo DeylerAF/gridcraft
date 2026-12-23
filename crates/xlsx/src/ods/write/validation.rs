@@ -13,7 +13,7 @@ use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{CfOperator, ErrorStyle, Sheet, Validation, ValidationKind, Workbook};
 
 use super::Ctx;
-use super::formula::{formula_text, unknown_functions};
+use super::formula::{formula_text_unplaced, unknown_functions};
 use super::text::inline_text;
 
 /// The most blank cells the validations of one sheet are written on. A rule over a whole column
@@ -185,7 +185,7 @@ fn restriction(v: &Validation) -> Option<String> {
 /// spelling is `None`.
 fn body(a1: &str) -> Option<String> {
     let expr = gridcraft_formula::parse(a1.trim()).ok()?;
-    formula_text(&expr).ok()?.strip_prefix("of:=").map(str::to_string)
+    formula_text_unplaced(&expr).ok()?.strip_prefix("of:=").map(str::to_string)
 }
 
 /// The validation name of each position of sheet `index` that carries one: the cells that hold

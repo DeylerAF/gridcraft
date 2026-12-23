@@ -1,13 +1,15 @@
 //! Formulas written as OpenFormula (`of:=SUM([.A1:.A3];[.B1])`), the inverse of the reader in
 //! [`super::super::formula`]: the engine's expression tree printed with the OpenFormula spelling
-//! of each part. A formula with a part OpenFormula has no spelling for is not written; its cell
-//! keeps its value.
+//! of each part. A structured reference is written as the cells it names, as LibreOffice saves
+//! it. A formula with a part OpenFormula has no spelling for is not written; its cell keeps its
+//! value.
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use gridcraft_core::CellRef;
-use gridcraft_formula::{Anchor, BinOp, Dialect, Expr, RefKind, Reference, SheetSel, UnOp};
+use gridcraft_formula::{Anchor, BinOp, Dialect, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
+use gridcraft_model::Workbook;
 
 /// The Excel 2010+ functions LibreOffice reads only under the `COM.MICROSOFT.` prefix, which is how it
 /// writes them. A call with no arguments is `#NAME?` without the prefix and known with it (probed with
@@ -164,6 +166,10 @@ pub(super) struct OpenFormula;
 
 impl Dialect for OpenFormula {
     fn reference(&self, s: &mut String, r: &Reference, sep: &str) {
+        if let SheetSel::Span(first, last) = &r.sheet {
+            push_span(s, first, last, &r.kind, sep);
+            return;
+        }
         s.push('[');
         match &r.sheet {
             SheetSel::Named(name) => {
@@ -171,7 +177,7 @@ impl Dialect for OpenFormula {
                 push_sheet(s, name);
                 s.push('.');
             }
-            // A span of sheets is refused before printing (see `refusal`); print the current sheet.
+            // A span of sheets was handled above; the current sheet has no name in the reference.
             SheetSel::Current | SheetSel::Span(..) => s.push('.'),
         }
         match &r.kind {
@@ -238,12 +244,61 @@ impl Dialect for OpenFormula {
     }
 }
 
-/// The OpenFormula text of `expr`, with its `of:=` prefix, or the reason it has no spelling.
-pub(super) fn formula_text(expr: &Expr) -> Result<String, &'static str> {
+/// The OpenFormula text of `expr`, with its `of:=` prefix, or the reason it has no spelling. The
+/// formula stands at `place` (the sheet's index and the cell's address); a defined name has none
+/// (`None`), so its structured references must name a table.
+pub(super) fn formula_text(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &Expr) -> Result<String, &'static str> {
+    let resolved = resolve_structs(wb, place, expr);
+    if let Some(why) = refusal(&resolved) {
+        return Err(why);
+    }
+    Ok(format!("of:={}", gridcraft_formula::print_with(&resolved, &OpenFormula)))
+}
+
+/// The OpenFormula text of an expression that stands in no cell of a workbook, such as a validation's
+/// condition: a structured reference has nothing to resolve against there, so it is refused (Excel
+/// does not take one in a validation either).
+pub(super) fn formula_text_unplaced(expr: &Expr) -> Result<String, &'static str> {
     if let Some(why) = refusal(expr) {
         return Err(why);
     }
     Ok(format!("of:={}", gridcraft_formula::print_with(expr, &OpenFormula)))
+}
+
+/// `expr` with each structured reference replaced by the reference of the cells it names. One that
+/// names nothing stays as it is, and [`refusal`] names it.
+fn resolve_structs<'a>(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &'a Expr) -> Cow<'a, Expr> {
+    let mut found = false;
+    expr.walk(&mut |e| found |= matches!(e, Expr::Struct(_)));
+    if !found {
+        return Cow::Borrowed(expr);
+    }
+    Cow::Owned(expr.clone().map(&mut |e| {
+        let resolved = match &e {
+            Expr::Struct(s) => resolved_struct(wb, place, s),
+            _ => None,
+        };
+        resolved.unwrap_or(e)
+    }))
+}
+
+/// The reference a structured reference names, or `None` when it names nothing. An unqualified
+/// one (`[@Col]`) needs the cell it stands in, so it names nothing in a defined name.
+fn resolved_struct(wb: &Workbook, place: Option<(usize, CellRef)>, s: &StructRef) -> Option<Expr> {
+    let (sheet, at) = match place {
+        Some(p) => p,
+        None if s.table.is_empty() => return None,
+        None => (0, CellRef::new(0, 0)),
+    };
+    let area = gridcraft_model::table_refs::resolve_struct(wb, sheet, at, s).ok()?;
+    let name = wb.sheet(area.sheet)?.name.clone();
+    // The way LibreOffice saves them: a row of the table keeps its column and moves with the row,
+    // and a whole column, or any block, is absolute.
+    let row_abs = !s.specifiers.contains(&StructItem::ThisRow);
+    let anchor = |c: CellRef| Anchor { row: c.row, col: c.col, row_abs, col_abs: true };
+    let range = area.range;
+    let kind = if range.is_single() { RefKind::Cell(anchor(range.start)) } else { RefKind::Range(anchor(range.start), anchor(range.end)) };
+    Some(Expr::Ref(Reference { sheet: SheetSel::Named(name), kind }))
 }
 
 /// The OpenFormula text of a reference target such as `Sheet2!A1` (a hyperlink's location), without
@@ -257,7 +312,8 @@ pub(super) fn location(expr: &Expr) -> Option<String> {
     Some(inner.strip_prefix('$').unwrap_or(inner).to_string())
 }
 
-/// Why a formula has no OpenFormula spelling: a part that the file cannot hold.
+/// Why a formula has no OpenFormula spelling: a part that the file cannot hold. LibreOffice reads
+/// neither a call of a value, nor the spill (`A1#`) and trim (`A1.:B2`) operators, so those stay out.
 pub(super) fn refusal(expr: &Expr) -> Option<&'static str> {
     let mut why = None;
     expr.walk(&mut |e| {
@@ -267,13 +323,46 @@ pub(super) fn refusal(expr: &Expr) -> Option<&'static str> {
         why = match e {
             Expr::Struct(_) => Some("structured references"),
             Expr::Invoke(..) => Some("calls of a value"),
-            Expr::Unary(UnOp::At | UnOp::Spill | UnOp::Trim(_), _) => Some("dynamic array operators"),
-            Expr::Binary(BinOp::Range, ..) => Some("ranges built from parts"),
-            Expr::Ref(r) if matches!(r.sheet, SheetSel::Span(..)) => Some("ranges across sheets"),
+            Expr::Unary(UnOp::Spill, _) => Some("spill ranges"),
+            Expr::Unary(UnOp::Trim(_), _) => Some("trimmed ranges"),
+            Expr::Binary(BinOp::Range, a, b) if !is_reference(a) || !is_reference(b) => Some("ranges built from parts"),
+            Expr::Ref(r) if matches!((&r.sheet, &r.kind), (SheetSel::Span(..), RefKind::Rows(..) | RefKind::Cols(..))) => {
+                Some("ranges across sheets")
+            }
             _ => None,
         };
     });
     why
+}
+
+/// A reference, or a range of references: what the range operator may join in OpenFormula.
+fn is_reference(e: &Expr) -> bool {
+    match e {
+        Expr::Ref(_) => true,
+        Expr::Binary(BinOp::Range, a, b) => is_reference(a) && is_reference(b),
+        _ => false,
+    }
+}
+
+/// A span of sheets over cells, `[$First.A1:$Last.B2]`: each end names its sheet. Row and column
+/// spans are refused before printing (see [`refusal`]), so nothing is written for them.
+fn push_span(s: &mut String, first: &str, last: &str, kind: &RefKind, sep: &str) {
+    let (a, b) = match kind {
+        RefKind::Cell(a) => (a, a),
+        RefKind::Range(a, b) => (a, b),
+        RefKind::Rows(..) | RefKind::Cols(..) => return,
+    };
+    s.push('[');
+    s.push('$');
+    push_sheet(s, first);
+    s.push('.');
+    push_anchor(s, a);
+    s.push_str(sep);
+    s.push('$');
+    push_sheet(s, last);
+    s.push('.');
+    push_anchor(s, b);
+    s.push(']');
 }
 
 /// A sheet name in OpenFormula: bare when it is a plain word, else in single quotes with the

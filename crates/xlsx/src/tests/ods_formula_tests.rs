@@ -101,3 +101,12 @@ fn hostile_formulas_are_refused_not_expanded() {
     let wide = format!("of:={{{}}}", (0..300).map(|_| "1").collect::<Vec<_>>().join(";"));
     assert!(engine(&wide).is_ok() || engine(&wide) == Err(Refused::Syntax), "a wide array is read or refused, never a panic");
 }
+
+#[test]
+fn implicit_intersection_and_the_range_of_two_references_read() {
+    // LibreOffice writes `@` for implicit intersection and reads a range built from two references.
+    assert_eq!(engine("of:=@[.A1:.A3]").unwrap(), "@A1:A3");
+    assert_eq!(engine("of:=[.A1]:[.A3]").unwrap(), "A1:A3");
+    assert_eq!(engine("of:=SUM([.A1]:[.A3];1)").unwrap(), "SUM(A1:A3,1)");
+    assert!(engine("of:=[.A1]:1").is_err(), "a range of a reference and a number has no meaning");
+}

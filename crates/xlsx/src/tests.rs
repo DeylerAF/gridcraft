@@ -33,6 +33,7 @@ mod multilevel_category_roundtrip;
 mod note_box;
 mod ods_encrypted_tests;
 mod ods_everything_tests;
+mod ods_filter_tests;
 mod ods_formula_tests;
 mod ods_indent_cursor_tests;
 mod ods_line_tests;

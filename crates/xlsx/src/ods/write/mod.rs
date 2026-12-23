@@ -49,6 +49,8 @@ pub(super) struct Ctx<'a> {
     parts: objects::Parts,
     /// The `draw:z-index` of each object of the sheet being written (see `objects::ZOrder`).
     z_order: Arc<objects::ZOrder>,
+    /// The index of the sheet being written, which its formulas stand in.
+    sheet: usize,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -86,6 +88,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         cell_validation: BTreeMap::new(),
         parts: objects::Parts::default(),
         z_order: Arc::default(),
+        sheet: 0,
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);
