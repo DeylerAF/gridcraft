@@ -70,7 +70,7 @@ pub enum Tok {
 impl Tok {
     /// Whether the token shows fixed text: a literal, a currency symbol or a blank. Fraction
     /// layout and blanking treat these alike.
-    pub(crate) fn is_literal(&self) -> bool {
+    pub fn is_literal(&self) -> bool {
         matches!(self, Tok::Lit(_) | Tok::Symbol { .. } | Tok::Blank(_))
     }
 
