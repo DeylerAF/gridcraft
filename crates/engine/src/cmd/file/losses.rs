@@ -163,14 +163,19 @@ pub(super) fn reported(s: &mut Session, id: &str, p: &Json, save: fn(&mut Sessio
     with_warnings(save(s, p)?, losses)
 }
 
-/// [`reported`] for `file.saveBytes`, whose format is named instead of a path.
+/// [`reported`] for `file.saveBytes`, whose format is named instead of a path. An .ods save encodes the
+/// workbook once: the writer's warnings come back with the save's result, and only what the file it read
+/// left out is added after them, each once (the same list [`ods_losses`] gives for the workbook).
 pub(super) fn reported_bytes(s: &mut Session, p: &Json, save: fn(&mut Session, &Json) -> Result<Json>) -> Result<Json> {
     let name = format!("Book.{}", str_param(p, "format").unwrap_or("xlsx"));
     let kind = FileKind::from_path(&name);
-    let losses = {
-        let d = s.doc()?;
-        if kind == Some(FileKind::Ods) { ods_losses(d, &d.wb) } else { format_losses(&d.wb, kind) }
-    };
+    if kind == Some(FileKind::Ods) {
+        // Read before the save: it leaves the read losses as they are, but they are the document's
+        // until a save to the file itself writes it.
+        let ods = s.doc()?.ods_read_losses.clone();
+        return with_warnings(save(s, p)?, SaveLosses { ods, ..SaveLosses::default() });
+    }
+    let losses = format_losses(&s.doc()?.wb, kind);
     with_warnings(save(s, p)?, losses)
 }
 
