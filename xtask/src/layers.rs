@@ -64,8 +64,8 @@ fn intra_layer_allowed(from: &str, to: &str) -> bool {
 
 /// Format crates may only depend on these workspace crates (on top of the layer rule), so a
 /// file format never pulls in calculation or engine code. `math` converts equations to and from
-/// OMML.
-pub const FORMAT_ALLOWED: &[(&str, &[&str])] = &[("xlsx", &["core", "formula", "math", "model"])];
+/// OMML, and `numfmt` takes a number format apart for the data styles of OpenDocument.
+pub const FORMAT_ALLOWED: &[(&str, &[&str])] = &[("xlsx", &["core", "formula", "math", "model", "numfmt"])];
 
 /// External crates that constitute a UI toolkit / windowing dependency.
 /// Entries ending in `*` are prefixes.
@@ -129,7 +129,7 @@ impl std::fmt::Display for Violation {
                 write!(f, "{krate} (L{from}) -> {dep} (L{to}) [{kind:?}]: may only depend on strictly lower layers")
             }
             Violation::FormatDep { krate, dep } => {
-                write!(f, "{krate}: format crates may only depend on core/formula/model, not {dep}")
+                write!(f, "{krate}: format crates may only depend on core/formula/math/model/numfmt, not {dep}")
             }
             Violation::UiBelowL6 { krate, dep, layer } => {
                 write!(f, "{krate} (L{layer}) depends on UI crate `{dep}`; UI toolkits are only allowed in L6+")
@@ -271,10 +271,10 @@ mod tests {
 
     #[test]
     fn format_crate_limited_to_core_formula_model() {
-        let v = check(&[c("gridcraft-xlsx", &[("gridcraft-numfmt", Normal, true)])]);
-        assert!(matches!(&v[..], [Violation::FormatDep { dep, .. }] if dep == "gridcraft-numfmt"), "{v:?}");
-        // Dev-dependencies (round-trip tests through the calculator, say) are allowed if lower.
-        assert!(check(&[c("gridcraft-xlsx", &[("gridcraft-numfmt", Dev, true)])]).is_empty());
+        let v = check(&[c("gridcraft-xlsx", &[("gridcraft-functions", Normal, true)])]);
+        assert!(v.iter().any(|v| matches!(v, Violation::FormatDep { dep, .. } if dep == "gridcraft-functions")), "{v:?}");
+        // The OpenDocument writer takes a number format apart with the parser that shows it.
+        assert!(check(&[c("gridcraft-xlsx", &[("gridcraft-numfmt", Normal, true)])]).is_empty());
     }
 
     #[test]
