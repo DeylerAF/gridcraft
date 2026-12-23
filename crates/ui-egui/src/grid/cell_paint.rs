@@ -75,7 +75,11 @@ pub(super) fn look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut Cf
     }
     let mut fill = match style.fill.pattern {
         PatternType::None => None,
-        PatternType::Solid => style.fill.fg.resolve(&wb.theme).map(theme::color32),
+        // A gradient whose first stop is automatic shows the window's white, as print draws it.
+        PatternType::Solid => {
+            let first_stop_automatic = style.fill.gradient.as_ref().and_then(|g| g.stops.first()).is_some_and(|s| s.color == Color::Auto);
+            if first_stop_automatic { Some(theme::color32([255, 255, 255])) } else { style.fill.fg.resolve(&wb.theme).map(theme::color32) }
+        }
         _ => {
             // Patterns: approximate with a blend of foreground and background.
             let fg = style.fill.fg.resolve(&wb.theme).unwrap_or([0, 0, 0]);

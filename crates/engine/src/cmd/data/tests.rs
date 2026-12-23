@@ -1264,6 +1264,30 @@ fn the_colour_list_stops_at_64_colours_of_a_kind() {
     let colours = filter_colors_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
     assert_eq!(colours.fills.len(), 64);
     assert_eq!(colours.fills[0], [0, 0, 1]);
+    assert!(colours.more_colours, "70 colours, 64 shown");
+}
+
+#[test]
+fn the_colour_list_keeps_the_most_frequent_colours_in_order_of_appearance() {
+    // 66 colours used once each, then red used on four rows at the end: red is one of the
+    // 64 most frequent, so the 63 earliest single colours are kept with it.
+    let mut s = Session::new();
+    s.new_workbook();
+    let mut rows = vec![json!(["Value"])];
+    rows.extend((0..70).map(|_| json!([0])));
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    for i in 0..66 {
+        s.execute("home.fillColor", json!({"range": format!("A{}", i + 2), "color": format!("#{:06X}", i + 1)})).unwrap();
+    }
+    for row in 68..=71 {
+        s.execute("home.fillColor", json!({"range": format!("A{row}"), "color": "#FF0000"})).unwrap();
+    }
+    s.execute("data.filter", json!({"range": "A1:A71"})).unwrap();
+    let colours = filter_colors_at(&s.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
+    let mut expected: Vec<[u8; 3]> = (1..=63u8).map(|v| [0, 0, v]).collect();
+    expected.push([0xFF, 0, 0]);
+    assert_eq!(colours.fills, expected);
+    assert!(colours.more_colours);
 }
 
 #[test]
@@ -1341,4 +1365,137 @@ fn the_choices_of_a_filter_say_which_day_a_date_is() {
     assert!(tree.len() > 1);
     assert_eq!(days, tree);
     assert!(filter_choices_at(&wb, 0, head).iter().any(|c| c.label == "a text" && c.day.is_none()));
+}
+
+/// Where a filtered list's filter lives: the sheet's AutoFilter, or a table on the sheet.
+#[derive(Clone, Copy, Debug)]
+enum FilteredBy {
+    Sheet,
+    Table,
+}
+
+/// Puts the filter on the list A1:B7: a header and six rows.
+fn list_filter(s: &mut Session, on: FilteredBy) {
+    match on {
+        FilteredBy::Sheet => {
+            s.execute("data.filter", json!({"range": "A1:B7"})).unwrap();
+        }
+        FilteredBy::Table => {
+            s.execute("insert.table", json!({"range": "A1:B7", "header": true, "name": "List"})).unwrap();
+            s.execute("selection.set", json!({"range": "A1"})).unwrap();
+        }
+    }
+}
+
+/// Sorts the list A1:B7 ascending by one column, the whole row with it.
+fn sort_list_by(s: &mut Session, column: &str) {
+    s.execute("data.sort", json!({"range": "A1:B7", "header": true, "keys": [{"column": column, "order": "asc"}]})).unwrap();
+}
+
+/// Six named rows, each with a date in column B shown as yyyy-mm-dd, under a header.
+fn dated_list() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let d = |y: i64, m: i64, day: i64| serial_of(DateSystem::D1900, y, m, day);
+    let rows = json!([
+        ["Name", "When"],
+        ["delta", d(2024, 3, 15)],
+        ["alpha", d(2023, 3, 15)],
+        ["echo", d(2024, 4, 1)],
+        ["bravo", d(2024, 3, 2)],
+        ["foxtrot", d(2024, 3, 30)],
+        ["charlie", d(2023, 12, 31)]
+    ]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("home.numberFormat", json!({"range": "B2:B7", "code": "yyyy-mm-dd"})).unwrap();
+    s
+}
+
+/// Six named rows with an amount in column B, which a conditional format shows light red above 5.
+fn amount_list() -> Session {
+    let mut s = Session::new();
+    s.new_workbook();
+    let rows = json!([["Name", "Amount"], ["alpha", 1], ["bravo", 8], ["charlie", 3], ["delta", 9], ["echo", 2], ["foxtrot", 7]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute(
+        "home.conditionalFormat",
+        json!({"range": "B2:B7", "rule": {"type": "cellIs", "operator": "greater", "value": "5", "preset": "lightRedFill"}}),
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn sorting_a_filtered_list_reapplies_a_date_group_filter() {
+    for on in [FilteredBy::Sheet, FilteredBy::Table] {
+        let mut s = dated_list();
+        list_filter(&mut s, on);
+        s.execute("data.filterBy", json!({"column": "B", "dates": ["2024-03"]})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [3, 4, 7], "{on:?}: alpha, echo and charlie are outside March 2024");
+        sort_list_by(&mut s, "A");
+        // By name the rows are alpha, bravo, charlie, delta, echo, foxtrot: March 2024 is bravo, delta and foxtrot.
+        assert_eq!(hidden_rows_of(&s), [2, 4, 6], "{on:?}: after the sort the hidden rows follow the dates");
+    }
+}
+
+#[test]
+fn sorting_a_filtered_list_reapplies_a_dynamic_period() {
+    for on in [FilteredBy::Sheet, FilteredBy::Table] {
+        let mut s = dated_list();
+        list_filter(&mut s, on);
+        // M3 is March of any year, so the test does not depend on the day it runs.
+        s.execute("data.filterBy", json!({"column": "B", "dynamic": "M3"})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [4, 7], "{on:?}: echo (April) and charlie (December) are out");
+        sort_list_by(&mut s, "A");
+        assert_eq!(hidden_rows_of(&s), [4, 6], "{on:?}: after the sort the hidden rows follow the dates");
+    }
+}
+
+#[test]
+fn sorting_a_filtered_list_reapplies_a_colour_from_a_conditional_format() {
+    for on in [FilteredBy::Sheet, FilteredBy::Table] {
+        let mut s = amount_list();
+        list_filter(&mut s, on);
+        s.execute("data.filterBy", json!({"column": "B", "color": {"fill": "#FFC7CE"}})).unwrap();
+        assert_eq!(hidden_rows_of(&s), [2, 4, 6], "{on:?}: alpha, charlie and echo are not above 5");
+        sort_list_by(&mut s, "B");
+        // Sorted by amount the values read 1, 2, 3, 7, 8, 9. The format stays on the cells, so the
+        // rows that now hold 7, 8 and 9 are light red and the other three are hidden.
+        assert_eq!(hidden_rows_of(&s), [2, 3, 4], "{on:?}: the conditional colour follows the values now there");
+    }
+}
+
+/// The text in column B of rows `rows`, as the sheet shows it.
+fn column_b_values(s: &mut Session, rows: std::ops::RangeInclusive<u32>) -> Vec<serde_json::Value> {
+    rows.map(|r| s.execute("cell.get", json!({"cell": format!("B{r}")})).unwrap()["value"].clone()).collect()
+}
+
+#[test]
+fn sorting_by_colour_orders_own_pattern_and_conditional_fills_as_they_show() {
+    // The shown colours: blue (an own fill), red on white in a Gray 12.5% pattern (#FFBFBF, the
+    // blend the sort compares), light red from a conditional format (#FFC7CE), and no fill.
+    let build = || {
+        let mut s = Session::new();
+        s.new_workbook();
+        let rows = json!([["Value", "Name"], [1, "blue"], [2, "pattern"], [7, "conditional"], [3, "none"]]);
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        s.execute("home.fillColor", json!({"range": "A2", "color": "#0000FF"})).unwrap();
+        s.execute(
+            "home.formatCells",
+            json!({"range": "A3", "style": {"fill": {"pattern": "Gray125", "fg": {"Rgb": 0xFF0000}, "bg": {"Rgb": 0xFFFFFF}}}}),
+        )
+        .unwrap();
+        s.execute(
+            "home.conditionalFormat",
+            json!({"range": "A2:A5", "rule": {"type": "cellIs", "operator": "greater", "value": "5", "preset": "lightRedFill"}}),
+        )
+        .unwrap();
+        s
+    };
+    let mut s = build();
+    s.execute("data.sort", json!({"range": "A1:B5", "header": true, "keys": [{"column": "A", "by": "cellColor"}]})).unwrap();
+    assert_eq!(column_b_values(&mut s, 2..=5), [json!("blue"), json!("pattern"), json!("conditional"), json!("none")]);
+    let mut s = build();
+    s.execute("data.sort", json!({"range": "A1:B5", "header": true, "keys": [{"column": "A", "by": "cellColor", "order": "desc"}]})).unwrap();
+    assert_eq!(column_b_values(&mut s, 2..=5), [json!("none"), json!("conditional"), json!("pattern"), json!("blue")]);
 }

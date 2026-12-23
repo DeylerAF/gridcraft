@@ -913,11 +913,10 @@ fn html_cell_css(wb: &Workbook, sh: &Sheet, c: CellRef, dir: CellDir) -> String 
 }
 
 /// The CSS `background-image` of a gradient fill, or `None` when fewer than two of its stops have a
-/// colour. A linear angle is the OOXML one turned by 90 degrees: CSS 0 points up, while OOXML 0 runs
-/// left to right. A path gradient is laid out as print lays it out. With all insets 0 the inner
-/// rectangle is the whole cell, so the cell is its first colour, flat. Otherwise the radial is centred
-/// on the inner rectangle and holds the first colour out to that rectangle's edge. CSS has no
-/// rectangular bands, so the radial only approximates them.
+/// colour, or when a path gradient cannot be copied faithfully. A linear angle is the OOXML one turned by
+/// 90 degrees: CSS 0 points up, while OOXML 0 runs left to right. With all insets 0 the inner rectangle
+/// is the whole cell, so the cell is its first colour, flat. Any other path gradient is copied by
+/// [`path_css`].
 fn html_gradient(g: &gridcraft_model::style::GradientFill, wb: &Workbook) -> Option<String> {
     use gridcraft_model::style::GradientKind;
     let stops = g.resolved_stops(&wb.theme);
@@ -927,33 +926,135 @@ fn html_gradient(g: &gridcraft_model::style::GradientFill, wb: &Workbook) -> Opt
     match g.kind {
         GradientKind::Linear { .. } => {
             let css_angle = g.kind.degrees()? + 90.0;
-            Some(format!("linear-gradient({}deg,{})", css_number(css_angle), css_stops(&stops, 0.0)))
+            Some(format!("linear-gradient({}deg,{})", css_number(css_angle), css_list(&css_positions(&stops, 0.0))))
         }
         // Print paints every point of such a cell with the same colour, the one at the first stop.
         GradientKind::Path { left: 0, right: 0, top: 0, bottom: 0 } => {
             let [r, gr, b] = g.color_at(&wb.theme, 0.0, 0.0, 1.0, 1.0)?;
             Some(format!("#{r:02X}{gr:02X}{b:02X}"))
         }
-        GradientKind::Path { .. } => {
-            let [x0, x1, y0, y1] = g.kind.inner_rect()?;
-            // The centre of the inner rectangle, and the radii that reach the farthest cell edge, in percent.
-            let (cx, cy) = ((x0 + x1) / 2.0 * 100.0, (y0 + y1) / 2.0 * 100.0);
-            let (rx, ry) = (cx.max(100.0 - cx), cy.max(100.0 - cy));
-            // The first colour holds out to the inner rectangle's half-size, as a share of each radius.
-            let hold = ((x1 - x0) / 2.0 * 100.0 / rx).max((y1 - y0) / 2.0 * 100.0 / ry);
-            Some(format!("radial-gradient(ellipse farthest-side at {}% {}%,{})", css_number(cx), css_number(cy), css_stops(&stops, hold)))
-        }
+        GradientKind::Path { .. } => path_css(g, wb, &stops),
     }
 }
 
-/// The CSS colour stops of a gradient's resolved stops, with the first `hold` of its length (`0..=1`)
-/// taken by the first colour and the stops spread over the rest. `hold` 0 places them as they are.
-fn css_stops(stops: &[(f64, [u8; 3])], hold: f64) -> String {
-    stops
-        .iter()
-        .map(|(position, [r, gr, b])| format!("#{r:02X}{gr:02X}{b:02X} {}%", css_number((hold + position * (1.0 - hold)) * 100.0)))
-        .collect::<Vec<_>>()
-        .join(",")
+/// The CSS of a path gradient, which print draws in rectangular bands that CSS cannot draw. The copy takes
+/// the nearest gradient CSS can draw and keeps it only where its colours at the cell's corners, edge
+/// middles and centre agree with print's ([`css_agrees`]); otherwise there is none and the solid colour
+/// stands alone. An inner rectangle that spans the width leaves x out, so the colour runs down the cell
+/// from the middle out: a linear gradient, exact at every stop (a span of the height is the same across).
+/// Otherwise the radial is centred on the inner rectangle and holds the first colour out to its edge.
+fn path_css(g: &gridcraft_model::style::GradientFill, wb: &Workbook, stops: &[(f64, [u8; 3])]) -> Option<String> {
+    let [x0, x1, y0, y1] = g.kind.inner_rect()?;
+    let across_y = x0 <= 0.0 && x1 >= 1.0;
+    let across_x = !across_y && y0 <= 0.0 && y1 >= 1.0;
+    if across_y || across_x {
+        let (lo, hi) = if across_y { (y0, y1) } else { (x0, x1) };
+        let list = band_list(g, wb, stops, lo, hi, across_y)?;
+        let t_of = |x: f64, y: f64| if across_y { y } else { x };
+        if !css_agrees(g, wb, &list, t_of) {
+            return None;
+        }
+        // OOXML's direction in CSS terms: 180 degrees runs top to bottom, 90 left to right.
+        let angle = if across_y { 180.0 } else { 90.0 };
+        return Some(format!("linear-gradient({}deg,{})", css_number(angle), css_list(&list)));
+    }
+    // The centre of the inner rectangle, and the radii that reach the farthest cell edge (fractions).
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (rx, ry) = (cx.max(1.0 - cx), cy.max(1.0 - cy));
+    // The first colour holds out to the inner rectangle's half-size, as a share of each radius.
+    let hold = ((x1 - x0) / 2.0 / rx).max((y1 - y0) / 2.0 / ry);
+    let list = css_positions(stops, hold);
+    let t_of = |x: f64, y: f64| (((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2)).sqrt();
+    if !css_agrees(g, wb, &list, t_of) {
+        return None;
+    }
+    Some(format!("radial-gradient(ellipse farthest-side at {}% {}%,{})", css_number(cx * 100.0), css_number(cy * 100.0), css_list(&list)))
+}
+
+/// The colours of a path gradient across one axis, at the places where print's band colour changes
+/// ([`band_breaks`] over the inner span `lo..hi` of that axis). Along the other axis the cell's middle
+/// is sampled, where print's colour does not change.
+fn band_list(
+    g: &gridcraft_model::style::GradientFill,
+    wb: &Workbook,
+    stops: &[(f64, [u8; 3])],
+    lo: f64,
+    hi: f64,
+    across_y: bool,
+) -> Option<Vec<(f64, [u8; 3])>> {
+    band_breaks(stops, lo, hi)
+        .into_iter()
+        .map(|b| {
+            let (x, y) = if across_y { (0.5, b) } else { (b, 0.5) };
+            Some((b, g.color_at(&wb.theme, x, y, 1.0, 1.0)?))
+        })
+        .collect()
+}
+
+/// Where print's colour along one axis changes, as fractions of the cell: its two edges, the inner span's
+/// `lo` and `hi`, and the points where the colour reaches each stop. Print's share of the way out of the
+/// span is linear, so the colour is linear between two neighbours of this list, and a CSS gradient through
+/// them is exact.
+fn band_breaks(stops: &[(f64, [u8; 3])], lo: f64, hi: f64) -> Vec<f64> {
+    let mut at = vec![0.0, lo, hi, 1.0];
+    for &(p, _) in stops {
+        if lo > 0.0 {
+            at.push(lo * (1.0 - p));
+        }
+        if hi < 1.0 {
+            at.push(hi + (1.0 - hi) * p);
+        }
+    }
+    at.retain(|v| (0.0..=1.0).contains(v));
+    at.sort_by(f64::total_cmp);
+    at.dedup();
+    at
+}
+
+/// How far, per channel, a copied colour may be from print's: the two are compared in whole steps.
+const CSS_TOLERANCE: i32 = 10;
+
+/// Whether the copied gradient `list` (sorted stops, as position and colour) draws what print draws at the
+/// cell's corners, the middles of its edges and its centre, within [`CSS_TOLERANCE`] per channel. `t_of`
+/// gives the position of a point of the unit cell along the copied gradient.
+fn css_agrees(g: &gridcraft_model::style::GradientFill, wb: &Workbook, list: &[(f64, [u8; 3])], t_of: impl Fn(f64, f64) -> f64) -> bool {
+    const SAMPLES: [(f64, f64); 9] = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.0), (0.5, 1.0), (0.0, 0.5), (1.0, 0.5), (0.5, 0.5)];
+    SAMPLES.iter().all(|&(x, y)| {
+        let copied = css_colour_at(list, t_of(x, y));
+        let printed = g.color_at(&wb.theme, x, y, 1.0, 1.0);
+        matches!((copied, printed), (Some(c), Some(p)) if c.into_iter().zip(p).all(|(a, b)| (i32::from(a) - i32::from(b)).abs() <= CSS_TOLERANCE))
+    })
+}
+
+/// The colour CSS draws at position `t` of a gradient through `list` (sorted by position): the first
+/// colour before the first stop, the last after the last, and the two neighbours blended in between.
+fn css_colour_at(list: &[(f64, [u8; 3])], t: f64) -> Option<[u8; 3]> {
+    let mut below = *list.first()?;
+    if t <= below.0 {
+        return Some(below.1);
+    }
+    for &(p, c) in list.iter().skip(1) {
+        if t <= p {
+            // `t` lies above the stop below it and at or below this one, so the two positions differ.
+            let (p0, c0) = below;
+            let f = (t - p0) / (p - p0);
+            let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * f).round().clamp(0.0, 255.0) as u8;
+            return Some([mix(c0[0], c[0]), mix(c0[1], c[1]), mix(c0[2], c[2])]);
+        }
+        below = (p, c);
+    }
+    Some(below.1)
+}
+
+/// The stops of a gradient's resolved colours with the first `hold` of its length (`0..=1`) taken by the
+/// first colour and the rest spread over the remainder. `hold` 0 places them as they are.
+fn css_positions(stops: &[(f64, [u8; 3])], hold: f64) -> Vec<(f64, [u8; 3])> {
+    stops.iter().map(|&(position, rgb)| (hold + position * (1.0 - hold), rgb)).collect()
+}
+
+/// A list of (position, colour) stops as CSS writes its colour stops, the positions as fractions.
+fn css_list(list: &[(f64, [u8; 3])]) -> String {
+    list.iter().map(|&(position, [r, gr, b])| format!("#{r:02X}{gr:02X}{b:02X} {}%", css_number(position * 100.0))).collect::<Vec<_>>().join(",")
 }
 
 /// A CSS number with at most three decimals and no trailing zeros.

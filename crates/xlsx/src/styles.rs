@@ -853,10 +853,11 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         s.push_str("</numFmts>");
     }
     let _ = write!(s, "<fonts count=\"{}\">", fonts.len());
-    for (i, f) in fonts.iter().enumerate() {
-        // A Normal font in the theme's body face follows the theme, as Excel writes it (#805); so
-        // does every other body-face font that kept the scheme link (#2517).
-        s.push_str(&font_xml(f, None, (i == 0 || f.minor) && f.name == wb.theme.minor_font));
+    for f in &fonts {
+        // A body-face font follows the theme when it kept the scheme link (#2517), the Normal font
+        // included (#805). A font the file did not link keeps no link: the reader leaves `minor` off
+        // for it, and a save must not invent one for font 0.
+        s.push_str(&font_xml(f, None, f.minor && f.name == wb.theme.minor_font));
     }
     let _ = write!(s, "</fonts><fills count=\"{}\">", fills.len());
     for f in &fills {

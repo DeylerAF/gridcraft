@@ -64,6 +64,26 @@ pub fn serial_from_unix_ms(ms: f64) -> f64 {
     25569.0 + ms / 86_400_000.0
 }
 
+/// The host's offset from UTC in minutes, east of Greenwich positive, at this moment. Zero where
+/// the clock gives no offset. The browser's offset on wasm, where the standard library clock traps.
+pub fn local_offset_minutes() -> i32 {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        chrono::Local::now().offset().local_minus_utc() / 60
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        // The browser counts minutes west of UTC.
+        -(js_sys::Date::new_0().get_timezone_offset() as i32)
+    }
+}
+
+/// Date serial (1900 system) of a Unix time in milliseconds, read at a UTC offset in minutes: the
+/// local date and time of that moment. Pure, so the offset can be any value in a test.
+pub fn serial_from_unix_ms_at(ms: f64, offset_minutes: i32) -> f64 {
+    serial_from_unix_ms(ms + f64::from(offset_minutes) * 60_000.0)
+}
+
 /// Converts a 1900-system serial (as the clock supplies it) to the serial of the same instant in `sys`.
 pub fn serial_in_system(sys: DateSystem, serial_1900: f64) -> f64 {
     match sys {
@@ -341,6 +361,24 @@ mod tests {
         // 2026-10-10T12:00:00Z
         assert_eq!(serial_from_unix_ms(1_791_633_600_000.0), 46305.5);
         assert!(unix_now_ms().is_some_and(|ms| serial_from_unix_ms(ms) > 46305.0));
+    }
+
+    #[test]
+    fn a_clock_moment_reads_as_the_local_date_at_the_host_offset() {
+        // 2024-01-01T23:30Z: at +60 minutes it is already the 2nd, at -60 still the 1st.
+        let ms = 1_704_151_800_000.0;
+        assert_eq!(serial_from_unix_ms_at(ms, 0), serial_from_unix_ms(ms));
+        assert_eq!(serial_from_unix_ms_at(ms, 60).floor(), 45293.0);
+        assert_eq!(serial_from_unix_ms_at(ms, -60).floor(), 45292.0);
+        // Whole offsets of the epoch: +09:00 is 3/8 of a day past it, -12:00 half a day before.
+        assert_eq!(serial_from_unix_ms_at(0.0, 540), 25569.375);
+        assert_eq!(serial_from_unix_ms_at(0.0, -720), 25568.5);
+    }
+
+    #[test]
+    fn the_host_offset_is_a_real_offset() {
+        // Any zone the host can have lies within -14:00 to +14:00; the value itself depends on the host.
+        assert!((-840..=840).contains(&local_offset_minutes()));
     }
 
     #[test]

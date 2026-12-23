@@ -581,6 +581,50 @@ impl ValueKeys {
     }
 }
 
+/// The date-tree items of one criterion, indexed for the rows. An item holds a row's date when the
+/// row's year, month or day is the item's, as [`group_contains`] reads them, so a set per level answers
+/// in constant time whatever the number of items. Items that name an hour or a minute, or a day with no
+/// month, are checked one by one.
+#[derive(Default)]
+struct DateItems {
+    years: std::collections::HashSet<i32>,
+    months: std::collections::HashSet<(i32, u32)>,
+    days: std::collections::HashSet<(i32, u32, u32)>,
+    finer: Vec<DateGroup>,
+}
+
+impl DateItems {
+    fn new(groups: &[DateGroup]) -> Self {
+        let mut items = Self::default();
+        for g in groups {
+            let year = i32::from(g.year);
+            let timed = g.hour.is_some() || g.minute.is_some() || g.second.is_some();
+            match (g.month, g.day) {
+                _ if timed => items.finer.push(*g),
+                (None, None) => {
+                    items.years.insert(year);
+                }
+                (Some(m), None) => {
+                    items.months.insert((year, u32::from(m)));
+                }
+                (Some(m), Some(d)) => {
+                    items.days.insert((year, u32::from(m), u32::from(d)));
+                }
+                (None, Some(_)) => items.finer.push(*g),
+            }
+        }
+        items
+    }
+
+    /// Whether the moment `t` falls in one of the items.
+    fn contains(&self, t: &gridcraft_core::date::DateTime) -> bool {
+        self.years.contains(&t.year)
+            || self.months.contains(&(t.year, t.month))
+            || self.days.contains(&(t.year, t.month, t.day))
+            || self.finer.iter().any(|g| group_contains(g, t))
+    }
+}
+
 /// Precomputed per-criterion statistics, blank flags, and value keys for evaluating rows.
 struct PreparedFilter<'a> {
     range: RangeRef,
@@ -590,6 +634,8 @@ struct PreparedFilter<'a> {
     date_sys: DateSystem,
     criterion_blanks: Vec<bool>,
     criterion_values: HashMap<usize, ValueKeys>,
+    /// The date-tree items of each value criterion that has any, by its index.
+    date_items: HashMap<usize, DateItems>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
     /// The period of each dynamic date criterion, by its index, counted from today.
     periods: HashMap<usize, Period>,
@@ -630,6 +676,14 @@ impl<'a> PreparedFilter<'a> {
                 Some((i, ValueKeys::new(wb, sh, range, col, values)))
             })
             .collect();
+        let date_items = criteria
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, c))| match c {
+                FilterCriterion::Values { dates, .. } if !dates.is_empty() => Some((i, DateItems::new(dates))),
+                _ => None,
+            })
+            .collect();
         let mut col_stats = HashMap::new();
         for (i, (off, c)) in criteria.iter().enumerate() {
             if matches!(c, FilterCriterion::Top10 { .. } | FilterCriterion::AboveAverage(_)) {
@@ -658,6 +712,7 @@ impl<'a> PreparedFilter<'a> {
             date_sys,
             criterion_blanks,
             criterion_values,
+            date_items,
             col_stats,
             periods,
             cf: std::cell::RefCell::new(crate::cf::CfCache::new()),
@@ -693,7 +748,7 @@ impl<'a> PreparedFilter<'a> {
         let shown = || known_shown.or_else(|| self.preformatted(i, row)).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)));
         let text = || display_text(wb, sh, c, shown());
         match crit {
-            FilterCriterion::Values { values, blanks, identities, dates, .. } => {
+            FilterCriterion::Values { values, blanks, identities, .. } => {
                 let matches_non_blank = || {
                     let shown = shown();
                     if identities
@@ -733,7 +788,7 @@ impl<'a> PreparedFilter<'a> {
                     matches_non_blank()
                 };
                 // A list that checks dates as well as values passes a row on either.
-                by_text || self.date_item_matches(wb, sh, c, &v, dates)
+                by_text || self.date_item_matches(wb, sh, c, &v, i)
             }
             FilterCriterion::Custom { a, b, and } => {
                 let text = text();
@@ -794,14 +849,12 @@ impl<'a> PreparedFilter<'a> {
         Some((t.year, t.month as u8, t.day as u8))
     }
 
-    /// Whether the date `v` of `c` falls in one of the date-tree items `groups`.
-    fn date_item_matches(&self, wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, groups: &[DateGroup]) -> bool {
-        if groups.is_empty() {
-            return false;
-        }
+    /// Whether the date `v` of `c` falls in one of the date-tree items of criterion `i`.
+    fn date_item_matches(&self, wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, i: usize) -> bool {
+        let Some(items) = self.date_items.get(&i) else { return false };
         let look = self.shown_look(wb, sh, c);
         let Some(serial) = date_serial(look.style.num_fmt.as_str(), v) else { return false };
-        datetime_from_serial(self.date_sys, serial).is_some_and(|t| groups.iter().any(|g| group_contains(g, &t)))
+        datetime_from_serial(self.date_sys, serial).is_some_and(|t| items.contains(&t))
     }
 
     /// Whether `row` passes all criteria of this filter (rows outside `range` are unaffected).
@@ -1317,7 +1370,8 @@ pub fn filter_choices_selection_at(wb: &Workbook, sheet: usize, head: CellRef, c
 const MAX_COLOR_CHOICES: usize = 64;
 
 /// The colours of a filter column's cells, for the "Filter by Color" list: the fill colours and the
-/// font colours apart, each once, in order of appearance, as resolved RGB (at most 64 of each).
+/// font colours apart, each once, as resolved RGB. A list holds the most frequent colours of its kind
+/// (at most 64), kept in order of appearance.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilterColors {
     pub fills: Vec<[u8; 3]>,
@@ -1326,6 +1380,8 @@ pub struct FilterColors {
     pub fonts: Vec<[u8; 3]>,
     /// Whether a cell has the automatic font colour, the `auto` colour.
     pub auto_font: bool,
+    /// Whether a list holds more colours than it shows, so some were left out.
+    pub more_colours: bool,
 }
 
 /// A year of a filter column's date tree. `checked` when every row of the year passes the column's
@@ -1359,10 +1415,32 @@ fn checklist_rows(range: RangeRef) -> std::ops::RangeInclusive<u32> {
     range.start.row.saturating_add(1)..=range.end.row.min(range.start.row.saturating_add(1_000_000)).min(gridcraft_core::MAX_ROWS - 1)
 }
 
-/// Adds `rgb` to a colour list unless it is there already or the list is full.
-fn push_color(list: &mut Vec<[u8; 3]>, rgb: [u8; 3]) {
-    if list.len() < MAX_COLOR_CHOICES && !list.contains(&rgb) {
-        list.push(rgb);
+/// Counts the colours of one kind (fill or font) as the rows are read.
+#[derive(Default)]
+struct ColorTally {
+    /// Each colour with how many cells show it, and its order of first appearance.
+    seen: HashMap<[u8; 3], (u64, usize)>,
+}
+
+impl ColorTally {
+    fn add(&mut self, rgb: [u8; 3]) {
+        // A new colour takes the next place in order of appearance.
+        let next = self.seen.len();
+        let entry = self.seen.entry(rgb).or_insert((0, next));
+        entry.0 = entry.0.saturating_add(1);
+    }
+
+    /// The colours the list shows and whether it left some out. Past the limit, the most frequent
+    /// colours are kept (ties go to the one that appeared first); the list is in order of appearance.
+    fn finish(self) -> (Vec<[u8; 3]>, bool) {
+        let more = self.seen.len() > MAX_COLOR_CHOICES;
+        let mut kept: Vec<([u8; 3], u64, usize)> = self.seen.into_iter().map(|(rgb, (count, first))| (rgb, count, first)).collect();
+        if more {
+            kept.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+            kept.truncate(MAX_COLOR_CHOICES);
+        }
+        kept.sort_by_key(|k| k.2);
+        (kept.into_iter().map(|(rgb, _, _)| rgb).collect(), more)
     }
 }
 
@@ -1382,20 +1460,26 @@ fn range_filter_colors(wb: &Workbook, sheet: usize, range: RangeRef, criteria: &
     let off = col - range.start.col;
     let prepared = PreparedFilter::new(wb, sheet, sh, range, criteria);
     let mut out = FilterColors::default();
+    let (mut fills, mut fonts) = (ColorTally::default(), ColorTally::default());
     for row in checklist_rows(range) {
         if !prepared.row_matches_other_columns(wb, sh, row, off) {
             continue;
         }
         let (fill, font) = prepared.shown_colors(wb, sh, CellRef::new(row, col));
         match fill {
-            Some(rgb) => push_color(&mut out.fills, rgb),
+            Some(rgb) => fills.add(rgb),
             None => out.no_fill = true,
         }
         match font {
-            Some(rgb) => push_color(&mut out.fonts, rgb),
+            Some(rgb) => fonts.add(rgb),
             None => out.auto_font = true,
         }
     }
+    let (fill_list, more_fills) = fills.finish();
+    let (font_list, more_fonts) = fonts.finish();
+    out.fills = fill_list;
+    out.fonts = font_list;
+    out.more_colours = more_fills || more_fonts;
     out
 }
 
@@ -1940,5 +2024,30 @@ mod unicode_filter_tests {
         assert_eq!(choices.iter().filter(|c| c.checked).map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1.50"]);
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying a criterion without identities");
         assert!(!wb.active().unwrap().is_row_hidden(1) && wb.active().unwrap().is_row_hidden(2));
+    }
+
+    /// The date-tree index answers what the item list answers, at every level of item (a year, a month,
+    /// a day, a day with an hour, a day with no month) and for every day of a span of years.
+    #[test]
+    fn date_items_answer_as_the_item_list_does() {
+        let item = |year: u16, month: Option<u8>, day: Option<u8>, hour: Option<u8>| DateGroup { year, month, day, hour, minute: None, second: None };
+        let groups = [
+            item(2024, None, None, None),
+            item(2023, Some(2), None, None),
+            item(2022, Some(12), Some(31), None),
+            item(2021, Some(7), Some(4), Some(9)),
+            item(2020, None, Some(29), None),
+        ];
+        let items = DateItems::new(&groups);
+        let mut hits = 0;
+        for serial in 43_800..46_000 {
+            for fraction in [0.0, 0.4, 0.5] {
+                let t = datetime_from_serial(DateSystem::D1900, f64::from(serial) + fraction).unwrap();
+                let listed = groups.iter().any(|g| group_contains(g, &t));
+                assert_eq!(items.contains(&t), listed, "{}-{}-{} {}", t.year, t.month, t.day, t.hour);
+                hits += usize::from(listed);
+            }
+        }
+        assert!(hits > 0, "the span holds dates the items name");
     }
 }

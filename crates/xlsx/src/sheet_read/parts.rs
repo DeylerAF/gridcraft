@@ -181,7 +181,13 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
                 values: f.kids("filter").filter_map(|x| x.attr("val")).map(str::to_string).collect(),
                 blanks: f.flag("blank", false),
                 identities: ext_identities.remove(&col).unwrap_or_default(),
-                dates: f.kids("dateGroupItem").filter_map(date_group_item).collect(),
+                dates: {
+                    let (dates, dropped) = date_group_items(f, MAX_DATE_GROUPS);
+                    if dropped > 0 {
+                        cx.warn(format!("a filter's date tree keeps at most {MAX_DATE_GROUPS} items; {dropped} were dropped"));
+                    }
+                    dates
+                },
                 calendar_type: f.attr("calendarType").map(str::to_string),
             }
         } else if let Some(cf) = fc.child("customFilters") {
@@ -226,6 +232,25 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
         criteria.push((col, crit));
     }
     Some(AutoFilter { range, criteria })
+}
+
+/// Most date-tree items one filter column keeps: one per row of a sheet, as Excel's sheets have at
+/// most 2^20 rows. Items past it are not from a file Excel made; they are dropped with a warning.
+const MAX_DATE_GROUPS: usize = 1 << 20;
+
+/// Reads the items of a date tree: the valid ones, up to `limit`, and how many valid items past the
+/// limit were left out. An invalid item does not count towards the limit.
+fn date_group_items(f: &El, limit: usize) -> (Vec<DateGroup>, usize) {
+    let mut kept = Vec::new();
+    let mut dropped = 0usize;
+    for item in f.kids("dateGroupItem").filter_map(date_group_item) {
+        if kept.len() < limit {
+            kept.push(item);
+        } else {
+            dropped = dropped.saturating_add(1);
+        }
+    }
+    (kept, dropped)
 }
 
 /// Reads one `dateGroupItem`: a year, and the month, day, hour, minute and second beneath it as far
@@ -377,5 +402,38 @@ pub(super) fn read_threaded(cx: &Ctx<'_>, x: &El, sheet: &mut Sheet) {
                 preserved_note_text: None,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(items: &str) -> El {
+        xml::parse(format!("<filters>{items}</filters>").as_bytes()).unwrap()
+    }
+
+    fn day_item(day: u8) -> String {
+        format!(r#"<dateGroupItem year="2024" month="1" day="{day}" dateTimeGrouping="day"/>"#)
+    }
+
+    #[test]
+    fn a_date_tree_keeps_up_to_its_limit_and_counts_the_valid_items_past_it() {
+        // An invalid item first: it is skipped and does not use up the limit.
+        let invalid = r#"<dateGroupItem year="2024" month="13" dateTimeGrouping="month"/>"#;
+        let items: String = (1..=5).map(day_item).collect();
+        let (kept, dropped) = date_group_items(&tree(&format!("{invalid}{items}")), 3);
+        assert_eq!(
+            kept,
+            (1..=3).map(|day| DateGroup { year: 2024, month: Some(1), day: Some(day), hour: None, minute: None, second: None }).collect::<Vec<_>>()
+        );
+        assert_eq!(dropped, 2);
+    }
+
+    #[test]
+    fn a_date_tree_within_its_limit_drops_nothing() {
+        let (kept, dropped) = date_group_items(&tree(&(1..=2).map(day_item).collect::<String>()), MAX_DATE_GROUPS);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(dropped, 0);
     }
 }
