@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
-use gridcraft_core::parse::{Parsed, parse_input};
-use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
+use gridcraft_core::parse::{Parsed, parse_input, parse_input_in};
+use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Region, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
 use crate::{CsvOptions, IoError, ReadReport};
@@ -300,11 +300,15 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) 
     }
 }
 
-/// Reads one field with the column's date rule; other values go through typed input.
-fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
+/// Reads one field with the column's date rule; other values go through typed input, in `region`
+/// when the file is read in one.
+fn read_field(field: &str, sys: DateSystem, rule: DateRule, region: Option<&Region>) -> Parsed {
     match numeric_date(field, sys) {
         Some(date) if rule != DateRule::NoDates => date.read(field, rule),
-        _ => parse_input(field, sys),
+        _ => match region {
+            Some(r) => parse_input_in(field, sys, r),
+            None => parse_input(field, sys),
+        },
     }
 }
 
@@ -319,8 +323,9 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     let quote = if opts.quote == 0 { '"' } else { opts.quote as char };
     let mut wb = Workbook::new();
     wb.date_system = opts.date_system;
-    // A detected delimiter: a `sep=` line names it (and isn't data), else the text shows it.
-    let sep = if opts.delimiter == 0 { sep_line(&text, quote) } else { None };
+    // A detected delimiter: a `sep=` line names it (and isn't data), else the text shows it. A
+    // region's list separator is no detection, but a `sep=` line still names the file's own.
+    let sep = if opts.delimiter == 0 || opts.region.is_some() { sep_line(&text, quote) } else { None };
     let (body, delim, quote) = match sep {
         Some((d, skip)) => {
             // Saved again with it only when the text would be read with it again without the line
@@ -333,7 +338,11 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             (body, d, Some(quote).filter(|q| d != Some(*q)))
         }
         None => {
-            let delim = if opts.delimiter == 0 { sniff_delimiter(&text, quote) } else { opts.delimiter } as char;
+            let delim = match opts.region {
+                Some(r) if opts.delimiter == 0 => u8::try_from(r.list_separator).unwrap_or(b','),
+                _ if opts.delimiter == 0 => sniff_delimiter(&text, quote),
+                _ => opts.delimiter,
+            } as char;
             if delim == quote {
                 return Err(IoError::Format("the delimiter and quote character must differ".into()));
             }
@@ -375,7 +384,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             used = Some((r0, c0, row, c1));
             let cell = if opts.parse_values {
                 let rule = date_columns.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
-                let p = read_field(&f, opts.date_system, rule);
+                let p = read_field(&f, opts.date_system, rule, opts.region);
                 let style = match p.format {
                     Some(code) => match fmt_cache.iter().find(|(c, _)| *c == code) {
                         Some((_, id)) => *id,
