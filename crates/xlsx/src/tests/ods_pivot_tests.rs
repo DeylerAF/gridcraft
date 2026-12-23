@@ -1,0 +1,224 @@
+//! The ODS writer and reader for PivotTables: a definition written and read back is the same, the
+//! page filters and hidden items keep their output rows, and a hostile file leaves tables out with
+//! a warning rather than failing or growing without bound.
+
+use std::io::Read;
+use std::sync::Arc;
+
+use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_model::{
+    Cell, PivotCalcField, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, StyleId, Workbook,
+};
+
+use super::make_zip;
+use crate::{read_ods, write_ods};
+
+fn at(a1: &str) -> CellRef {
+    CellRef::parse(a1).unwrap()
+}
+
+fn text_cell(sheet: &mut Sheet, a1: &str, text: &str) {
+    sheet.cells.set(at(a1), Cell { value: Value::text(text), formula: None, style: StyleId::DEFAULT, py: None, rich: None });
+}
+
+fn number_cell(sheet: &mut Sheet, a1: &str, n: f64) {
+    sheet.cells.set(at(a1), Cell { value: Value::Number(n), formula: None, style: StyleId::DEFAULT, py: None, rich: None });
+}
+
+/// "Data" with Region, Product and Sales in A1:C7 (six records), and an empty "Report".
+fn sales() -> Workbook {
+    let mut data = Sheet::new("Data");
+    for (a1, t) in [("A1", "Region"), ("B1", "Product"), ("C1", "Sales")] {
+        text_cell(&mut data, a1, t);
+    }
+    let records = [("East", "A", 10.0), ("West", "A", 20.0), ("East", "B", 30.0), ("North", "B", 40.0), ("West", "B", 50.0), ("East", "A", 60.0)];
+    for (i, (region, product, sales)) in records.iter().enumerate() {
+        let row = i + 2;
+        text_cell(&mut data, &format!("A{row}"), region);
+        text_cell(&mut data, &format!("B{row}"), product);
+        number_cell(&mut data, &format!("C{row}"), *sales);
+    }
+    let mut wb = Workbook::new();
+    wb.sheets = vec![Arc::new(data), Arc::new(Sheet::new("Report"))];
+    wb
+}
+
+/// A PivotTable on "Data" whose output starts at `anchor` on "Report" (sheet 1).
+fn pivot(name: &str, anchor: &str) -> PivotTable {
+    PivotTable { id: 1, name: name.into(), source: "Data!A1:C7".into(), anchor: at(anchor), ..PivotTable::default() }
+}
+
+fn field(name: &str) -> PivotField {
+    PivotField { source_col: name.into(), ..PivotField::default() }
+}
+
+fn value(source: &str, func: PivotFunc, name: &str) -> PivotValue {
+    PivotValue { source_col: source.into(), func, name: name.into(), ..PivotValue::default() }
+}
+
+/// Puts the PivotTable on the report sheet of `wb`.
+fn add(wb: &mut Workbook, pt: PivotTable) {
+    Arc::make_mut(&mut wb.sheets[1]).pivots.push(pt);
+}
+
+/// The PivotTables the reader finds on the report sheet, and its warnings.
+fn read_back(wb: &Workbook) -> (Vec<PivotTable>, Vec<String>) {
+    let bytes = write_ods(wb).unwrap();
+    let (back, report) = read_ods(&bytes).unwrap();
+    let pivots = back.sheets.get(1).map(|s| s.pivots.clone()).unwrap_or_default();
+    (pivots, report.warnings)
+}
+
+/// The package with the part `content.xml` rewritten by `edit`.
+fn with_content(bytes: &[u8], edit: impl Fn(&str) -> String) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).unwrap();
+        let name = file.name().unwrap().to_string();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if name == "content.xml" {
+            data = edit(&String::from_utf8(data).unwrap()).into_bytes();
+        }
+        parts.push((name, data));
+    }
+    let refs: Vec<(&str, &[u8])> = parts.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    make_zip(&refs)
+}
+
+#[test]
+fn a_definition_survives_a_round_trip() {
+    let mut wb = sales();
+    let mut pt = pivot("Sales by Region", "A4");
+    pt.rows = vec![PivotField { sort: PivotSort::Desc, collapsed_items: vec!["North".into()], ..field("Region") }];
+    pt.columns = vec![field("Product")];
+    pt.values = vec![
+        PivotValue { show_as: PivotShowAs::PercentOfGrandTotal, ..value("Sales", PivotFunc::Sum, "Share of Sales") },
+        value("Sales", PivotFunc::Average, "Average of Sales"),
+    ];
+    pt.layout = PivotLayout::Outline;
+    pt.last_range = Some(RangeRef::new(at("A4"), at("C9")));
+    add(&mut wb, pt);
+    let (pivots, warnings) = read_back(&wb);
+    assert_eq!(pivots.len(), 1, "{warnings:?}");
+    let back = &pivots[0];
+    assert_eq!(back.name, "Sales by Region");
+    assert_eq!(back.source, "Data!A1:C7");
+    assert_eq!(back.anchor, at("A4"));
+    assert_eq!(back.rows[0].source_col, "Region");
+    assert_eq!(back.rows[0].sort, PivotSort::Desc);
+    assert_eq!(back.rows[0].collapsed_items, vec!["North".to_string()]);
+    assert_eq!(back.columns[0].source_col, "Product");
+    assert_eq!(back.values.len(), 2);
+    assert_eq!(back.values[0].name, "Share of Sales");
+    assert_eq!(back.values[0].show_as, PivotShowAs::PercentOfGrandTotal);
+    assert_eq!(back.values[1].func, PivotFunc::Average);
+    assert_eq!(back.layout, PivotLayout::Outline);
+    assert!(back.subtotals_top);
+    assert!(back.grand_totals_rows && back.grand_totals_cols);
+    assert!(back.enable_show_details);
+    assert!(!warnings.iter().any(|w| w.contains("PivotTable")), "{warnings:?}");
+}
+
+#[test]
+fn page_filters_and_hidden_items_keep_the_output_rows() {
+    let mut wb = sales();
+    let mut pt = pivot("Filtered", "A6");
+    pt.rows = vec![field("Region")];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    // Product is not on an axis, so it is a report filter; Region's hidden item is a filter on it.
+    pt.filters = vec![
+        PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into()]), slicer: false },
+        PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "West".into()]), slicer: false },
+    ];
+    add(&mut wb, pt);
+    let (pivots, warnings) = read_back(&wb);
+    assert_eq!(pivots.len(), 1, "{warnings:?}");
+    let back = &pivots[0];
+    // One report filter row, then the blank row: the body is two rows below the first filter row.
+    assert_eq!(back.anchor, at("A6"));
+    assert!(back.filters.contains(&PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into()]), slicer: false }));
+    assert!(back.filters.contains(&PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "West".into()]), slicer: false }));
+}
+
+#[test]
+fn a_value_layout_on_rows_keeps_its_place() {
+    let mut wb = sales();
+    let mut pt = pivot("Two values", "A4");
+    pt.rows = vec![field("Region")];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total"), value("Sales", PivotFunc::Count, "Count")];
+    pt.values_on_rows = true;
+    pt.values_position = Some(0);
+    add(&mut wb, pt);
+    let (pivots, _) = read_back(&wb);
+    assert_eq!(pivots.len(), 1);
+    assert!(pivots[0].values_on_rows);
+    assert_eq!(pivots[0].values_position, Some(0));
+}
+
+#[test]
+fn a_missing_source_sheet_leaves_the_table_out_with_a_warning() {
+    let mut wb = sales();
+    add(&mut wb, PivotTable { rows: vec![field("Region")], values: vec![value("Sales", PivotFunc::Sum, "Total")], ..pivot("Lost", "A4") });
+    let bytes = write_ods(&wb).unwrap();
+    let broken = with_content(&bytes, |c| c.replace("Data.A1:Data.C7", "Gone.A1:Gone.C7"));
+    let (back, report) = read_ods(&broken).unwrap();
+    assert!(back.sheets[1].pivots.is_empty());
+    assert!(report.warnings.iter().any(|w| w.contains("PivotTables")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_field_the_source_lacks_is_read_as_named() {
+    // The reader keeps the name; the engine's refresh is what reports that the source has no such field.
+    let mut wb = sales();
+    let mut pt = pivot("Unknown", "A4");
+    pt.rows = vec![field("Nope")];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    add(&mut wb, pt);
+    let (pivots, _) = read_back(&wb);
+    assert_eq!(pivots.len(), 1);
+    assert_eq!(pivots[0].rows[0].source_col, "Nope");
+}
+
+#[test]
+fn two_tables_over_the_same_cells_keep_the_first() {
+    let mut wb = sales();
+    for name in ["First", "Second"] {
+        let mut pt = pivot(name, "A4");
+        pt.rows = vec![field("Region")];
+        pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+        pt.last_range = Some(RangeRef::new(at("A4"), at("B8")));
+        add(&mut wb, pt);
+    }
+    let (pivots, warnings) = read_back(&wb);
+    assert_eq!(pivots.len(), 1);
+    assert_eq!(pivots[0].name, "First");
+    assert!(warnings.iter().any(|w| w.contains("PivotTables")), "{warnings:?}");
+}
+
+#[test]
+fn a_million_row_source_is_read_as_its_range_only() {
+    let mut wb = sales();
+    let mut pt = pivot("Big", "A4");
+    pt.source = "Data!A1:C1000001".into();
+    pt.rows = vec![field("Region")];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    add(&mut wb, pt);
+    let (pivots, warnings) = read_back(&wb);
+    assert_eq!(pivots.len(), 1, "{warnings:?}");
+    assert_eq!(pivots[0].source, "Data!A1:C1000001");
+}
+
+#[test]
+fn a_calculated_field_is_named_as_lost() {
+    let mut wb = sales();
+    let mut pt = pivot("Calc", "A4");
+    pt.rows = vec![field("Region")];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    pt.calculated_fields = vec![PivotCalcField { name: "Double".into(), formula: "=Sales*2".into() }];
+    add(&mut wb, pt);
+    // The writer's warnings name what the file cannot hold; the reader has nothing to say of it.
+    let (_, warnings) = crate::write_ods_report(&wb, &|_, _| String::new()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("calculated fields")), "{warnings:?}");
+}
