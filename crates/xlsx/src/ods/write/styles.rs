@@ -167,7 +167,13 @@ fn fill_props(style: &Style, losses: &mut Losses) -> String {
     if fill.pattern != PatternType::None && fill.pattern != PatternType::Solid {
         losses.fills += 1;
     }
-    match (fill.pattern, fill.fg) {
+    // A gradient is written as its first colour, a solid background; the gradient itself is not written.
+    let gradient = fill.gradient.as_deref().filter(|g| g.stops.len() >= 2);
+    if gradient.is_some() {
+        losses.features.insert("gradient fills");
+    }
+    let colour = gradient.filter(|_| fill.pattern == PatternType::Solid).map_or(fill.fg, |g| g.first_color());
+    match (fill.pattern, colour) {
         (PatternType::None, _) => " fo:background-color=\"transparent\"".into(),
         (_, Color::Rgb(c)) => format!(" fo:background-color=\"#{c:06x}\""),
         _ => " fo:background-color=\"transparent\"".into(),

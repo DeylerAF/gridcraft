@@ -12,8 +12,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
 use gridcraft_model::{
-    Cell, Color, Comment, DefinedName, Font, Formula, Hyperlink, LineInfo, NumFmt, RichRun, RichText, Sheet, StyleId, VertAlign, Workbook,
+    Cell, Color, Comment, DefinedName, Fill, Font, Formula, Hyperlink, LineInfo, NumFmt, RichRun, RichText, Sheet, StyleId, VertAlign, Workbook,
 };
 
 use crate::{read_ods, read_xlsx, write_ods, write_ods_report, write_xlsx};
@@ -618,4 +619,24 @@ fn rich_text_is_written_with_spans_and_read_back_with_the_fonts_of_its_parts() {
     assert!(matches!(&read.value, Value::Text(t) if &**t == text), "the text is the same: {:?}", read.value);
     let got = read.rich_runs().expect("the runs are read back");
     assert_eq!(chars_with_fonts(got), chars_with_fonts(&runs));
+}
+
+/// A gradient fill is written as its first colour, the background of the cell, and the save names the gradient once.
+#[test]
+fn a_gradient_fill_is_written_as_its_first_colour_and_named_once() {
+    let gradient = GradientFill::new(
+        GradientKind::linear(90.0),
+        vec![GradientStop::new(1.0, Color::Rgb(0x00ff00)), GradientStop::new(0.0, Color::Rgb(0xabcdef))],
+    );
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let style = wb.styles.derive(StyleId::DEFAULT, |s| s.fill = Fill::gradient(gradient));
+    let mut s = Sheet::new("Sheet1");
+    put(&mut s, 0, 0, Value::text("gradient"), style);
+    wb.sheets.push(Arc::new(s));
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
+    assert!(content.contains("fo:background-color=\"#abcdef\""), "the first stop, at position 0, is the background: {content}");
+    assert_eq!(warnings.iter().filter(|w| w.contains("gradient fills")).count(), 1, "named once: {warnings:?}");
 }
