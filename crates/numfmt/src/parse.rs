@@ -7,7 +7,7 @@ use crate::calendar::Calendar;
 const MAX_SECTIONS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum DatePart {
+pub enum DatePart {
     Year(u8),
     Month(u8),
     Minute(u8),
@@ -26,17 +26,17 @@ pub(crate) enum DatePart {
 
 impl DatePart {
     /// `[h]`, `[m]` or `[s]`.
-    pub(crate) fn is_elapsed(self) -> bool {
+    pub fn is_elapsed(self) -> bool {
         matches!(self, DatePart::ElapsedH(_) | DatePart::ElapsedM(_) | DatePart::ElapsedS(_))
     }
 
-    pub(crate) fn is_calendar(self) -> bool {
+    pub fn is_calendar(self) -> bool {
         matches!(self, DatePart::Year(_) | DatePart::Month(_) | DatePart::Day(_))
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Tok {
+pub enum Tok {
     Lit(String),
     /// `0`, `#` or `?`.
     Digit(char),
@@ -57,13 +57,28 @@ pub(crate) enum Tok {
     At,
     General,
     Date(DatePart),
+    /// `[$text-lcid]`: a currency symbol and the hex locale id its tag names, when it names one.
+    /// Shown as its text. A quoted `"$"` is a `Lit`, not a symbol.
+    Symbol {
+        text: String,
+        lcid: Option<u32>,
+    },
+    /// `_c`: a space as wide as `c`. Shown as one space.
+    Blank(char),
 }
 
 impl Tok {
+    /// Whether the token shows fixed text: a literal, a currency symbol or a blank. Fraction
+    /// layout and blanking treat these alike.
+    pub(crate) fn is_literal(&self) -> bool {
+        matches!(self, Tok::Lit(_) | Tok::Symbol { .. } | Tok::Blank(_))
+    }
+
     /// Appends the text this token shows when it has no special meaning in its section.
-    pub(crate) fn push_literal(&self, out: &mut String) {
+    pub fn push_literal(&self, out: &mut String) {
         match self {
-            Tok::Lit(s) | Tok::FixedDenom(s) => out.push_str(s),
+            Tok::Lit(s) | Tok::FixedDenom(s) | Tok::Symbol { text: s, .. } => out.push_str(s),
+            Tok::Blank(_) => out.push(' '),
             Tok::Digit(c) => out.push(*c),
             Tok::Point => out.push('.'),
             Tok::Comma => out.push(','),
@@ -78,7 +93,7 @@ impl Tok {
     }
 
     /// The text this token shows when it has no special meaning in its section.
-    pub(crate) fn literal_text(&self) -> String {
+    pub fn literal_text(&self) -> String {
         let mut s = String::new();
         self.push_literal(&mut s);
         s
@@ -86,7 +101,7 @@ impl Tok {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum CondOp {
+pub enum CondOp {
     Eq,
     Ne,
     Lt,
@@ -96,13 +111,13 @@ pub(crate) enum CondOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Cond {
+pub struct Cond {
     pub op: CondOp,
     pub value: f64,
 }
 
 impl Cond {
-    pub(crate) fn test(&self, v: f64) -> bool {
+    pub fn test(&self, v: f64) -> bool {
         match self.op {
             CondOp::Eq => v == self.value,
             CondOp::Ne => v != self.value,
@@ -117,13 +132,13 @@ impl Cond {
 /// A `[$-F800]` / `[$-F400]` tag: the system long date or long time, which the region decides
 /// (the tokens that follow the tag in the code are only the fallback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum System {
+pub enum System {
     LongDate,
     LongTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SecKind {
+pub enum SecKind {
     Number,
     Date,
     Text,
@@ -131,7 +146,7 @@ pub(crate) enum SecKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Section {
+pub struct Section {
     pub toks: Vec<Tok>,
     pub color: Option<FormatColor>,
     pub cond: Option<Cond>,
@@ -372,8 +387,8 @@ fn tokenize(src: &str) -> Raw {
                 continue;
             }
             '_' => {
-                if cs.get(i + 1).is_some() {
-                    push_lit(toks, " ");
+                if let Some(&d) = cs.get(i + 1) {
+                    toks.push(Tok::Blank(d));
                 }
                 i += 2;
                 continue;
@@ -522,7 +537,8 @@ fn bracket(p: &mut RawParts<'_>, content: &str) {
         let sym = body.split('-').next().unwrap_or("");
         if !sym.is_empty() {
             *p.currency = true;
-            push_lit(p.toks, sym);
+            let lcid = body.split('-').nth(1).and_then(|h| u32::from_str_radix(h.trim(), 16).ok());
+            p.toks.push(Tok::Symbol { text: sym.to_string(), lcid });
         }
         return;
     }
@@ -620,7 +636,7 @@ fn analyze_date(mut toks: Vec<Tok>, mut sec: Section) -> Section {
             continue;
         }
         match t {
-            Tok::Date(_) | Tok::Fill(_) => out.push(t.clone()),
+            Tok::Date(_) | Tok::Fill(_) | Tok::Symbol { .. } | Tok::Blank(_) => out.push(t.clone()),
             other => push_lit(&mut out, &other.literal_text()),
         }
         i += 1;
@@ -636,7 +652,7 @@ fn analyze_general(toks: Vec<Tok>, mut sec: Section) -> Section {
     let mut out = Vec::with_capacity(toks.len());
     for t in &toks {
         match t {
-            Tok::General | Tok::Fill(_) => out.push(t.clone()),
+            Tok::General | Tok::Fill(_) | Tok::Symbol { .. } | Tok::Blank(_) => out.push(t.clone()),
             other => push_lit(&mut out, &other.literal_text()),
         }
     }
@@ -648,7 +664,7 @@ fn analyze_text(toks: Vec<Tok>, mut sec: Section) -> Section {
     let mut out = Vec::with_capacity(toks.len());
     for t in &toks {
         match t {
-            Tok::At | Tok::Fill(_) => out.push(t.clone()),
+            Tok::At | Tok::Fill(_) | Tok::Symbol { .. } | Tok::Blank(_) => out.push(t.clone()),
             other => push_lit(&mut out, &other.literal_text()),
         }
     }
@@ -723,7 +739,7 @@ fn analyze_number(mut toks: Vec<Tok>, mut sec: Section) -> Section {
             Tok::Slash => {
                 // Literal text may sit between the bar and the denominator (`#/ #`, `# ?=/=?`).
                 let next_ok = matches!(toks.get(i + 1), Some(Tok::FixedDenom(_)))
-                    || matches!(toks.get(i + 1..).and_then(|s| s.iter().find(|t| !matches!(t, Tok::Lit(_)))), Some(Tok::Digit(_)));
+                    || matches!(toks.get(i + 1..).and_then(|s| s.iter().find(|t| !t.is_literal())), Some(Tok::Digit(_)));
                 // An exponent kept before this bar (`seen_exp`) or any marker still ahead of it.
                 let has_exp = seen_exp || last_exp.is_some_and(|l| l > i);
                 if !fraction_slash && seen_digit && next_ok && !seen_point && !has_exp {
@@ -794,6 +810,17 @@ mod tests {
         assert!(s[0].toks.contains(&Tok::Date(DatePart::Month(1))));
         let s = parse_sections("mm:ss");
         assert!(s[0].toks.contains(&Tok::Date(DatePart::Minute(2))));
+    }
+
+    #[test]
+    fn currency_tags_and_blanks_are_tokens_of_their_own() {
+        // A tag's symbol keeps its hex locale id; a quoted dollar sign is plain text; `_c` keeps its width character.
+        let s = &parse_sections("[$€-407] #,##0_)")[0];
+        assert!(s.toks.contains(&Tok::Symbol { text: "€".into(), lcid: Some(0x407) }), "{:?}", s.toks);
+        assert!(s.toks.contains(&Tok::Blank(')')), "{:?}", s.toks);
+        assert!(parse_sections("\"$\"0")[0].toks.iter().all(|t| !matches!(t, Tok::Symbol { .. })));
+        // A locale tag alone shows no symbol.
+        assert!(parse_sections("[$-409]0")[0].toks.iter().all(|t| !matches!(t, Tok::Symbol { .. })));
     }
 
     #[test]

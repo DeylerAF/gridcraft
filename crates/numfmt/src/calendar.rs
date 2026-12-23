@@ -4,7 +4,7 @@ use gridcraft_core::date::{DateTime, MONTHS, WEEKDAYS, days_from_civil, days_in_
 
 /// The calendar a section's year, month and day parts count in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum Calendar {
+pub enum Calendar {
     #[default]
     Gregorian,
     /// The tabular (arithmetic) Islamic calendar.
