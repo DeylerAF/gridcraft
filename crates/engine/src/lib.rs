@@ -628,8 +628,9 @@ pub struct Session {
     /// dry run is put back, and journaling it would evict the person's own oldest entries.
     pub(crate) journal_paused: u32,
     pub ui_requests: Vec<UiRequest>,
-    /// Format painter source style (sticky when double-clicked).
-    pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
+    /// Format painter source style: the workbook as it was picked, its sheet, the range, whether it
+    /// is sticky (double-clicked), and the uid of the document it was picked in.
+    pub format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool, u64)>,
     /// Find state (last search).
     pub last_find: Option<Json>,
     /// View › Show › Ruler is off (rulers in Page Layout view; an application option).

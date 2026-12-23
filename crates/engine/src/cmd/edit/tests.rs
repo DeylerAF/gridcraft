@@ -1748,6 +1748,36 @@ fn a_same_sheet_paste_of_two_overlapping_rules_keeps_their_precedence_beside_a_s
     assert_eq!(saved_rules(&mut s, 0), cf_rules(&s, 0));
 }
 
+#[test]
+fn a_format_painter_from_another_workbook_does_not_join_a_rule_of_the_same_shape() {
+    // Both workbooks have the same style table, but the painted rules are not this sheet's: the
+    // copies keep their order and add their own rules below the sheet's.
+    let mut s = cf_book();
+    expression_rule_filled(&mut s, "A1", "=A1>5", "#0000FF");
+    expression_rule_filled(&mut s, "A1", "=A1>0", "#FF0000");
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.new_workbook();
+    expression_rule_filled(&mut s, "C1", "=C1>0", "#FF0000");
+    expression_rule_filled(&mut s, "D1", "=D1>5", "#0000FF");
+    s.execute("edit.formatPainter", json!({"apply": "B1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 D1 D1>5", "2 C1 C1>0", "3 B1 B1>0", "4 B1 B1>5"]);
+}
+
+#[test]
+fn the_format_painter_still_joins_its_rule_after_an_edit_on_the_same_sheet() {
+    // The edit gives the workbook a new snapshot and the rule's priority moves: the painted copy is
+    // still the same sheet's rule, so it joins that rule.
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A2", "=A1>0");
+    s.execute("selection.set", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    expression_rule(&mut s, "E1:E3", "=E1<5");
+    s.execute("cell.set", json!({"cell": "A5", "input": "7"})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 E1:E3 E1<5", "2 A1:A2,C1:C2 A1>0"]);
+}
+
 // ---------------------------------------------------------------- Each sheet opens at its own cell
 
 /// A workbook of two sheets, "Sheet1" and "Two", where "Two" was last left on `active` and scrolled

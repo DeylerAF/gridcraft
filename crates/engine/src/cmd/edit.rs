@@ -391,9 +391,13 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
 fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(dest) = str_param(p, "apply").and_then(RangeRef::parse) {
         let exact = bool_param(p, "exact").unwrap_or(false);
-        let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
+        let Some((wb, sheet, src, sticky, doc)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet();
+        // Style ids are reused when the style tables are equal. The sheet is the same only in the
+        // document the format was picked in, as a paste's is: an equal table in another workbook
+        // does not make it the same sheet.
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
+        let same_doc = s.doc()?.uid == doc;
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
             let (h, w) = (src.height(), src.width());
@@ -416,7 +420,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                 cols: 0..=paste_special::tiles_over(dest.width(), w) - 1,
                 area: dest,
                 transpose: false,
-                same_sheet: same && dest_sheet == sheet,
+                same_sheet: same_doc && dest_sheet == sheet,
                 skip_rows: &no_hidden_rows,
                 skip_blanks: None,
             };
@@ -488,7 +492,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let sticky = bool_param(p, "sticky").unwrap_or(false);
     let d = s.doc()?;
-    s.format_painter = Some((d.wb.clone(), d.wb.active_sheet(), d.selection.current(), sticky));
+    s.format_painter = Some((d.wb.clone(), d.wb.active_sheet(), d.selection.current(), sticky, d.uid));
     ok()
 }
 
