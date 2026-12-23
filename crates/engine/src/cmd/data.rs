@@ -30,7 +30,10 @@ pub use filter::{
     filter_values,
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
-pub(crate) use filter::{grow_autofilter, migrate_loaded_autofilters, set_table_criterion, slicer_identity_token, slicer_tile_text};
+pub(crate) use filter::{
+    grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, rows_hidden_by_filters, set_table_criterion, slicer_identity_token,
+    slicer_tile_text, sort_changes_filter,
+};
 use grouping::{detail, group, outline_settings, show_levels, subtotal};
 pub use sort::sort_context;
 use sort::{quick_sort, sort};

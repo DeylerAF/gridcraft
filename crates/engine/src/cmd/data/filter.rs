@@ -6,7 +6,7 @@ use super::{
 };
 use gridcraft_core::date::{DateSystem, datetime_from_serial};
 use gridcraft_model::{Color, DateGroup, DynamicKind};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 // ---------------------------------------------------------------- filter
 
@@ -549,7 +549,39 @@ fn table_filter_range(t: &gridcraft_model::Table) -> Option<RangeRef> {
     (end_row >= t.range.start.row).then(|| RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col)))
 }
 
-/// Precomputed per-criterion stats, blank flags, and lowercased value sets for evaluating a filter over rows.
+struct ValueKeys {
+    labels: HashMap<String, bool>,
+    formatted: HashMap<u32, String>,
+}
+
+impl ValueKeys {
+    /// Marks which criterion spellings are displayed labels, including past the checklist's cap.
+    /// Retains the formatted values so applying the filter or building the checklist can reuse them.
+    fn new(wb: &Workbook, sh: &Sheet, range: RangeRef, col: u32, values: &[String]) -> Self {
+        let mut labels: HashMap<_, _> = values.iter().map(|value| (filter_case_key(value.trim()), false)).collect();
+        let mut remaining = labels.len();
+        let mut formatted = HashMap::new();
+        for row in range.start.row.saturating_add(1)..=range.end.row {
+            if remaining == 0 {
+                break;
+            }
+            let cell = CellRef::new(row, col);
+            let Some(v) = sh.value_ref(cell).filter(|v| !filter_dropdown_blank(v)) else { continue };
+            let shown = formatted_value(wb, sh, cell, v);
+            let text = display_text(wb, sh, cell, &shown);
+            if let Some(is_label) = labels.get_mut(&filter_case_key(text.trim()))
+                && !*is_label
+            {
+                *is_label = true;
+                remaining -= 1;
+            }
+            formatted.insert(row, shown);
+        }
+        Self { labels, formatted }
+    }
+}
+
+/// Precomputed per-criterion statistics, blank flags, and value keys for evaluating rows.
 struct PreparedFilter<'a> {
     range: RangeRef,
     criteria: &'a [(u32, FilterCriterion)],
@@ -557,7 +589,7 @@ struct PreparedFilter<'a> {
     sheet: usize,
     date_sys: DateSystem,
     criterion_blanks: Vec<bool>,
-    criterion_values: HashMap<usize, HashSet<String>>,
+    criterion_values: HashMap<usize, ValueKeys>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
     /// The period of each dynamic date criterion, by its index, counted from today.
     periods: HashMap<usize, Period>,
@@ -589,9 +621,13 @@ impl<'a> PreparedFilter<'a> {
         let criterion_values = criteria
             .iter()
             .enumerate()
-            .filter_map(|(i, (_, c))| match c {
-                FilterCriterion::Values { values, .. } => Some((i, values.iter().map(|v| filter_case_key(v.trim())).collect())),
-                _ => None,
+            .filter_map(|(i, (off, c))| {
+                let FilterCriterion::Values { values, identities, .. } = c else { return None };
+                if identities.iter().any(|id| !id.starts_with("fmtws:")) {
+                    return None;
+                }
+                let col = range.start.col.checked_add(*off)?;
+                Some((i, ValueKeys::new(wb, sh, range, col, values)))
             })
             .collect();
         let mut col_stats = HashMap::new();
@@ -628,6 +664,10 @@ impl<'a> PreparedFilter<'a> {
         }
     }
 
+    fn preformatted(&self, i: usize, row: u32) -> Option<&str> {
+        self.criterion_values.get(&i)?.formatted.get(&row).map(String::as_str)
+    }
+
     /// Evaluates a single criterion `(i, off, crit)` on `row`. `known_shown` is the cell's formatted
     /// value when the caller already has it; otherwise the cell is formatted at most once, and only
     /// for criteria that read its text.
@@ -650,7 +690,7 @@ impl<'a> PreparedFilter<'a> {
         let c = CellRef::new(row, col);
         let v = sh.value(c);
         let formatted = std::cell::OnceCell::new();
-        let shown = || known_shown.unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
+        let shown = || known_shown.or_else(|| self.preformatted(i, row)).unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)));
         let text = || display_text(wb, sh, c, shown());
         match crit {
             FilterCriterion::Values { values, blanks, identities, dates, .. } => {
@@ -667,9 +707,13 @@ impl<'a> PreparedFilter<'a> {
                     if has_primary {
                         row_matches_primary_identities(wb, sh, c, &v, shown, identities)
                     } else {
-                        self.criterion_values
-                            .get(&i)
-                            .is_some_and(|set| set.contains(&filter_case_key(text().trim())) || set.contains(&filter_case_key(v.display().trim())))
+                        self.criterion_values.get(&i).is_some_and(|keys| {
+                            keys.labels.contains_key(&filter_case_key(text().trim()))
+                                || keys.labels.get(&filter_case_key(v.display().trim())).is_some_and(|is_label| {
+                                    // Show Formulas changes the label, not the ability to filter by the result.
+                                    !*is_label || (sh.show_formulas && visible_formula_text(wb, sh, c).is_some())
+                                })
+                        })
                     }
                 };
                 let by_text = if pre_migration {
@@ -952,6 +996,143 @@ fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, cri
     } else {
         return;
     };
+    let Some(shm) = wb.sheet_mut(sheet) else { return };
+    for (row, h) in hide {
+        if h {
+            shm.rows.entry(row).or_default().hidden = true;
+        } else if let Some(e) = shm.rows.get_mut(&row) {
+            e.hidden = false;
+        }
+    }
+}
+
+/// The filters a sort of `body` can change: the sheet's AutoFilter and every filtered table with a
+/// header row. A sheet can hold both (a reopened file keeps its criteria on the tables), so a sort
+/// must consider each. Every table is kept whatever rows the sort covers: a criteria formula can
+/// read the sorted cells from outside its table.
+fn filter_targets(sh: &Sheet) -> Vec<(RangeRef, Vec<(u32, FilterCriterion)>)> {
+    let sheet_filter = sh.autofilter.iter().map(|af| (af.range, af.criteria.clone()));
+    let tables = sh.tables.iter().filter_map(|t| {
+        let data = t.data_range()?;
+        if !t.header_row || t.filter.is_empty() {
+            return None;
+        }
+        Some((RangeRef::new(t.range.start, CellRef::new(data.end.row, t.range.end.col)), t.filter.clone()))
+    });
+    sheet_filter.chain(tables).collect()
+}
+
+/// Whether a criterion reads cell values, so a formula it reads can change its result. Colour
+/// criteria read styles, which a sort moves only by moving the cells themselves.
+fn criterion_reads_values(crit: &FilterCriterion) -> bool {
+    matches!(
+        crit,
+        FilterCriterion::Values { .. }
+            | FilterCriterion::Custom { .. }
+            | FilterCriterion::Top10 { .. }
+            | FilterCriterion::AboveAverage(_)
+            | FilterCriterion::Dynamic { .. }
+    )
+}
+
+/// Whether the formulas in `start` read `body`, directly or through a chain of same-sheet
+/// formulas: a criteria formula can read a sorted cell through an intermediate formula.
+fn formulas_read_body(wb: &Workbook, sheet: usize, start: Vec<CellRef>, body: RangeRef) -> bool {
+    let Some(sh) = wb.sheet(sheet) else { return false };
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = start;
+    while let Some(cell) = pending.pop() {
+        if !seen.insert(cell) {
+            continue;
+        }
+        let Some(e) = sh.cell(cell).and_then(|c| c.formula.as_ref()).and_then(|f| f.expr()) else { continue };
+        for a in gridcraft_calc::eval::precedents(wb, sheet, &e).0 {
+            if a.sheet != sheet {
+                continue;
+            }
+            if a.range.intersects(&body) {
+                return true;
+            }
+            // The formulas inside the area are followed in turn; `seen` ends any cycle.
+            pending.extend(sh.cells.iter_range(a.range).filter(|(_, c)| c.formula.is_some()).map(|(c, _)| c));
+        }
+    }
+    false
+}
+
+/// Whether sorting `body` can change which rows `criteria` over `range` show. It can when the body
+/// moves a criteria cell within the filter's data rows, or when a value criterion's formula reads a
+/// cell the body moves. Otherwise reapplying would reveal rows hidden by hand.
+fn sort_changes_criteria(wb: &Workbook, sheet: usize, range: RangeRef, criteria: &[(u32, FilterCriterion)], body: RangeRef) -> bool {
+    let Some(sh) = wb.sheet(sheet) else { return false };
+    if range.start.row >= range.end.row {
+        return false;
+    }
+    let first_data_row = range.start.row + 1;
+    // Only a body over the data rows can move a criteria cell.
+    let over_data_rows = body.start.row <= range.end.row && body.end.row >= first_data_row;
+    let mut formulas = Vec::new();
+    for (off, crit) in criteria {
+        let col = range.start.col + off;
+        if over_data_rows && body.start.col <= col && col <= body.end.col {
+            return true;
+        }
+        if criterion_reads_values(crit) {
+            let cells = (first_data_row..=range.end.row).map(|row| CellRef::new(row, col));
+            formulas.extend(cells.filter(|c| sh.cell(*c).is_some_and(|c| c.formula.is_some())));
+        }
+    }
+    formulas_read_body(wb, sheet, formulas, body)
+}
+
+/// Whether sorting `body` can change which rows the filter shows, for any filter target on `sheet`.
+pub(crate) fn sort_changes_filter(wb: &Workbook, sheet: usize, body: RangeRef) -> bool {
+    let Some(sh) = wb.sheet(sheet) else { return false };
+    filter_targets(sh).iter().any(|(range, criteria)| sort_changes_criteria(wb, sheet, *range, criteria, body))
+}
+
+/// The rows the sheet's active filters hide as `wb` stands. A sort takes this before it moves cells,
+/// so the refresh can tell a row a filter hid from one the user hid by hand: hidden flags stay with
+/// their row positions across a sort.
+pub(crate) fn rows_hidden_by_filters(wb: &Workbook, sheet: usize) -> std::collections::HashSet<u32> {
+    let mut hidden = std::collections::HashSet::new();
+    let Some(sh) = wb.sheet(sheet) else { return hidden };
+    for (range, criteria) in collect_sheet_filters(sh) {
+        let prepared = PreparedFilter::new(wb, sheet, sh, range, &criteria);
+        hidden.extend((prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).filter(|row| !prepared.row_passes(wb, sh, *row, false)));
+    }
+    hidden
+}
+
+/// Reapply the filters a sort of `body` changed, once the sort's formulas have recalculated, so the
+/// criteria read are the post-sort results. A row stays hidden while any active filter on the sheet
+/// excludes it, so reapplying one table never reveals a row another table hides. `filter_hidden_before`
+/// is `rows_hidden_by_filters` taken before the sort: a row hidden by hand, that no filter hid, stays
+/// hidden. A sheet that does not allow Use AutoFilter keeps its rows as they were.
+pub(crate) fn reapply_after_sort(wb: &mut Workbook, sheet: usize, body: RangeRef, filter_hidden_before: &std::collections::HashSet<u32>) {
+    let Some(sh) = wb.sheet(sheet) else { return };
+    if sh.protection.as_ref().is_some_and(|p| !p.autofilter) {
+        return;
+    }
+    let affected: Vec<RangeRef> = filter_targets(sh)
+        .into_iter()
+        .filter(|(range, criteria)| sort_changes_criteria(wb, sheet, *range, criteria, body))
+        .map(|(range, _)| range)
+        .collect();
+    if affected.is_empty() {
+        return;
+    }
+    let active = collect_sheet_filters(sh);
+    let prepared: Vec<PreparedFilter<'_>> = active.iter().map(|(range, criteria)| PreparedFilter::new(wb, sheet, sh, *range, criteria)).collect();
+    let mut hide: Vec<(u32, bool)> = Vec::new();
+    for range in &affected {
+        for row in range.start.row.saturating_add(1)..=range.end.row {
+            // Hidden flags are per row and a sort never moves them, so a flag that no filter set
+            // before the sort is the user's, and the refresh keeps it.
+            let by_hand = sh.is_row_hidden(row) && !filter_hidden_before.contains(&row);
+            hide.push((row, by_hand || prepared.iter().any(|p| !p.row_passes(wb, sh, row, false))));
+        }
+    }
     let Some(shm) = wb.sheet_mut(sheet) else { return };
     for (row, h) in hide {
         if h {
@@ -1368,13 +1549,19 @@ fn range_filter_choices(
             continue;
         }
         // Each row is formatted once; its label, identity and checkbox all reuse the text.
-        let shown = formatted_value(wb, sh, c, &v);
-        let t = display_text(wb, sh, c, &shown);
-        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(&shown)));
-        let base = cell_base_token(&v, &shown);
+        let formatted;
+        let shown = if let Some(shown) = selected.and_then(|(i, _)| prepared.preformatted(i, row)) {
+            shown
+        } else {
+            formatted = formatted_value(wb, sh, c, &v);
+            &formatted
+        };
+        let t = display_text(wb, sh, c, shown);
+        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, Some(shown)));
+        let base = cell_base_token(&v, shown);
         let split_formulas = sh.show_formulas || selected_identities.is_some_and(|ids| ids.iter().any(|id| id_splits_base(id, &base)));
         let split_fmtws = true;
-        let id = cell_identity_token(wb, sh, c, &base, &shown, split_formulas, split_fmtws);
+        let id = cell_identity_token(wb, sh, c, &base, shown, split_formulas, split_fmtws);
         let val_trimmed = v.display().trim().to_string();
         let formula_src = visible_formula_text(wb, sh, c);
         let has_visible_formula = sh.show_formulas && formula_src.is_some();
@@ -1733,5 +1920,15 @@ mod unicode_filter_tests {
         assert_eq!(format_calls(|| drop(filter_choices(&wb, 0, 0))), non_blank, "with a criterion on the column");
         assert_eq!(filter_choices(&wb, 0, 0), expected(false));
         assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying the criterion");
+
+        // A canonical spelling with no matching label needs the whole column scanned before
+        // checking rows. The scan's formatted text is reused by both consumers.
+        s.execute("data.filterBy", json!({"column": "A", "values": ["1.5"]})).unwrap();
+        let mut wb = (*s.doc().unwrap().wb).clone();
+        let mut choices = Vec::new();
+        assert_eq!(format_calls(|| choices = filter_choices(&wb, 0, 0)), non_blank, "with a criterion without identities");
+        assert_eq!(choices.iter().filter(|c| c.checked).map(|c| c.label.as_str()).collect::<Vec<_>>(), ["1.50"]);
+        assert_eq!(format_calls(|| apply_filter(&mut wb, 0)), non_blank, "applying a criterion without identities");
+        assert!(!wb.active().unwrap().is_row_hidden(1) && wb.active().unwrap().is_row_hidden(2));
     }
 }
