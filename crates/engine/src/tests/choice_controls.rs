@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
+use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_model::{CheckState, FormControl};
+use gridcraft_model::{CheckState, FormControl, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::s;
@@ -419,3 +420,62 @@ fn a_chain_of_control_actions_completes_when_short_and_stops_past_its_depth_limi
     assert_eq!(at(&long, "B1"), Value::Empty);
     assert_eq!(at(&long, "B12"), Value::Empty);
 }
+
+#[test]
+fn a_commit_that_changed_many_cells_stays_quick_with_many_linked_controls_whose_cells_are_empty() {
+    let mut s = s();
+    // Two thousand check boxes whose cells are empty, so none of them takes a value.
+    for k in 0..2_000u32 {
+        s.execute("insert.checkBoxControl", json!({"at": format!("D{}", k + 2), "link": format!("Z{}", k + 2)})).unwrap();
+    }
+    // A commit that changed a million cells: each linked control looks its own empty cell up among
+    // them, which must be a set lookup rather than a scan of the whole list.
+    let edited: Vec<Key> = (0..1_000_000u32).map(|r| (0usize, CellRef::new(r, 0))).collect();
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    let start = std::time::Instant::now();
+    crate::cmd::controls::sync_linked_values(wb, &edited);
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    assert_eq!(entry(&mut s, 1)["value"], json!(false));
+}
+
+#[test]
+fn option_buttons_of_many_group_boxes_are_grouped_and_quick_to_sync_while_no_cell_holds_a_value() {
+    let mut s = s();
+    let mut boxes = Vec::new();
+    for g in 0..300u32 {
+        let row = g * 5 + 1;
+        boxes.push(id(&s
+            .execute("insert.groupBox", json!({"at": format!("F{row}"), "width": 240.0, "height": 60.0, "text": format!("Box {g}")}))
+            .unwrap()));
+        let mut members = Vec::new();
+        for (k, dy) in [10.0, 30.0, 45.0].into_iter().enumerate() {
+            members.push(id(&s
+                .execute(
+                    "insert.optionButton",
+                    json!({"at": format!("F{row}"), "dx": 10.0, "dy": dy, "width": 100.0, "height": 18.0, "text": format!("Choice {k}"), "link": format!("B{}", g + 1)}),
+                )
+                .unwrap()));
+        }
+        // Each box holds its three buttons, and no other.
+        assert_eq!(group(&s, members[0]), members.iter().map(|&m| m as u32).collect::<Vec<_>>());
+    }
+    assert_eq!(boxes.len(), 300);
+    // Their cells are empty, so no group can change: a thousand option buttons in three hundred
+    // boxes must not be grouped again for every commit.
+    let start = std::time::Instant::now();
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    for _ in 0..1_000 {
+        crate::cmd::controls::sync_linked_values(wb, &[]);
+    }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    // A cell that holds a position moves its group's buttons, as before.
+    s.execute("cell.set", json!({"cell": "B1", "input": "2"})).unwrap();
+    let first = boxes.first().copied().unwrap() + 1;
+    assert_eq!(entry(&mut s, first)["value"], json!(false));
+    assert_eq!(entry(&mut s, first + 1)["value"], json!(true));
+}
+

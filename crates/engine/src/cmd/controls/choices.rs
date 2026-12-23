@@ -6,7 +6,7 @@
 //! take their positions in creation order (by id). The cell a group shares is the link of its
 //! first member that has one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
@@ -97,22 +97,23 @@ fn inside(f: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
 /// The option buttons of each group, as indexes into `sh.controls`, each group in creation order.
 /// Option buttons outside every group box form one group of their own.
 pub fn option_groups(sh: &Sheet) -> Vec<Vec<usize>> {
-    // Group boxes, smallest first: the first frame that holds a button is its innermost one.
-    let mut frames: Vec<(usize, f64)> = sh
+    // Group boxes with their frames, smallest first: the first frame that holds a button is its
+    // innermost one. Each frame is measured once, as measuring walks the sheet's custom sizes.
+    let mut frames: Vec<(usize, f64, (f64, f64, f64, f64))> = sh
         .controls
         .iter()
         .enumerate()
         .filter(|(_, c)| c.kind == ControlKind::GroupBox)
         .map(|(i, c)| {
-            let (l, t, r, b) = frame(sh, c);
-            (i, (r - l) * (b - t))
+            let f = frame(sh, c);
+            (i, (f.2 - f.0) * (f.3 - f.1), f)
         })
         .collect();
     frames.sort_by(|a, b| a.1.total_cmp(&b.1));
     let mut groups: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
     for (i, c) in sh.controls.iter().enumerate().filter(|(_, c)| c.kind == ControlKind::OptionButton) {
         let (x, y) = middle(sh, c);
-        let home = frames.iter().map(|(g, _)| *g).find(|&g| sh.controls.get(g).is_some_and(|gc| inside(frame(sh, gc), x, y)));
+        let home = frames.iter().find(|(_, _, f)| inside(*f, x, y)).map(|(g, _, _)| *g);
         groups.entry(home).or_default().push(i);
     }
     groups
@@ -138,7 +139,7 @@ pub fn group_of(sh: &Sheet, id: u32) -> Vec<u32> {
 /// or with one that names no cell of an existing sheet. An empty cell is no value yet, so it moves
 /// nothing: a control loaded from a file keeps its state until its cell is set. A cell that the
 /// command in `edited` emptied reads as cleared (Empty), as it did before.
-fn held_value(wb: &Workbook, host: usize, c: &FormControl, edited: &[Key]) -> Option<Value> {
+fn held_value(wb: &Workbook, host: usize, c: &FormControl, edited: &HashSet<Key>) -> Option<Value> {
     let (si, cell) = link_target(wb, host, c.link.as_deref()?)?;
     let v = wb.sheet(si).and_then(|sh| sh.cell(cell)).map_or(Value::Empty, |x| x.value.clone());
     (!matches!(v, Value::Empty) || edited.contains(&(si, cell))).then_some(v)
@@ -170,7 +171,7 @@ pub enum Change {
 
 /// The changes the linked cells of sheet `si` make to its controls. A control changes only when
 /// its cell says something else than it holds.
-pub fn linked_changes(wb: &Workbook, si: usize, edited: &[Key]) -> Vec<Change> {
+pub fn linked_changes(wb: &Workbook, si: usize, edited: &HashSet<Key>) -> Vec<Change> {
     let Some(sh) = wb.sheet(si) else { return Vec::new() };
     let mut out = Vec::new();
     for (i, c) in sh.controls.iter().enumerate() {
@@ -202,8 +203,10 @@ pub fn linked_changes(wb: &Workbook, si: usize, edited: &[Key]) -> Vec<Change> {
             _ => {}
         }
     }
-    // The cell an option group shares chooses the member at the position it names.
-    for g in option_groups(sh) {
+    // The cell an option group shares chooses the member at the position it names. Groups are
+    // only worked out when an option button's cell holds a value: otherwise no group can change.
+    let owner_holds = sh.controls.iter().filter(|c| c.kind == ControlKind::OptionButton).any(|c| held_value(wb, si, c, edited).is_some());
+    for g in if owner_holds { option_groups(sh) } else { Vec::new() } {
         let members: Vec<&FormControl> = g.iter().filter_map(|&i| sh.controls.get(i)).collect();
         let Some(owner) = members.iter().find(|m| m.link.is_some()) else { continue };
         let Some(v) = held_value(wb, si, owner, edited) else { continue };
@@ -222,11 +225,17 @@ pub fn linked_changes(wb: &Workbook, si: usize, edited: &[Key]) -> Vec<Change> {
 /// editing the cell moves the control. `edited` are the cells the command changed. Sheets without
 /// linked controls are left untouched.
 pub(crate) fn sync_linked_values(wb: &mut Workbook, edited: &[Key]) {
+    // A set, built once: a commit can edit many cells, and each linked control looks its own cell up.
+    let edited: HashSet<Key> = if wb.sheets.iter().any(|sh| sh.controls.iter().any(|c| c.link.is_some())) {
+        edited.iter().copied().collect()
+    } else {
+        return;
+    };
     for si in 0..wb.sheets.len() {
         if !wb.sheet(si).is_some_and(|sh| sh.controls.iter().any(|c| c.link.is_some())) {
             continue;
         }
-        let changes = linked_changes(wb, si, edited);
+        let changes = linked_changes(wb, si, &edited);
         if changes.is_empty() {
             continue;
         }
