@@ -183,7 +183,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("data.filterBy", "column outside the filter range"));
     }
     let off = col - af.range.start.col;
-    let crit = criterion_param(p, date_sys)?;
+    let crit = criterion_param(p, date_sys, crate::cmd::edit::typing_region(s, p))?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         if let Some(a) = sh.autofilter.as_mut() {
@@ -218,7 +218,7 @@ fn filter_table_by(s: &mut Session, p: &Json, sheet: usize, name: &str) -> Resul
         let column = column.ok_or_else(|| bad("data.filterBy", "column outside the filter range"))?;
         (t.name.clone(), column.name.clone())
     };
-    let crit = criterion_param(p, date_sys)?;
+    let crit = criterion_param(p, date_sys, crate::cmd::edit::typing_region(s, p))?;
     edit(s, |cx| {
         set_table_criterion(&mut cx.wb, sheet, &table, &column, crit.clone());
         cx.structural = true;
@@ -234,7 +234,7 @@ fn hidden_rows(s: &Session, sheet: usize) -> Result<Json> {
 
 /// The criterion that the parameters of `data.filterBy` ask for; `None` takes the column's away.
 /// `sys` is the workbook's date system, which a `dynamic` period is counted in.
-fn criterion_param(p: &Json, sys: DateSystem) -> Result<Option<FilterCriterion>> {
+fn criterion_param(p: &Json, sys: DateSystem, region: Option<&gridcraft_core::Region>) -> Result<Option<FilterCriterion>> {
     if bool_param(p, "clear").unwrap_or(false) {
         return Ok(None);
     }
@@ -256,10 +256,16 @@ fn criterion_param(p: &Json, sys: DateSystem) -> Result<Option<FilterCriterion>>
         let blanks = bool_param(p, "blanks").unwrap_or(false);
         Ok(Some(FilterCriterion::Values { values: vec![], blanks, identities: vec![], dates, calendar_type: None }))
     } else if let Some(c) = p.get("custom") {
-        let a =
-            (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default());
-        let b =
-            c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(crate::cmd::edit::json_to_input).unwrap_or_default()));
+        // A value typed in the session's region (`regional: true`) is compared as its en-US number or text.
+        let value = |key: &str| {
+            let text = c.get(key).map(crate::cmd::edit::json_to_input).unwrap_or_default();
+            match region {
+                Some(r) => crate::cmd::edit::canonical_input(&text, sys, r),
+                None => text,
+            }
+        };
+        let a = (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), value("value"));
+        let b = c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), value("value2")));
         Ok(Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) }))
     } else if let Some(t) = p.get("top") {
         Ok(Some(FilterCriterion::Top10 {

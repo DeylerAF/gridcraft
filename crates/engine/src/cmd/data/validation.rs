@@ -178,8 +178,20 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         // An unknown type used to give an "any value" rule, saved as `type="none"`: no validation.
         other => return Err(bad("data.validation", format!("unknown type `{other}` (any, whole, decimal, list, date, time, textLength, custom)"))),
     };
+    // Typed in the session's region (`regional: true`), the values and formulas are stored as en-US text.
+    let region = crate::cmd::edit::typing_region(s, p);
+    let sys = s.doc()?.wb.date_system;
+    let typed = |key: &str| -> Result<Option<String>> {
+        let Some(text) = str_param(p, key) else { return Ok(None) };
+        Ok(Some(match region {
+            Some(r) => regional_rule_text(text, kind, sys, r)?,
+            None => text.to_string(),
+        }))
+    };
+    let formula1 = typed("formula1")?.unwrap_or_default();
+    let formula2 = typed("formula2")?;
     if kind == ValidationKind::List {
-        let source = str_param(p, "formula1").unwrap_or("").trim();
+        let source = formula1.trim();
         if source.trim_start_matches('=').is_empty() {
             return Err(bad("data.validation", "a list validation needs `formula1`"));
         }
@@ -210,14 +222,13 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         Some("information") => ErrorStyle::Information,
         Some(other) => return Err(bad("data.validation", format!("unknown errorStyle `{other}` (stop, warning, information)"))),
     };
-    let f1 = str_param(p, "formula1").unwrap_or("");
-    let f1 = if kind == ValidationKind::List { list_source(f1) } else { f1.trim_start_matches('=').to_string() };
+    let f1 = if kind == ValidationKind::List { list_source(&formula1) } else { formula1.trim_start_matches('=').to_string() };
     let dv = Validation {
         ranges: ranges.clone(),
         kind,
         op: op_param(str_param(p, "operator")),
         f1,
-        f2: str_param(p, "formula2").map(|f| f.trim_start_matches('=').to_string()),
+        f2: formula2.as_deref().map(|f| f.trim_start_matches('=').to_string()),
         allow_blank: bool_param(p, "ignoreBlank").unwrap_or(true),
         in_cell_dropdown: bool_param(p, "dropdown").unwrap_or(true),
         input_title: str_param(p, "inputTitle").unwrap_or("").into(),
@@ -234,6 +245,22 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
         sh.validations.push(dv.clone());
         Ok(Json::Null)
     })
+}
+
+/// A validation value or formula typed in `region`, as the en-US text the rule keeps. A custom
+/// formula must read in the region. A list is its items split at the region's list separator (a
+/// formula or a reference is kept as a formula); a number, date or time item becomes its number.
+fn regional_rule_text(text: &str, kind: ValidationKind, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> Result<String> {
+    match kind {
+        ValidationKind::Custom => crate::cmd::edit::canonical_formula(text, region),
+        ValidationKind::List if text.trim_start().starts_with('=') => crate::cmd::edit::canonical_formula(text, region),
+        ValidationKind::List => Ok(text
+            .split(region.list_separator)
+            .map(|item| crate::cmd::edit::canonical_input(item.trim(), sys, region))
+            .collect::<Vec<_>>()
+            .join(",")),
+        _ => Ok(crate::cmd::edit::canonical_input(text.trim(), sys, region)),
+    }
 }
 
 /// A single cell paired with an absolute row or column alone (such as `$A$2:$A`) isn't a range.

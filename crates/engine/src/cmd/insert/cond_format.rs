@@ -204,6 +204,57 @@ fn cf_value_kind(v: Option<&Json>, default: CfValueKind, cmd: &str) -> Result<Cf
     })
 }
 
+/// A colour-scale stop or data-bar bound typed in `region`: a formula stop keeps its formula in
+/// the region's syntax; a number, date or time becomes the JSON number the stop reads.
+fn regional_stop(stop: &Json, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> Result<Json> {
+    let mut out = stop.clone();
+    let Some(text) = stop.get("value").and_then(Json::as_str) else { return Ok(out) };
+    let value = if stop.get("type").and_then(Json::as_str) == Some("formula") {
+        Json::String(crate::cmd::edit::canonical_formula(text, region)?)
+    } else {
+        match crate::cmd::edit::canonical_input(text, sys, region).parse::<f64>() {
+            Ok(n) if n.is_finite() => json!(n),
+            _ => Json::String(text.to_string()),
+        }
+    };
+    if let Some(o) = out.as_object_mut() {
+        o.insert("value".into(), value);
+    }
+    Ok(out)
+}
+
+/// The rule with the values of a `regional: true` rule read in the session's region: `value`,
+/// `value2`, `formula`, colour-scale `stops` and data-bar `min`/`max` become the en-US text or
+/// numbers the file keeps. A rule without the flag is returned unchanged.
+fn regional_rule(s: &Session, rule: &Json) -> Result<Json> {
+    let mut out = rule.clone();
+    if rule.get("regional").and_then(Json::as_bool) != Some(true) {
+        return Ok(out);
+    }
+    let region = s.region();
+    let sys = s.doc()?.wb.date_system;
+    if let Some(o) = out.as_object_mut() {
+        for key in ["value", "value2"] {
+            if let Some(text) = rule.get(key).and_then(Json::as_str) {
+                o.insert(key.into(), Json::String(crate::cmd::edit::canonical_input(text, sys, region)));
+            }
+        }
+        if let Some(text) = rule.get("formula").and_then(Json::as_str) {
+            o.insert("formula".into(), Json::String(crate::cmd::edit::canonical_formula(text, region)?));
+        }
+        if let Some(list) = rule.get("stops").and_then(Json::as_array) {
+            let stops = list.iter().map(|stop| regional_stop(stop, sys, region)).collect::<Result<Vec<_>>>()?;
+            o.insert("stops".into(), Json::Array(stops));
+        }
+        for key in ["min", "max"] {
+            if let Some(bound) = rule.get(key) {
+                o.insert(key.into(), regional_stop(bound, sys, region)?);
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
     let style = Box::new(cf_style(rule, cmd)?);
@@ -312,7 +363,7 @@ pub(super) fn add_cf(s: &mut Session, p: &Json) -> Result<Json> {
         s.ui_requests.push(crate::UiRequest::Dialog("newFormattingRule".into(), json!({})));
         return ok();
     };
-    let rule = cf_rule(rule, "home.conditionalFormat")?;
+    let rule = cf_rule(&regional_rule(s, rule)?, "home.conditionalFormat")?;
     check_cf_rule("home.conditionalFormat", &rule)?;
     crate::cmd::refuse_unless_allowed(s, sheet, "Changing conditional formatting", |p| p.format_cells)?;
     edit(s, |cx| {
@@ -371,7 +422,7 @@ pub(super) fn manage_cf(s: &mut Session, p: &Json) -> Result<Json> {
             // A number too large for `usize` on this target names no rule: casting it would
             // wrap to a real index and replace that rule instead of reporting out of range.
             let i = usize::try_from(i).map_err(|_| bad("home.manageRules", format!("no conditional format at index {i}")))?;
-            let rule = rule.map(|rule| cf_rule(rule, "home.manageRules")).transpose()?;
+            let rule = rule.map(|rule| cf_rule(&regional_rule(s, rule)?, "home.manageRules")).transpose()?;
             if let Some(rule) = &rule {
                 check_cf_rule("home.manageRules", rule)?;
             }

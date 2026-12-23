@@ -2,6 +2,7 @@ use super::{
     Cell, CellRef, EngineError, Formula, Json, MAX_ROWS, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json,
     locked_cell_error, str_param, target_range, target_ranges, target_sheet,
 };
+use gridcraft_core::Region;
 
 // ---------------------------------------------------------------- entry
 
@@ -17,9 +18,23 @@ pub(crate) fn is_formula_input(input: &str) -> bool {
 }
 
 /// What typing `input` into a cell produces (constant or formula, plus an automatic number
-/// format). Inherits the destination's cell, row or column style, including its number
-/// format, before parsing. Errors when the formula can't be parsed.
+/// format), in the en-US syntax the file uses. Inherits the destination's cell, row or column
+/// style, including its number format, before parsing. Errors when the formula can't be parsed.
 pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gridcraft_model::Workbook) -> Result<Option<Cell>> {
+    input_to_cell_in(input, sheet, at, wb, None)
+}
+
+/// [`input_to_cell`] for text typed in `region` when `region` is given (a command's
+/// `regional: true`): numbers, dates, percentages, money and formulas are read the way the region
+/// writes them, and the cell gets the canonical formula and the format the region's date or number
+/// reads to. `None` reads the en-US way, as the file and agents do.
+pub(crate) fn input_to_cell_in(
+    input: &str,
+    sheet: usize,
+    at: CellRef,
+    wb: &mut gridcraft_model::Workbook,
+    region: Option<&Region>,
+) -> Result<Option<Cell>> {
     let style = wb.sheet(sheet).map(|sh| sh.style_id(at)).unwrap_or_default();
     if input.is_empty() {
         let c = Cell { value: Value::Empty, formula: None, style, py: None, rich: None };
@@ -29,7 +44,10 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     if fmt_is_text {
         return Ok(Some(Cell { value: gridcraft_core::cap_value(Value::text(input)), formula: None, style, py: None, rich: None }));
     }
-    let is_formula = is_formula_input(input);
+    let is_formula = match region {
+        Some(r) => gridcraft_core::parse::starts_formula_in(input, wb.date_system, r),
+        None => is_formula_input(input),
+    };
     if is_formula && gridcraft_model::python::is_py_formula(input) {
         return Err(EngineError::Other(PY_FORMULA.into()));
     }
@@ -37,13 +55,18 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
     // and text when it doesn't (`--`, `+49 170 1234567`); only `=` entries are refused.
     if is_formula
         && !input.starts_with('=')
-        && let Ok(cell) = input_to_cell(&format!("={input}"), sheet, at, wb)
+        && let Ok(cell) = input_to_cell_in(&format!("={input}"), sheet, at, wb, region)
     {
         return Ok(cell);
     }
     if input.starts_with('=') {
         let body = input.strip_prefix('=').unwrap_or(input);
-        let expr = wb.name_call_case(parse_typed_formula(body)?);
+        // A regional formula is read in its region's syntax, then goes through the canonical path.
+        let body = match region {
+            Some(r) => gridcraft_formula::canonical(body, r).map_err(|e| EngineError::Other(format!("There's a problem with this formula: {e}")))?,
+            None => body.to_string(),
+        };
+        let expr = wb.name_call_case(parse_typed_formula(&body)?);
         check_arg_counts(&expr)?;
         let mut cell = Cell::formula(Formula::from_expr(expr));
         cell.style = style;
@@ -70,7 +93,10 @@ pub(crate) fn input_to_cell(input: &str, sheet: usize, at: CellRef, wb: &mut gri
         }
         return Ok(Some(cell));
     }
-    let mut parsed = gridcraft_core::parse::parse_input(input, wb.date_system);
+    let mut parsed = match region {
+        Some(r) => gridcraft_core::parse::parse_input_in(input, wb.date_system, r),
+        None => gridcraft_core::parse::parse_input(input, wb.date_system),
+    };
     // Excel cuts typed text to 32,767 characters (after any leading apostrophe is dropped).
     parsed.value = gridcraft_core::cap_value(parsed.value);
     // Like Excel's automatic percent entry: a bare number of 1 or more typed into a cell already
@@ -135,6 +161,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    let region = typing_region(s, p);
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -151,7 +178,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             // the cell; a cell elsewhere (or on another sheet) gets a one-cell array.
             let selected = cx.sel.current();
             let range = if sheet == active_sheet && selected.contains(at) { selected } else { RangeRef::cell(at) };
-            let mut cell = input_to_cell(&input, sheet, range.start, &mut cx.wb)?.unwrap_or_default();
+            let mut cell = input_to_cell_in(&input, sheet, range.start, &mut cx.wb, region)?.unwrap_or_default();
             // Excel forms no array from a constant: every cell of the selection takes the value.
             if cell.formula.is_none() && !range.is_single() {
                 if range.count() > crate::fill::MAX_FILL_CELLS {
@@ -163,7 +190,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
                     let filled = match by_style.get(&style) {
                         Some(filled) => filled.clone(),
                         None => {
-                            let filled = input_to_cell(&input, sheet, c, &mut cx.wb)?;
+                            let filled = input_to_cell_in(&input, sheet, c, &mut cx.wb, region)?;
                             by_style.insert(style, filled.clone());
                             filled
                         }
@@ -213,7 +240,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             return Ok(Json::Null);
         }
-        let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+        let cell = input_to_cell_in(&input, sheet, at, &mut cx.wb, region)?;
         // A plain text typed over a rich text keeps the formats of the characters it shares.
         let old = cx.wb.sheet(sheet).and_then(|sh| sh.cell(at)).cloned();
         let cell = cell.map(|mut c| {
@@ -267,6 +294,29 @@ fn clipped(text: &str) -> String {
     out
 }
 
+/// The region a command's typed text is read in when it asks with `regional: true`; `None` reads
+/// the en-US way, which is what the file, agents and macros get by default.
+pub(crate) fn typing_region(s: &Session, p: &Json) -> Option<&'static Region> {
+    (bool_param(p, "regional") == Some(true)).then(|| s.region())
+}
+
+/// Text typed in `region` as the en-US text the file keeps: a number, date or time becomes its
+/// number, other text stays as typed. For a value a rule or filter compares.
+pub(crate) fn canonical_input(text: &str, sys: gridcraft_core::date::DateSystem, region: &Region) -> String {
+    match gridcraft_core::parse::parse_input_in(text, sys, region).value {
+        Value::Number(n) => gridcraft_core::number_to_text(n),
+        _ => text.to_string(),
+    }
+}
+
+/// A formula typed in `region`'s syntax, as its en-US body (without the `=`). A formula that does
+/// not read in the region is an error, as typing it would be.
+pub(crate) fn canonical_formula(text: &str, region: &Region) -> Result<String> {
+    let body = text.trim();
+    let body = body.strip_prefix('=').unwrap_or(body);
+    gridcraft_formula::canonical(body, region).map_err(|e| EngineError::Other(format!("This formula doesn't read in the region: {e}")))
+}
+
 pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let start = target_range(s, p)?.start;
@@ -275,6 +325,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
     // sending "05.04.2026" from a dd.mm.yyyy export got 4 May, and "2.500" became 2.5, in silence
     // (#2255). `parse: false` stores a string as the text it is; numbers, booleans and formulas
     // are unaffected either way.
+    let region = typing_region(s, p);
     let parse = match p.get("parse") {
         None | Some(Json::Null) => true,
         Some(Json::Bool(b)) => *b,
@@ -337,7 +388,7 @@ pub(super) fn range_set_values(s: &mut Session, p: &Json) -> Result<Json> {
                             })
                         }
                     }
-                    _ => input_to_cell(&input, sheet, at, &mut cx.wb)?,
+                    _ => input_to_cell_in(&input, sheet, at, &mut cx.wb, region)?,
                 };
                 // A string that became a formula was written as one (`=`), which is deliberate;
                 // only a number (dates and times included), boolean or error is a reading of the
@@ -383,6 +434,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
     let input = str_param(p, "input").unwrap_or("").to_string();
+    let region = typing_region(s, p);
     let origin = s.doc()?.selection.active;
     edit(s, |cx| {
         cx.entry = true;
@@ -403,7 +455,7 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
                 let base = match by_style.get(&style) {
                     Some(c) => c.clone(),
                     None => {
-                        let c = input_to_cell(&input, sheet, at, &mut cx.wb)?;
+                        let c = input_to_cell_in(&input, sheet, at, &mut cx.wb, region)?;
                         by_style.insert(style, c.clone());
                         c
                     }

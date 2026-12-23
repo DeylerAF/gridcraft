@@ -1,5 +1,7 @@
 //! How cells look as text: number formats applied, for the grid, clipboard, CSV and agents.
 
+use gridcraft_core::parse::{parse_input_in, starts_formula_in};
+use gridcraft_core::region::EN_US;
 use gridcraft_core::{CellRef, RangeRef, Region, Value};
 use gridcraft_model::{Color, RichRun, Sheet, Underline, Workbook};
 use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
@@ -31,6 +33,28 @@ pub fn format(v: &Value, code: &str, wb: &Workbook) -> Formatted {
 /// [`format`] in an explicit region instead of the workbook's.
 pub fn format_in(v: &Value, code: &str, wb: &Workbook, region: &Region) -> Formatted {
     format_value_in(v, &parsed(code), wb.date_system, region)
+}
+
+/// [`text_needs_quote_prefix`] for text the person reads in `region`: `1,5` is a number there.
+fn text_needs_quote_prefix_in(t: &str, sys: gridcraft_core::date::DateSystem, region: &Region) -> bool {
+    if t.is_empty() {
+        return false;
+    }
+    let first = t.chars().next();
+    if matches!(first, Some('=' | '\'')) {
+        return true;
+    }
+    // A `+` or `-` entry that reads as a regional formula becomes one, as `text_needs_quote_prefix` says.
+    if matches!(first, Some('+' | '-'))
+        && starts_formula_in(t, sys, region)
+        && gridcraft_formula::canonical(t, region)
+            .ok()
+            .and_then(|c| crate::cmd::edit::parse_typed_formula(&c).ok())
+            .is_some_and(|e| crate::cmd::edit::check_arg_counts(&e).is_ok())
+    {
+        return true;
+    }
+    !matches!(parse_input_in(t, sys, region).value, Value::Text(ref x) if x.as_ref() == t)
 }
 
 /// Whether typing `t` back into a General cell would not give the text `t` again (it would parse
@@ -81,17 +105,82 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if reads_back(&shown) {
         return shown;
     }
-    let Some(dt) = gridcraft_core::date::datetime_from_serial(wb.date_system, *n) else { return raw };
+    let Some(iso) = iso_date_text(wb.date_system, *n) else { return raw };
+    if reads_back(&iso) { iso } else { raw }
+}
+
+/// What the editor starts from for `c` in `region`: [`edit_text`] written the way the person reads
+/// and types numbers there. A decimal comma, a date in the region's order, a percentage with its
+/// sign (150% is typed as 150%, where a bare 1.5 would be 0.015) and a formula in the region's
+/// syntax. Committing the text unchanged with `regional: true` gives the same cell.
+pub fn edit_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -> String {
+    let raw = sheet.input_text(c);
+    let Some(cell) = sheet.cell(c) else { return raw };
+    if let Value::Text(t) = &cell.value
+        && cell.formula.is_none()
+        && wb.styles.get(cell.style).num_fmt.as_str() != "@"
+        && text_needs_quote_prefix_in(t, wb.date_system, region)
+    {
+        return format!("'{raw}");
+    }
+    if cell.py.is_some() {
+        return raw;
+    }
+    if cell.formula.is_some() {
+        let body = raw.strip_prefix('=').unwrap_or(&raw);
+        return gridcraft_formula::localize(body, region).map(|l| format!("={l}")).unwrap_or(raw);
+    }
+    let Value::Number(n) = &cell.value else { return raw };
+    let code = wb.styles.get(cell.style).num_fmt.as_str();
+    if parsed(code).is_date() {
+        return date_text_in(wb, cell, *n, code, region).unwrap_or(raw);
+    }
+    if code.ends_with('%') {
+        return percent_text(*n, region);
+    }
+    raw.replace('.', &region.decimal.to_string())
+}
+
+/// A date or time for the editor in `region`: its shown text when that reads back as the same
+/// serial, else the ISO form (see [`edit_text`]), else `None`.
+fn date_text_in(wb: &Workbook, cell: &gridcraft_model::Cell, n: f64, code: &str, region: &Region) -> Option<String> {
+    let reads_back = |s: &str| matches!(parse_input_in(s, wb.date_system, region).value, Value::Number(m) if (m - n).abs() < 1e-9);
+    let shown = format_in(&cell.value, code, wb, region).text;
+    if reads_back(&shown) {
+        return Some(shown);
+    }
+    let iso = iso_date_text(wb.date_system, n)?;
+    reads_back(&iso).then_some(iso)
+}
+
+/// The ISO form of a serial: `yyyy-mm-dd`, `hh:mm:ss` for a time alone, both for a date-time.
+fn iso_date_text(sys: gridcraft_core::date::DateSystem, n: f64) -> Option<String> {
+    let dt = gridcraft_core::date::datetime_from_serial(sys, n)?;
     let time = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
-    let iso = if *n < 1.0 {
+    Some(if n < 1.0 {
         time
     } else if n.fract() == 0.0 {
         date
     } else {
         format!("{date} {time}")
-    };
-    if reads_back(&iso) { iso } else { raw }
+    })
+}
+
+/// A fraction shown as a percentage in `region`: `7%` for 0.07. The percentage is the value times
+/// 100 rounded to 15 significant digits, when reading it back gives the same value; otherwise the
+/// fraction itself, or the scaled value with its sign.
+fn percent_text(n: f64, region: &Region) -> String {
+    let dec = region.decimal.to_string();
+    let scaled = n * 100.0;
+    let rounded: f64 = format!("{scaled:.14e}").parse().unwrap_or(scaled);
+    if rounded / 100.0 == n {
+        return format!("{rounded}").replace('.', &dec) + "%";
+    }
+    if n.abs() < 1.0 {
+        return format!("{n}").replace('.', &dec);
+    }
+    format!("{scaled}").replace('.', &dec) + "%"
 }
 
 /// Whether `c` has a formula or Python code that must not be shown: its cell is formatted
@@ -173,6 +262,13 @@ pub fn value_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     value_text_of(wb, sheet, c, &sheet.value(c))
 }
 
+/// [`value_text`] in `region`: its decimal mark, group separator, names and dates, with the same
+/// full digits. Save As CSV with `csvRegional` writes this; the default is en-US.
+pub fn value_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -> String {
+    let style = wb.styles.get(sheet.style_id(c));
+    with_fill_space(gridcraft_numfmt::format_value_full_in(&sheet.value(c), &parsed(style.num_fmt.as_str()), wb.date_system, region))
+}
+
 /// [`value_text`] of a value given apart from the cell (a formula's result not yet stored),
 /// through the cell's number format.
 pub(crate) fn value_text_of(wb: &Workbook, sheet: &Sheet, c: CellRef, v: &Value) -> String {
@@ -223,6 +319,13 @@ fn with_fill_space(f: Formatted) -> String {
 /// workbook's region: `edit.paste` and Get Data from a range read it back the en-US way, so a
 /// regional `1.234,50` would come back as text.
 pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
+    range_text_in(wb, sheet, r, &EN_US)
+}
+
+/// [`range_text`] as the person reads the cells in `region`: decimal marks, dates in their order
+/// and money in their sign, for the other programs the person pastes into. The internal paste
+/// takes its own copy from the clipboard's stored cells, so this text is not what it reads back.
+pub fn range_text_in(wb: &Workbook, sheet: usize, r: RangeRef, region: &Region) -> String {
     let Some(sh) = wb.sheet(sheet) else { return String::new() };
     let mut out = String::new();
     let r = clipboard_range(r);
@@ -236,7 +339,7 @@ pub fn range_text(wb: &Workbook, sheet: usize, r: RangeRef) -> String {
                 out.push('\t');
             }
             first = false;
-            let t = cell_text_in(wb, sh, CellRef::new(row, col), &gridcraft_core::region::EN_US);
+            let t = cell_text_in(wb, sh, CellRef::new(row, col), region);
             // Like Excel, only text with a tab or line break is quoted (its quotes doubled);
             // `say "hi"` is copied as it is (#2225).
             if t.contains(['\t', '\n', '\r']) {
