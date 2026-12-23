@@ -170,6 +170,26 @@ fn raised(vert: gridcraft_model::VertAlign, nominal: f32) -> (f32, f32) {
     }
 }
 
+/// Most times a character of a format, or the text of a cell with the Fill alignment, is repeated.
+const MAX_REPEATS: usize = 1000;
+
+/// A text whose format repeats a character (`$* #,##0.00`) as the pieces of a line `width` wide: what stands before the
+/// character at its left, the character as often as it fits, and what comes after it at its right. `None` where there is
+/// no room between the two.
+fn filled_segments(like: Segment, (filler, at): (char, usize), width: f32) -> Option<Vec<Segment>> {
+    let wide = |text: &str| gridcraft_pdf::text_width(like.font, like.size, text);
+    let (before, after) = (like.text.get(..at)?.to_string(), like.text.get(at..)?.to_string());
+    let (left, right) = (wide(&before), wide(&after));
+    let gap = width - left - right;
+    if gap <= 0.0 {
+        return None;
+    }
+    let filler = if filler.is_whitespace() { String::new() } else { filler.to_string() };
+    let count = if filler.is_empty() { 0 } else { ((gap / wide(&filler).max(0.1)) as usize).min(MAX_REPEATS) };
+    let part = |text: String, width: f32| Segment { text, width, ..like };
+    Some(vec![part(before, left), part(filler.repeat(count), gap), part(after, right)])
+}
+
 /// The runs of cell `c` as the pieces of one printed line, when they join to the printed `text`
 /// (see `display::rich_runs`). `size_k` is the cell's size as printed over its own (shrink to fit),
 /// `color` the colour a run without one of its own takes.
@@ -324,6 +344,7 @@ pub fn cell_print_text_override(wb: &Workbook, sh: &Sheet, c: CellRef, value: &V
     error_text.map(str::to_owned)
 }
 
+/// The text of a cell, and the character its format repeats with its place in it.
 fn text_for_print(
     b: &Block,
     placement: &TextPlacement<'_>,
@@ -332,19 +353,77 @@ fn text_for_print(
     font: Font,
     size: f32,
     avail: f32,
-) -> String {
+) -> (String, Option<(char, usize)>) {
     if let Some(text) = cell_print_text_override(b.wb, b.sh, placement.cell, value) {
-        return text;
+        return (text, None);
     }
     if placement.look.style.num_fmt.as_str() == "General"
         && let Value::Number(n) = value
     {
         let digit = gridcraft_pdf::text_width(font, size, "0").max(0.1);
         let max_chars = (avail / digit).floor().max(1.0) as usize;
-        return gridcraft_numfmt::format_general_fit_in(*n, max_chars.min(11), b.wb.region).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
+        let text = gridcraft_numfmt::format_general_fit_in(*n, max_chars.min(11), b.wb.region).unwrap_or_else(|| "#".repeat(max_chars.min(255)));
+        return (text, None);
     }
     // The look's code, which a conditional format can override (#1163), formatted once by the caller.
-    with_fill_space(formatted.text, formatted.fill)
+    (formatted.text, formatted.fill)
+}
+
+/// The lines of a turned text, with the sizes they are placed by.
+struct Turned<'a> {
+    lines: &'a [TextLine],
+    font: Font,
+    size: f32,
+    color: [u8; 3],
+    rise: f32,
+    ascent: f32,
+    descent: f32,
+    line_h: f32,
+    /// How far they are turned, in degrees: up for the positive ones.
+    deg: f32,
+    h_align: HAlign,
+    v_align: VAlign,
+    /// The space at the sides of the cell, and the indent.
+    pads: (f32, f32),
+}
+
+/// Draws a turned text: the box it takes stands in the cell as the alignments say. The lines of an upright one all begin,
+/// or end, at the side of the cell that the vertical alignment names.
+fn draw_turned(pg: &mut Page, b: &Block, t: &Turned<'_>, (x, y, w, h): (f32, f32, f32, f32)) {
+    let widths: Vec<f32> = t.lines.iter().map(|line| gridcraft_pdf::text_width_with_direction(t.font, t.size, &line.text, line.direction)).collect();
+    let wide = widths.iter().copied().fold(0.0, f32::max);
+    let tall = t.ascent + t.descent + t.lines.len().saturating_sub(1) as f32 * t.line_h;
+    let angle = -t.deg.to_radians();
+    let (sin, cos) = angle.sin_cos();
+    let turn = |(along, down): (f32, f32)| (along * cos - down * sin, along * sin + down * cos);
+    let corners = [(0.0, 0.0), (wide, 0.0), (0.0, tall), (wide, tall)].map(turn);
+    let least = corners.iter().fold((0.0_f32, 0.0_f32), |least, corner| (least.0.min(corner.0), least.1.min(corner.1)));
+    let most = corners.iter().fold((0.0_f32, 0.0_f32), |most, corner| (most.0.max(corner.0), most.1.max(corner.1)));
+    let (box_w, box_h) = (most.0 - least.0, most.1 - least.1);
+    let (pad, indent) = t.pads;
+    let left = match t.h_align {
+        HAlign::Center => x + (w - box_w) / 2.0,
+        HAlign::Right => x + w - pad - indent - box_w,
+        _ => x + pad + indent,
+    };
+    let top = match t.v_align {
+        VAlign::Top => y + pad,
+        VAlign::Bottom => y + h - pad - box_h,
+        VAlign::Center | VAlign::Justify | VAlign::Distributed => y + (h - box_h) / 2.0,
+    };
+    let from = (b.text_x(left, box_w) - least.0, top - least.1);
+    for (i, (line, width)) in t.lines.iter().zip(widths).enumerate() {
+        let part = match (t.deg.abs() == 90.0, t.v_align, t.h_align) {
+            (true, VAlign::Top, _) => f32::from(u8::from(t.deg > 0.0)),
+            (true, VAlign::Bottom, _) => f32::from(u8::from(t.deg < 0.0)),
+            (true, ..) | (false, _, HAlign::Center) => 0.5,
+            (false, _, HAlign::Right) => 1.0,
+            (false, ..) => 0.0,
+        };
+        let (dx, dy) = turn(((wide - width) * part, t.ascent + i as f32 * t.line_h - t.rise));
+        let origin = Point::new(from.0 + dx, from.1 + dy);
+        pg.text_rotated_with_direction(Baseline { origin, angle }, t.size, t.font, t.color, &line.text, line.direction);
+    }
 }
 
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
@@ -378,7 +457,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let rot = st.align.rotation;
     let upright_number = upright_number_extent(&st.align, is_num, sh.show_formulas, upright_avail);
     let fit_width = upright_number.unwrap_or(avail);
-    let mut text = text_for_print(b, &placement, &v, formatted, font, size, fit_width);
+    let (mut text, mut filler) = text_for_print(b, &placement, &v, formatted, font, size, fit_width);
     if !wrap {
         text = text.replace(['\n', '\r'], " ");
     }
@@ -386,19 +465,32 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         return;
     }
     let direction = text_direction(st.align.reading_order.unwrap_or_default()).resolve(&text);
+    let repeats = st.align.h == HAlign::Fill && !wrap && rot == 0;
+    // A character of the format is repeated over the cell where the text is one plain line; elsewhere it is a space.
+    if repeats || wrap || rot != 0 || sh.right_to_left || direction != TextDirection::LeftToRight {
+        text = with_fill_space(text, filler.take());
+    }
     let mut tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
-    if st.align.shrink && !st.align.wrap && tw > fit_width && tw > 0.0 {
+    if repeats {
+        text = text.repeat(((avail / tw.max(0.1)) as usize).clamp(1, MAX_REPEATS));
+        tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
+    }
+    if st.align.shrink && !st.align.wrap && !repeats && tw > fit_width && tw > 0.0 {
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if is_num && !wrap && tw > fit_width + 0.01 && !sh.show_formulas {
+    if is_num && !wrap && !repeats && tw > fit_width + 0.01 && !sh.show_formulas {
+        filler = None;
         let hash = gridcraft_pdf::text_width(font, size, "#").max(0.1);
         text = "#".repeat(((fit_width / hash).floor().max(1.0) as usize).min(255));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
     // Rich text prints as runs only on one line, left to right, unrotated and on a sheet that is not
     // mirrored; any other layout prints the cell's text in its one font.
-    let rich = if !wrap && rot == 0 && direction == TextDirection::LeftToRight && !sh.right_to_left && !is_num {
+    let rich = if let Some(filler) = filler {
+        let (underline, strike) = (st.font.underline, st.font.strike);
+        filled_segments(Segment { text: text.clone(), font, size, color, rise, underline, strike, width: tw }, filler, avail)
+    } else if !wrap && rot == 0 && direction == TextDirection::LeftToRight && !sh.right_to_left && !is_num && !repeats {
         rich_segments(b, c, l.cf.as_ref(), &text, size / full_size.max(f32::MIN_POSITIVE), color)
     } else {
         None
@@ -440,7 +532,12 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let spans = st.align.h == HAlign::CenterAcross && !wrap && !merged && rot == 0;
     let across = if spans { center_across_width(&wb.styles, sh, c, merges) * b.k } else { 0.0 };
     let (mut clip_l, mut clip_r) = (x, x + w + across);
-    if !wrap && !merged && !is_num && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
+    if rotated && rot.abs() != 90 {
+        // A slanted text is not cut at the sides of its cell, as the headings of narrow columns are written.
+        if !merged {
+            (clip_l, clip_r) = limits;
+        }
+    } else if !wrap && !merged && !is_num && !repeats && rot.abs() != 90 && across <= 0.0 && tw + 2.0 * pad + indent > w {
         let need = tw + 2.0 * pad + indent - w;
         (clip_l, clip_r) = extend_text_bounds(sh, c, merges, b.k, need, h_align, (clip_l, clip_r));
     }
@@ -449,35 +546,10 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     pg.save();
     pg.clip_rect(b.text_x(clip_l, clip_r - clip_l), y, (clip_r - clip_l).max(0.0), h);
     if rotated {
-        // Rotated text: anchored at the bottom-left (upward) or top-left (downward) of the cell.
-        // Wrapped lines stack rightward for upward text and leftward for downward text, so
-        // downward text starts its first line far enough in for the last to end at the left pad.
-        let deg = (rot as f32).clamp(-90.0, 90.0);
-        let angle = -deg.to_radians();
-        let last = lines.len().saturating_sub(1) as f32;
-        let glyph_ascent = extents.map_or(size * 0.8, |e| e.0);
-        // A downward upright number starts at the top pad. Glyph ascent extends sideways.
-        let downward_inset = upright_number.map_or(glyph_ascent, |_| 0.0);
-        for (i, t) in lines.iter().enumerate() {
-            let i = i as f32;
-            let (ox, oy) = if deg > 0.0 {
-                (x + pad + glyph_ascent * deg.to_radians().sin() + i * line_h, y + h - pad)
-            } else {
-                (x + pad + (last - i) * line_h, y + pad + downward_inset)
-            };
-            let tw = gridcraft_pdf::text_width_with_direction(font, size, &t.text, t.direction);
-            let (sn, cs) = angle.sin_cos();
-            let (ascent, descent) = extents.unwrap_or((size * 0.8, size * 0.22));
-            let ox = if sh.right_to_left { b.mirror_axis - ox - tw * cs - (ascent - descent) * sn } else { ox };
-            pg.text_rotated_with_direction(
-                Baseline { origin: Point::new(ox + rise * sn, oy - rise * cs), angle },
-                size,
-                font,
-                color,
-                &t.text,
-                t.direction,
-            );
-        }
+        let (ascent, descent) = extents.unwrap_or((size * 0.8, size * 0.22));
+        let (deg, v_align) = ((rot as f32).clamp(-90.0, 90.0), st.align.v);
+        let turned = Turned { lines: &lines, font, size, color, rise, ascent, descent, line_h, deg, h_align, v_align, pads: (pad, indent) };
+        draw_turned(pg, b, &turned, rect);
         pg.restore();
         return;
     }
@@ -485,10 +557,24 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         // Vertical stacked text.
         let stacked: String = lines.iter().map(|line| line.text.as_str()).collect();
         let chars: Vec<&str> = stacked.graphemes(true).take(500).collect();
-        let mut yy = y + pad + extents.map_or(size * 0.8, |e| e.0);
+        let spare = (h - 2.0 * pad - chars.len() as f32 * line_h).max(0.0);
+        let above = match st.align.v {
+            VAlign::Top => 0.0,
+            VAlign::Bottom => spare,
+            VAlign::Center | VAlign::Justify | VAlign::Distributed => spare / 2.0,
+        };
+        let widest = chars.iter().map(|ch| gridcraft_pdf::text_width(font, size, ch)).fold(0.0, f32::max);
+        // In the middle of the cell when nothing else is said, as in Excel.
+        let left = match h_align {
+            _ if matches!(st.align.h, HAlign::General) => x + (w - widest) / 2.0,
+            HAlign::Right => x + w - pad - indent - widest,
+            HAlign::Center => x + (w - widest) / 2.0,
+            _ => x + pad + indent,
+        };
+        let mut yy = y + pad + above + extents.map_or(size * 0.8, |e| e.0);
         for ch in chars {
             let cw = gridcraft_pdf::text_width(font, size, ch);
-            pg.text_with_direction(Point::new(b.text_x(x + (w - cw) / 2.0, cw), yy), size, font, color, ch, direction);
+            pg.text_with_direction(Point::new(b.text_x(left + (widest - cw) / 2.0, cw), yy), size, font, color, ch, direction);
             yy += line_h;
             if yy > y + h + line_h {
                 break;
@@ -509,7 +595,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             let mut sx = b.text_x(lx, total);
             for s in segs {
                 let base = ly - s.rise;
-                pg.text_with_direction(Point::new(sx, base), s.size, s.font, s.color, &s.text, direction);
+                if !s.text.is_empty() {
+                    pg.text_with_direction(Point::new(sx, base), s.size, s.font, s.color, &s.text, direction);
+                }
                 if s.underline != Underline::None {
                     let uw = (s.size * 0.06).max(0.2);
                     pg.stroke_line(sx, base + s.size * 0.12, sx + s.width, base + s.size * 0.12, uw, s.color);

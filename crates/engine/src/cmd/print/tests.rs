@@ -2452,6 +2452,8 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
     for (col, code) in codes.iter().enumerate() {
         let v = wb.active().unwrap().value(CellRef::new(0, col as u32));
         let shown = crate::display::value_text_as(wb, &v, code);
+        // The character a format repeats is written beside the text it follows.
+        let shown = shown.trim_end();
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
 }
@@ -2741,6 +2743,108 @@ fn texts(page: &str) -> Vec<(String, f32, f32, f32)> {
             ))
         })
         .collect()
+}
+
+/// The texts of a page with one cell, `input` in A1 that is 192 by 96 pixels, after some commands on it: each with its size
+/// and place from the corner of the cell, in pixels to the right and down.
+fn cell_texts(input: &str, commands: &[(&str, Json)]) -> Vec<(String, f32, f32, f32)> {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": input})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:A", "width": 192})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 96})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"left": 1, "top": 1})).unwrap();
+    for (command, params) in commands {
+        s.execute(command, params.clone()).unwrap();
+    }
+    let page = pdf_pages(&mut s).remove(0);
+    texts(&page).into_iter().map(|(text, size, x, y)| (text, size, (x - 72.0) / 0.75, (792.0 - 72.0 - y) / 0.75)).collect()
+}
+
+#[test]
+fn a_character_repeated_by_a_format_fills_the_cell() {
+    let format = |code: &str| vec![("home.numberFormat", json!({"range": "A1", "code": code}))];
+    let near = |a: f32, b: f32| (a - b).abs() < 0.6;
+    // An accounting format: the sign at the left, the number at the right.
+    let shown = cell_texts("1234.5", &format("\"$\"* #,##0.00"));
+    let [(sign, size, left, _), (number, _, right, _)] = &shown[..] else { panic!("{shown:?}") };
+    let width = gridcraft_pdf::text_width(Font::Helvetica, *size, number) / 0.75;
+    assert_eq!((sign.as_str(), number.as_str()), ("$", "1,234.50"));
+    assert!(near(*left, 2.0) && near(right + width, 190.0), "{shown:?}");
+    // A character that is seen goes between the two, as often as it fits.
+    let shown = cell_texts("7", &format("0*-"));
+    assert_eq!((shown[0].0.as_str(), shown.len()), ("7", 2), "{shown:?}");
+    assert!(shown[1].0.len() > 30 && shown[1].0.chars().all(|c| c == '-'), "{shown:?}");
+    // Where there is no room for it the text needs no more than its own width.
+    let mut narrow = format("\"$\"* #,##0.00");
+    narrow.push(("home.columnWidth", json!({"cols": "A:A", "width": 80})));
+    assert_eq!(cell_texts("12345.6", &narrow).iter().map(|(text, ..)| text.as_str()).collect::<String>(), "$12,345.60");
+}
+
+#[test]
+fn a_cell_with_the_fill_alignment_repeats_its_text() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["-", null], [5, null], ["A text wider than its column", null]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1:A3", "style": {"align": {"h": "Fill"}}})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let shown = texts(&page);
+    assert!(shown[0].0.len() > 5 && shown[0].0.chars().all(|c| c == '-'), "{shown:?}");
+    assert!(shown[1].0.len() > 3 && shown[1].0.chars().all(|c| c == '5'), "{shown:?}");
+    assert_eq!(shown[2].0, "A text wider than its column", "one that is wider is cut, and does not go on over the cells beside it");
+    let clips: Vec<f32> = page.lines().filter_map(|line| line.strip_suffix(" re W n")?.split(' ').nth(2)?.parse().ok()).collect();
+    assert!(clips.iter().filter(|width| (**width - 48.0).abs() < 0.01).count() >= 3, "each text is cut at its own cell: {clips:?}");
+}
+
+#[test]
+fn a_turned_text_stands_where_the_alignments_say() {
+    let align =
+        |h: &str, v: &str, turn: i32| vec![("home.formatCells", json!({"range": "A1", "style": {"align": {"h": h, "v": v, "rotation": turn}}}))];
+    let place = |h: &str, v: &str, turn: i32| {
+        let shown = cell_texts("Total", &align(h, v, turn));
+        let [(_, size, x, y)] = shown[..] else { panic!("{shown:?}") };
+        (x, y, gridcraft_pdf::text_width(Font::Helvetica, size, "Total") / 0.75)
+    };
+    let near = |a: f32, b: f32| (a - b).abs() < 1.5;
+    // Upwards: the letters stand on a line that goes up, from the bottom, from the top less its length, or in the middle.
+    for (v, from) in [("Bottom", 94.0), ("Top", 2.0), ("Center", 48.0)] {
+        let (x, y, long) = place("Center", v, 90);
+        let part = match v {
+            "Bottom" => 0.0,
+            "Top" => 1.0,
+            _ => 0.5,
+        };
+        assert!(near(y, from + long * part), "{v}: {y}, not {from} and {part} of {long}");
+        assert!((92.0..108.0).contains(&x), "in the middle of the cell: {x}");
+    }
+    // Downwards, the text ends at the bottom.
+    let (_, y, long) = place("Center", "Bottom", -90);
+    assert!(near(y, 94.0 - long), "{y}");
+    let (left, ..) = place("Left", "Bottom", 90);
+    let (right, ..) = place("Right", "Bottom", 90);
+    assert!(left < 20.0 && right > 180.0, "{left} {right}");
+    // Slanted by 45 degrees, its box is in the middle.
+    let (x, y, long) = place("Center", "Center", 45);
+    let across = long * std::f32::consts::FRAC_1_SQRT_2;
+    assert!((x - (96.0 - across / 2.0)).abs() < 10.0 && (y - (48.0 + across / 2.0)).abs() < 10.0, "{x} {y} {across}");
+}
+
+#[test]
+fn a_slanted_heading_is_not_cut_at_the_side_of_its_column() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["A long heading", "Another", "Third"]]})).unwrap();
+    s.execute("home.columnWidth", json!({"cols": "A:C", "width": 30})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "1:1", "height": 90})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A1:C1", "style": {"align": {"rotation": 45}}})).unwrap();
+    let page = pdf_pages(&mut s).remove(0);
+    let before = page.split("(A long heading)").next().unwrap();
+    let clip: Vec<f32> = before.lines().rev().find_map(|line| line.strip_suffix(" re W n")).unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!((clip[2] - 67.5).abs() < 0.1, "as wide as the three columns: {clip:?}");
+}
+
+#[test]
+fn a_stacked_text_stands_where_the_vertical_alignment_says() {
+    let top = |v: &str| cell_texts("AB", &[("home.formatCells", json!({"range": "A1", "style": {"align": {"v": v, "rotation": 255}}}))])[0].3;
+    let (high, middle, low) = (top("Top"), top("Center"), top("Bottom"));
+    assert!(high < 20.0 && middle > high + 15.0 && low > middle + 15.0, "{high} {middle} {low}");
 }
 
 #[test]
