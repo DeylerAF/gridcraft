@@ -1,6 +1,6 @@
 //! Reading worksheet parts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use craft_xlsx::{
@@ -51,6 +51,9 @@ struct LinkBudget {
 #[derive(Default)]
 struct RowState {
     shared: HashMap<u32, Shared>,
+    /// The `<is>` elements, by cell, of the inline strings read again from the sheet part (see
+    /// [`inline_items_to_read_again`]).
+    inline_items: HashMap<CellRef, El>,
     /// Skip the fallback scan for sheets with no candidate formula left after unwrapping.
     may_keep_google_sheets_fallbacks: bool,
     /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
@@ -269,6 +272,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     if too_many_merges {
         cx.warn(format!("sheet \"{name}\" is damaged: more than {} merge cells", crate::xml::MAX_XML_NODES));
     }
+    st.inline_items = inline_items_to_read_again(cx, part, name, &rows);
     for row in &rows {
         read_craft_row(cx, &mut sheet, &mut st, row).map_err(craft_error)?;
     }
@@ -924,6 +928,57 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
     Ok(())
 }
 
+/// Whether craft's reading of an inline string may join its `<t>` elements differently from each one
+/// on its own: the item has more than one run, or text of its own outside its runs.
+fn joins_differently(s: &craft_xlsx::StringItem) -> bool {
+    s.runs.len() > 1 || s.runs.iter().flat_map(|r| r.text.chars()).ne(s.text.chars())
+}
+
+/// The `<is>` elements of the inline strings that [`joins_differently`], read again from the sheet
+/// part, so that each `<t>` is decoded on its own as a shared string's is. Nothing is read when the
+/// sheet has no such string.
+fn inline_items_to_read_again(cx: &mut Ctx<'_>, part: &str, name: &str, rows: &[CraftRow]) -> HashMap<CellRef, El> {
+    let wanted: HashSet<CellRef> = rows
+        .iter()
+        .flat_map(|r| r.cells.iter())
+        .filter(|c| matches!(&c.value, CraftValue::Inline(s) if joins_differently(s)))
+        .map(|c| CellRef::new(c.at.row, c.at.col))
+        .collect();
+    if wanted.is_empty() {
+        return HashMap::new();
+    }
+    let root = match cx.pkg.read_xml(part) {
+        Ok(Some(root)) => root,
+        Ok(None) => return HashMap::new(),
+        Err(e) => {
+            cx.warn(format!("the inline strings of sheet \"{name}\" are read joined ({e})"));
+            return HashMap::new();
+        }
+    };
+    let mut items = HashMap::new();
+    for c in root.child("sheetData").into_iter().flat_map(|d| d.kids("row")).flat_map(|r| r.kids("c")) {
+        let Some(at) = c.attr("r").and_then(CellRef::parse) else { continue };
+        if let Some(is) = c.child("is").filter(|_| wanted.contains(&at)) {
+            items.insert(at, is.clone());
+        }
+    }
+    items
+}
+
+/// The text and formats of an inline string. Craft joins its `<t>` elements before it decodes them,
+/// so a split escape reads as one character; an item that was read again from its element is decoded
+/// as a shared string is.
+fn inline_item(st: &RowState, pos: CellRef, s: &craft_xlsx::StringItem, palette: &[u32]) -> (Arc<str>, Option<Arc<gridcraft_model::RichText>>) {
+    match st.inline_items.get(&pos) {
+        Some(is) => {
+            let text = xml::rich_text(is);
+            let rich = crate::rich_runs::from_item(is, &text, palette);
+            (Arc::from(text), rich)
+        }
+        None => (s.text.clone(), crate::rich_runs::from_inline(&s.runs, &s.text, palette)),
+    }
+}
+
 fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &craft_xlsx::Cell, pos: CellRef) {
     let style = cx.style((c.style != 0).then_some(c.style));
     // Text longer than Excel allows is kept whole, since cutting it would lose the user's data at
@@ -931,10 +986,13 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
     let mut long = false;
     // The formats of the text's parts, for a string that has some; kept only when the cell holds
     // that text as its value (see the end of this function).
+    let inline = match &c.value {
+        CraftValue::Inline(s) => Some(inline_item(st, pos, s, &cx.palette)),
+        _ => None,
+    };
     let rich = match &c.value {
         CraftValue::Shared(i) => cx.sst_rich.get(&(*i as usize)).cloned(),
-        CraftValue::Inline(s) => crate::rich_runs::from_inline(&s.runs, &s.text, &cx.palette),
-        _ => None,
+        _ => inline.as_ref().and_then(|(_, rich)| rich.clone()),
     };
     let value = match &c.value {
         CraftValue::Empty => Value::Empty,
@@ -954,10 +1012,13 @@ fn read_craft_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &c
             long = xml::exceeds_cell_text(t);
             Value::Text(t.as_ref().into())
         }
-        CraftValue::Inline(s) => {
-            long = xml::exceeds_cell_text(&s.text);
-            Value::Text(s.text.as_ref().into())
-        }
+        CraftValue::Inline(_) => match &inline {
+            Some((text, _)) => {
+                long = xml::exceeds_cell_text(text);
+                Value::Text(text.clone())
+            }
+            None => Value::Empty,
+        },
         CraftValue::Bool(b) => Value::Bool(*b),
         CraftValue::Error(e) => Value::Error(map_craft_error(*e)),
         CraftValue::Date(d) => match parse_iso_datetime(d, cx.date_system) {

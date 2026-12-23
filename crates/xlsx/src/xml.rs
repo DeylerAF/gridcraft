@@ -97,19 +97,82 @@ impl El {
 /// boundary splits is not one, as LibreOffice reads it, and the runs read the same way, so the text
 /// is the runs' text.
 pub fn rich_text(e: &El) -> String {
-    let mut s = String::new();
-    for c in &e.children {
-        match c.name.as_str() {
-            "t" => s.push_str(&decode_xstring(&c.text)),
-            "r" => {
-                for t in c.kids("t") {
-                    s.push_str(&decode_xstring(&t.text));
-                }
+    let raws: Vec<&str> = t_elements(e).into_iter().map(|t| t.text.as_str()).collect();
+    decode_each_t(&raws).concat()
+}
+
+/// The `<t>` elements of a string item in document order: its own and those of its `<r>` runs.
+pub(crate) fn t_elements(e: &El) -> Vec<&El> {
+    e.children
+        .iter()
+        .flat_map(|c| match c.name.as_str() {
+            "t" => vec![c],
+            "r" => c.kids("t").collect(),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// The text of each raw `<t>` of a string item (`raws`, in document order), each decoded on its
+/// own, so an escape that a run boundary splits is not one. The exception is a surrogate pair:
+/// a `<t>` that ends with a high surrogate escape and the next one that starts with a low one make
+/// one character, which the first `<t>` holds (the second holds nothing). The result has one entry
+/// per `<t>`.
+pub(crate) fn decode_each_t(raws: &[&str]) -> Vec<String> {
+    let mut out = Vec::with_capacity(raws.len());
+    let mut rest = raws;
+    while let Some((raw, tail)) = rest.split_first() {
+        match tail.first() {
+            Some(next) if ends_with_high_surrogate(raw) && starts_with_low_surrogate(next) => {
+                out.push(decode_xstring(&format!("{raw}{next}")));
+                out.push(String::new());
+                rest = tail.get(1..).unwrap_or_default();
             }
-            _ => {}
+            _ => {
+                out.push(decode_xstring(raw));
+                rest = tail;
+            }
         }
     }
-    s
+    out
+}
+
+/// The UTF-16 unit of the escape `_xHHHH_` that starts at `i` of `chars`, if there is one.
+fn escape_unit_at(chars: &[char], i: usize) -> Option<u32> {
+    let ['_', 'x', a, b, c, d, '_'] = chars.get(i..)?.get(..7)? else { return None };
+    [a, b, c, d].iter().try_fold(0u32, |v, h| Some(v * 16 + h.to_digit(16)?))
+}
+
+/// Whether `s` ends with a high surrogate escape that the scan of [`decode_xstring`] reads as one.
+/// The scan passes an escape that is a character, or a pair with the low one after it, as a whole,
+/// so an underscore that an earlier escape holds is not the start of this one.
+fn ends_with_high_surrogate(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let is_high = |u: u32| (0xD800..=0xDBFF).contains(&u);
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some(unit) = escape_unit_at(&chars, i) {
+            if char::from_u32(unit).is_some() {
+                i += 7;
+                continue;
+            }
+            if is_high(unit) && escape_unit_at(&chars, i + 7).is_some_and(|l| (0xDC00..=0xDFFF).contains(&l)) {
+                i += 14;
+                continue;
+            }
+            if i + 7 == chars.len() {
+                return is_high(unit);
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Whether `s` starts with a low surrogate escape.
+fn starts_with_low_surrogate(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().take(7).collect();
+    escape_unit_at(&chars, 0).is_some_and(|u| (0xDC00..=0xDFFF).contains(&u))
 }
 
 /// The phonetic (furigana) data of a string item: its `<rPh>` runs in document order, and its
@@ -1209,12 +1272,17 @@ mod tests {
 
     #[test]
     fn rich_text_reads_each_element_on_its_own() {
-        // A surrogate pair split by a run boundary is two escapes, not one character, and a pair
-        // within one element is one character.
+        // A pair within one element is one character, and so is a pair split by a run boundary: the
+        // high surrogate ends one element and the low one starts the next.
         let run = |text: &str| El { name: "r".into(), children: vec![El { name: "t".into(), text: text.into(), ..El::default() }], ..El::default() };
-        let si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
-        assert_eq!(rich_text(&si), "_xD83D__xDE00_");
-        assert_eq!(rich_text(&El { children: vec![run("_xD83D__xDE00_")], ..El::default() }), "😀");
+        let text = |parts: Vec<El>| rich_text(&El { children: parts, ..El::default() });
+        assert_eq!(text(vec![run("_xD83D_"), run("_xDE00_")]), "😀");
+        assert_eq!(text(vec![run("_xD83D__xDE00_")]), "😀");
+        // A split escape that is no pair is not joined: each element is read on its own.
+        assert_eq!(text(vec![run("_x00"), run("41_")]), "_x0041_");
+        assert_eq!(text(vec![run("_xDE00_"), run("_xD83D_")]), "_xDE00__xD83D_");
+        // An underscore that a protected literal holds is not the start of an escape.
+        assert_eq!(text(vec![run("_x005F_xD83D_"), run("_xDE00_")]), "_xD83D__xDE00_");
     }
 
     #[test]
