@@ -152,6 +152,31 @@ fn conditional_number_format_reaches_the_cell_text() {
     assert_eq!(text(2, &mut cf), "4.00");
 }
 
+/// A gradient whose first stop is automatic is the window's white in the grid, as print draws it. An
+/// explicit first stop shows its own colour. The style is written with the model, as a file gives it,
+/// because the commands refuse an automatic first stop.
+#[test]
+fn a_gradient_with_an_automatic_first_stop_is_white_in_the_grid() {
+    use gridcraft_engine::model::style::{GradientFill, GradientKind, GradientStop};
+    use gridcraft_engine::model::{Fill, StyleId};
+    let grid_fill = |first: Color| {
+        let mut session = gridcraft_engine::Session::new();
+        session.new_workbook();
+        let stops = vec![GradientStop::new(0.0, first), GradientStop::new(1.0, Color::rgb(0, 0, 255))];
+        let gradient = GradientFill::new(GradientKind::linear(0.0), stops);
+        let doc = session.doc_mut().unwrap();
+        let wb = Arc::make_mut(&mut doc.wb);
+        let style = wb.styles.derive(StyleId::DEFAULT, |st| st.fill = Fill::gradient(gradient.clone()));
+        wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), style);
+        let wb = session.active().unwrap().wb.clone();
+        let sh = wb.sheet(0).unwrap();
+        let mut cf = CfCache::new();
+        look(&wb, 0, sh, CellRef::new(0, 0), &mut cf).0.fill
+    };
+    assert_eq!(grid_fill(Color::Auto), Some(theme::color32([255, 255, 255])), "an automatic first stop is white");
+    assert_eq!(grid_fill(Color::rgb(255, 0, 0)), Some(theme::color32([255, 0, 0])), "an explicit first stop shows its colour");
+}
+
 #[test]
 fn filter_menu_uses_the_table_whose_header_was_clicked() {
     use gridcraft_engine::model::Table;
