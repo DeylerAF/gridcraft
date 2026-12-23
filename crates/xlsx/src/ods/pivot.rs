@@ -268,11 +268,13 @@ fn level(f: &El) -> Option<&El> {
     f.elements().find(|c| c.name == "table:data-pilot-level")
 }
 
-/// The items of a field, as its level lists them. An item the list leaves out is shown.
+/// The items of a field, as its level lists them. An item the list leaves out is shown. Every item
+/// is read, with no count to stop at: the capture of the block the list sits in already bounds it
+/// (`xml::Capture`), and a cut would show or expand the items past it wrongly.
 fn members(level: Option<&El>) -> Result<Vec<Member>, IoError> {
     let Some(list) = level.and_then(|l| l.elements().find(|c| c.name == "table:data-pilot-members")) else { return Ok(Vec::new()) };
     let mut out = Vec::new();
-    for m in list.elements().filter(|c| c.name == "table:data-pilot-member").take(MAX_FIELDS) {
+    for m in list.elements().filter(|c| c.name == "table:data-pilot-member") {
         let Some(name) = attr(m, "table:name")? else { continue };
         out.push(Member {
             name: name.to_string(),

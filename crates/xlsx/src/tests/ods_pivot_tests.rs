@@ -231,3 +231,33 @@ fn a_calculated_field_is_named_as_lost() {
     let (_, warnings) = crate::write_ods_report(&wb, &|_, _| String::new()).unwrap();
     assert!(warnings.iter().any(|w| w.contains("calculated fields")), "{warnings:?}");
 }
+
+#[test]
+fn every_member_of_a_field_is_read_past_the_sixteen_thousandth() {
+    // 20,000 distinct ids; the filter hides only the first, and the last one is collapsed. Both
+    // items sit past the sixteen-thousandth member, and both must read back as they were.
+    let ids: Vec<String> = (1..=20_000).map(|i| format!("ID{i:05}")).collect();
+    let mut data = Sheet::new("Data");
+    text_cell(&mut data, "A1", "Id");
+    text_cell(&mut data, "B1", "Sales");
+    for (i, id) in ids.iter().enumerate() {
+        text_cell(&mut data, &format!("A{}", i + 2), id);
+        number_cell(&mut data, &format!("B{}", i + 2), i as f64);
+    }
+    let mut wb = Workbook::new();
+    wb.sheets = vec![Arc::new(data), Arc::new(Sheet::new("Report"))];
+    let mut pt = PivotTable { id: 1, name: "Ids".into(), source: "Data!A1:B20001".into(), anchor: at("A4"), ..PivotTable::default() };
+    pt.rows = vec![PivotField { collapsed_items: vec!["ID20000".into()], ..field("Id") }];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    pt.filters = vec![PivotFilter { source_col: "Id".into(), selected: Some(ids[1..].to_vec()), slicer: false }];
+    add(&mut wb, pt);
+    let (pivots, warnings) = read_back(&wb);
+    assert_eq!(pivots.len(), 1, "{warnings:?}");
+    let back = &pivots[0];
+    assert_eq!(back.rows[0].collapsed_items, vec!["ID20000".to_string()], "the collapsed item past the cap stays collapsed");
+    let filter = back.filters.iter().find(|f| f.source_col == "Id").expect("the hidden item of Id is a filter");
+    let selected = filter.selected.as_ref().expect("a selection");
+    assert_eq!(selected.len(), 19_999, "every shown item is read");
+    assert!(selected.contains(&"ID20000".to_string()), "the item past the cap is shown");
+    assert!(!selected.contains(&"ID00001".to_string()), "the hidden item stays hidden");
+}
