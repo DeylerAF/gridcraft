@@ -655,9 +655,11 @@ pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 pub struct PrintFace {
     /// The face registered with `gridcraft_pdf::register_face`, or a standard font.
     pub font: gridcraft_pdf::Font,
-    /// Draw the text bold by stroking its glyphs (the face has no bold of its own).
+    /// Draw the text bold by stroking its glyphs (the face has no bold of its own). For a standard
+    /// font, the bold face of its family is drawn instead; Symbol has none and keeps its own look.
     pub synthetic_bold: bool,
-    /// Draw the text italic by slanting its glyphs (the face has no italic of its own).
+    /// Draw the text italic by slanting its glyphs (the face has no italic of its own). For a standard
+    /// font, the oblique face of its family is drawn instead; Symbol has none and keeps its own look.
     pub synthetic_italic: bool,
 }
 
