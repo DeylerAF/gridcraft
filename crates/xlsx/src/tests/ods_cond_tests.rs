@@ -441,3 +441,106 @@ fn libreoffice_reads_the_conditional_formats_of_a_written_ods() {
     let (wb, _) = read_xlsx(&bytes).expect("a readable XLSX");
     assert!(!wb.sheets[0].cond_formats.is_empty(), "LibreOffice shows the conditional formats");
 }
+
+/// The formats of every kind that holds a colour, each with `style` and the colour `colour` for its
+/// scale and bar: the cell kinds, a colour scale of `colour` and white, and a data bar of `colour`.
+fn coloured_kinds(style: &Style, colour: Color) -> Vec<CondFormat> {
+    numbered(vec![
+        format(&["A1:A3"], CfRule::CellIs { op: CfOperator::Greater, a: "5".into(), b: None, style: Box::new(style.clone()) }, false),
+        format(&["B1:B3"], CfRule::Expression { formula: "B1>1".into(), style: Box::new(style.clone()) }, false),
+        format(&["C1:C3"], CfRule::ContainsText { text: "x".into(), style: Box::new(style.clone()) }, false),
+        format(&["D1:D3"], CfRule::Top10 { bottom: false, percent: false, rank: 2, style: Box::new(style.clone()) }, false),
+        format(&["E1:E3"], CfRule::AboveAverage { below: true, equal: false, std_dev: 0, style: Box::new(style.clone()) }, false),
+        format(&["F1:F3"], CfRule::TimePeriod { period: "today".into(), style: Box::new(style.clone()) }, false),
+        format(&["G1:G3"], CfRule::Errors { style: Box::new(style.clone()) }, false),
+        format(&["H1:H3"], CfRule::ColorScale { stops: vec![(CfValueKind::Min, colour), (CfValueKind::Max, Color::Rgb(0xFFFFFF))] }, false),
+        format(&["I1:I3"], CfRule::DataBar { min: CfValueKind::Min, max: CfValueKind::Max, color: colour, gradient: true, show_value: true }, false),
+    ])
+}
+
+/// The colours a rule states: its font and fill, or the colours of its scale or bar.
+fn colours_of(format: &CondFormat) -> Vec<Color> {
+    match &format.rule {
+        CfRule::ColorScale { stops } => stops.iter().map(|(_, c)| *c).collect(),
+        CfRule::DataBar { color, .. } => vec![*color],
+        rule => rule.style().map_or(Vec::new(), |s| vec![s.font.color, s.fill.fg]),
+    }
+}
+
+/// The XLSX that LibreOffice makes of `bytes` (an ODS file), or `None` when the environment variables
+/// of the LibreOffice checks are not set or LibreOffice does not convert it.
+fn libreoffice_xlsx(name: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    let scratch = std::path::PathBuf::from(std::env::var_os("GRIDCRAFT_ODS_SCRATCH")?);
+    let profile = std::path::PathBuf::from(std::env::var_os("GRIDCRAFT_ODS_PROFILE")?);
+    let _lock = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(&scratch).ok()?;
+    let ods = scratch.join(format!("{name}.ods"));
+    std::fs::write(&ods, bytes).ok()?;
+    let status = std::process::Command::new("soffice")
+        .arg(format!("-env:UserInstallation=file://{}", profile.display()))
+        .args(["--headless", "--convert-to", "xlsx", "--outdir"])
+        .arg(&scratch)
+        .arg(&ods)
+        .status();
+    if !status.is_ok_and(|s| s.success()) {
+        return None;
+    }
+    std::fs::read(scratch.join(format!("{name}.xlsx"))).ok()
+}
+
+#[test]
+fn a_theme_colour_of_every_conditional_kind_is_written_as_the_rgb_it_resolves_to() {
+    // Craft's theme: Theme(0, 0) is white (lt1), Theme(4, 0) is accent 1 and Theme(5, 0) is accent 2.
+    let themed =
+        Style { font: Font { color: Color::Theme(0, 0), bold: true, ..Font::default() }, fill: Fill::solid(Color::Theme(5, 0)), ..Style::default() };
+    let resolved = Style {
+        font: Font { color: Color::Rgb(0xFFFFFF), bold: true, ..Font::default() },
+        fill: Fill::solid(Color::Rgb(0xE97132)),
+        ..Style::default()
+    };
+    let (bytes, warnings) =
+        write_ods_report(&workbook(coloured_kinds(&themed, Color::Theme(4, 0))), &|_, _| String::new()).expect("a writable workbook");
+    assert!(!warnings.iter().any(|w| w.contains("colour")), "{warnings:#?}");
+    let (back, _) = read(&bytes);
+    assert_eq!(back, coloured_kinds(&resolved, Color::Rgb(0x156082)));
+}
+
+#[test]
+fn an_automatic_colour_of_a_colour_scale_is_written_as_black_and_named() {
+    // A colour scale has no automatic colour in ODS: the stop is written as black, and the save says so.
+    let rule = CfRule::ColorScale { stops: vec![(CfValueKind::Min, Color::Auto), (CfValueKind::Max, Color::Rgb(0xFFFFFF))] };
+    let (bytes, line) = write_with_losses(numbered(vec![format(&["A1:A3"], rule, false)]));
+    assert!(line.contains("automatic colours"), "{line}");
+    let (back, _) = read(&bytes);
+    assert_eq!(back.len(), 1, "{back:#?}");
+    assert_eq!(back[0].rule, CfRule::ColorScale { stops: vec![(CfValueKind::Min, Color::Rgb(0)), (CfValueKind::Max, Color::Rgb(0xFFFFFF))] });
+}
+
+/// LibreOffice reads the theme colours of a written file as the RGB they resolve to, in every kind.
+#[test]
+fn libreoffice_reads_the_theme_colours_of_a_written_ods_as_their_rgb() {
+    let themed =
+        Style { font: Font { color: Color::Theme(0, 0), bold: true, ..Font::default() }, fill: Fill::solid(Color::Theme(5, 0)), ..Style::default() };
+    let (bytes, _) = write_ods_report(&workbook(coloured_kinds(&themed, Color::Theme(4, 0))), &|_, _| String::new()).expect("a writable workbook");
+    let Some(xlsx) = libreoffice_xlsx("theme-colours", &bytes) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH and GRIDCRAFT_ODS_PROFILE, with soffice on the PATH");
+        return;
+    };
+    let (wb, _) = read_xlsx(&xlsx).expect("LibreOffice's XLSX reads");
+    // The seven cell kinds state the white font and the accent 2 fill; the scale and the bar state
+    // accent 1 (and white for the scale's top stop).
+    let cell = vec![Color::Rgb(0xFFFFFF), Color::Rgb(0xE97132)];
+    let want = vec![
+        cell.clone(),
+        cell.clone(),
+        cell.clone(),
+        cell.clone(),
+        cell.clone(),
+        cell.clone(),
+        cell,
+        vec![Color::Rgb(0x156082), Color::Rgb(0xFFFFFF)],
+        vec![Color::Rgb(0x156082)],
+    ];
+    let got: Vec<Vec<Color>> = wb.sheets[0].cond_formats.iter().map(colours_of).collect();
+    assert_eq!(got, want, "LibreOffice's reading of each format");
+}

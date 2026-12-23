@@ -6,9 +6,11 @@
 //! (see `conditional` in the reader). A rule ODS cannot say is left out and named in the losses.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use craft_xml::esc_attr;
 use gridcraft_core::CellRef;
+use gridcraft_model::style::{GradientFill, GradientStop, Theme};
 use gridcraft_model::{Alignment, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, Fill, Font, Sheet, Style, Underline, VertAlign};
 
 use super::Ctx;
@@ -150,8 +152,28 @@ fn child_xml(ctx: &mut Ctx, format: &CondFormat, base: CellRef, at: &dyn Fn(Cell
 
 /// The display name of the named style with `style`'s properties, written into `styles.xml`.
 fn style_name(ctx: &mut Ctx, style: &Style) -> String {
-    let body = dxf_body(style, &mut ctx.autos.fonts, &mut ctx.losses);
+    let body = dxf_body(&with_rgb(style, &ctx.wb.theme), &mut ctx.autos.fonts, &mut ctx.losses);
     ctx.cond_styles.name(body)
+}
+
+/// The style with each theme colour replaced by the RGB it resolves to in `theme`. ODS has no theme
+/// for a conditional style, so the colours are written as the file states them; an automatic colour
+/// has no RGB and stays automatic.
+fn with_rgb(style: &Style, theme: &Theme) -> Style {
+    let rgb = |c: Color| c.resolve(theme).map_or(c, |[r, g, b]| Color::rgb(r, g, b));
+    let mut out = style.clone();
+    out.font.color = rgb(out.font.color);
+    out.fill.fg = rgb(out.fill.fg);
+    out.fill.bg = rgb(out.fill.bg);
+    if let Some(gradient) = &style.fill.gradient {
+        let stops = gradient.stops.iter().map(|s| GradientStop { position: s.position, color: rgb(s.color) }).collect();
+        out.fill.gradient = Some(Arc::new(GradientFill { kind: gradient.kind, stops }));
+    }
+    let sides = [&mut out.borders.left, &mut out.borders.right, &mut out.borders.top, &mut out.borders.bottom];
+    for side in sides.into_iter().chain([&mut out.borders.diag_down, &mut out.borders.diag_up]) {
+        side.color = rgb(side.color);
+    }
+    out
 }
 
 /// The properties of a conditional style: only the ones the rule states, so the cell keeps the rest.
@@ -320,11 +342,15 @@ fn threshold(ctx: &mut Ctx, kind: &CfValueKind) -> Option<(&'static str, String)
     })
 }
 
-/// The hex spelling of a colour the file can state; a colour it cannot is black.
-fn hex(color: &Color) -> String {
-    match color {
-        Color::Rgb(c) => format!("#{c:06x}"),
-        _ => "#000000".into(),
+/// The hex spelling of a colour a colour scale or data bar states: its RGB in the workbook's theme.
+/// An automatic colour has no RGB, so it is written as black and the losses name it.
+fn hex(color: &Color, theme: &Theme, losses: &mut Losses) -> String {
+    match color.hex(theme) {
+        Some(hex) => hex.to_ascii_lowercase(),
+        None => {
+            losses.features.insert("automatic colours of colour scales and data bars, written as black");
+            "#000000".into()
+        }
     }
 }
 
@@ -334,13 +360,14 @@ fn colour_scale(ctx: &mut Ctx, stops: &[(CfValueKind, Color)]) -> String {
         ctx.losses.features.insert("colour scales of more than three colours");
         return String::new();
     }
+    let wb = ctx.wb;
     let mut entries = String::new();
     for (kind, color) in stops {
         let Some((kind_name, value)) = threshold(ctx, kind) else { return String::new() };
         entries.push_str(&format!(
             "<calcext:color-scale-entry calcext:value=\"{}\" calcext:type=\"{kind_name}\" calcext:color=\"{}\"/>",
             esc_attr(&value),
-            hex(color)
+            hex(color, &wb.theme, &mut ctx.losses)
         ));
     }
     format!("<calcext:color-scale>{entries}</calcext:color-scale>")
@@ -350,9 +377,10 @@ fn colour_scale(ctx: &mut Ctx, stops: &[(CfValueKind, Color)]) -> String {
 /// LibreOffice's defaults for the parts the model does not hold are written as it writes them.
 fn data_bar(ctx: &mut Ctx, [min, max]: [&CfValueKind; 2], color: &Color, gradient: bool, show_value: bool) -> String {
     let (Some(low), Some(high)) = (threshold(ctx, min), threshold(ctx, max)) else { return String::new() };
+    let wb = ctx.wb;
     let mut attrs = format!(
         " calcext:positive-color=\"{}\" calcext:negative-color=\"#ff0000\" calcext:axis-position=\"none\" calcext:axis-color=\"#000000\" calcext:min-length=\"10\" calcext:max-length=\"90\"",
-        hex(color)
+        hex(color, &wb.theme, &mut ctx.losses)
     );
     if !gradient {
         attrs.push_str(" calcext:gradient=\"false\"");
