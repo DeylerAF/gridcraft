@@ -1,6 +1,10 @@
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
 use super::text::{TextPlacement, draw_text};
+use std::sync::Arc;
+
+use gridcraft_model::style::{GradientFill, GradientKind};
+
 use super::{
     BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value,
     Workbook, split_sheet,
@@ -18,10 +22,93 @@ fn blend(fg: [u8; 4]) -> Rgb {
     [mix(fg[0]), mix(fg[1]), mix(fg[2])]
 }
 
+/// Strips a linear gradient at a multiple of 90 degrees is painted in, across the cell.
+const STRIPS: usize = 64;
+/// Rectangles per side of the grid any other gradient is painted in.
+const GRID: usize = 12;
+
+/// The gradient pieces one print may still draw. A gradient past the budget is printed in its first
+/// colour alone, and `solid` records that one was, so the print can say so.
+pub(super) struct GradientBudget {
+    left: usize,
+    pub(super) solid: bool,
+}
+
+impl GradientBudget {
+    pub(super) fn new(pieces: usize) -> GradientBudget {
+        GradientBudget { left: pieces, solid: false }
+    }
+
+    /// Takes `pieces` from the budget, or refuses them when they do not fit.
+    fn take(&mut self, pieces: usize) -> bool {
+        if pieces > self.left {
+            self.solid = true;
+            return false;
+        }
+        self.left -= pieces;
+        true
+    }
+}
+
+/// The pieces `g` is painted in: its strips, or its grid. The same test `draw_gradient` makes.
+fn pieces_of(g: &GradientFill) -> usize {
+    match g.kind {
+        GradientKind::Linear { degree } if degree % 90_000 == 0 => STRIPS,
+        _ => GRID * GRID,
+    }
+}
+
+/// Paints a gradient over the cell rectangle `(x, y, w, h)` in page points, clipped to it. The PDF
+/// layer has no shading, so a linear gradient at a multiple of 90 degrees is up to 64 strips across
+/// the cell, and any other gradient a grid of up to 12 by 12 rectangles. Each piece takes the colour
+/// at its centre.
+fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &GradientFill, wb: &Workbook) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let (wd, ht) = (f64::from(w), f64::from(h));
+    // Resolved once for the whole cell: every piece below looks its colour up in these.
+    let stops = g.resolved_stops(&wb.theme);
+    pg.save();
+    pg.clip_rect(x, y, w, h);
+    if let GradientKind::Linear { degree } = g.kind
+        && degree % 90_000 == 0
+    {
+        // Colour changes across x at 0 and 180 degrees (vertical strips), down y at 90 and 270.
+        let across_x = degree % 180_000 == 0;
+        for i in 0..STRIPS {
+            let (a, b) = (i as f64 / STRIPS as f64, (i + 1) as f64 / STRIPS as f64);
+            let mid = (a + b) / 2.0;
+            let (sx, sy) = if across_x { (mid * wd, ht / 2.0) } else { (wd / 2.0, mid * ht) };
+            let Some(c) = g.color_in(&stops, sx, sy, wd, ht) else { continue };
+            // Each strip overlaps the next by a little, so no hairline shows between them.
+            let (px, py, pw, ph) = if across_x {
+                (x + (a * wd) as f32, y, ((b - a) * wd) as f32 + 0.5, h)
+            } else {
+                (x, y + (a * ht) as f32, w, ((b - a) * ht) as f32 + 0.5)
+            };
+            pg.fill_rect(px, py, pw, ph, c);
+        }
+    } else {
+        for j in 0..GRID {
+            for i in 0..GRID {
+                let (ax, bx) = (i as f64 / GRID as f64, (i + 1) as f64 / GRID as f64);
+                let (ay, by) = (j as f64 / GRID as f64, (j + 1) as f64 / GRID as f64);
+                let Some(c) = g.color_in(&stops, (ax + bx) / 2.0 * wd, (ay + by) / 2.0 * ht, wd, ht) else { continue };
+                let (px, py) = (x + (ax * wd) as f32, y + (ay * ht) as f32);
+                pg.fill_rect(px, py, ((bx - ax) * wd) as f32 + 0.5, ((by - ay) * ht) as f32 + 0.5, c);
+            }
+        }
+    }
+    pg.restore();
+}
+
 /// The effective look of a cell: own style, table style, conditional formats.
 pub(super) struct Look {
     pub(super) style: Style,
     fill: Option<Rgb>,
+    /// The cell's gradient, painted over `fill` (its first stop's colour) when set.
+    gradient: Option<Arc<GradientFill>>,
     pub(super) cf: Option<crate::cf::CfLook>,
 }
 
@@ -36,7 +123,7 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
             style.align.reading_order = st.align.reading_order;
         }
         if st.fill.pattern != PatternType::None {
-            style.fill = st.fill;
+            style.fill = st.fill.clone();
         }
         if st.font.color != Color::Auto {
             style.font.color = st.font.color;
@@ -71,10 +158,13 @@ pub(super) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
             Some([0, 1, 2].map(|i| ((fg[i] as u16 + bg[i] as u16 * 3) / 4) as u8))
         }
     };
+    let mut gradient = (style.fill.pattern == PatternType::Solid).then(|| style.fill.gradient.clone()).flatten();
     if let Some(rgb) = cfl.as_ref().and_then(|l| l.scale_fill) {
+        // A colour scale replaces the whole fill, gradient included.
         fill = Some(rgb);
+        gradient = None;
     }
-    Look { style, fill, cf: cfl }
+    Look { style, fill, gradient, cf: cfl }
 }
 
 /// PDF measurement for chart layout.
@@ -323,7 +413,14 @@ impl<'a> Covered<'a> {
 }
 
 /// Draws the cells of a block: fills, gridlines, data bars, borders and text.
-pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut crate::cf::CfCache, pics: &mut PicCache) {
+pub(super) fn draw_block(
+    pg: &mut Page,
+    b: &Block,
+    gridlines: bool,
+    cf: &mut crate::cf::CfCache,
+    pics: &mut PicCache,
+    gradients: &mut GradientBudget,
+) {
     let (bx, by) = (b.xs.first().copied().unwrap_or(0.0), b.ys.first().copied().unwrap_or(0.0));
     let (bw, bh) = (b.xs.last().copied().unwrap_or(bx) - bx, b.ys.last().copied().unwrap_or(by) - by);
     if bw <= 0.0 || bh <= 0.0 {
@@ -371,6 +468,7 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         .map(|c| (*c, cell_look(b.wb, b.si, sh, *c, cf)))
         .filter(|(c, l)| {
             l.fill.is_some()
+                || l.gradient.is_some()
                 || l.cf.is_some()
                 || by_start.contains_key(c)
                 || !sh.value(*c).is_empty()
@@ -396,10 +494,19 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
         if w <= 0.0 || h <= 0.0 {
             continue;
         }
-        if let Some(f) = l.fill {
-            pg.fill_rect(b.text_x(x, w), y, w, h, f);
-        } else if merged && gridlines {
-            pg.fill_rect(b.text_x(x, w), y, w, h, [255, 255, 255]);
+        match (&l.gradient, l.fill) {
+            (Some(g), fill) => {
+                let rect = (b.text_x(x, w), y, w, h);
+                if gradients.take(pieces_of(g)) {
+                    draw_gradient(pg, rect, g, b.wb);
+                } else if let Some(f) = fill {
+                    // Past the print's gradient budget the cell keeps its first colour alone.
+                    pg.fill_rect(rect.0, rect.1, rect.2, rect.3, f);
+                }
+            }
+            (None, Some(f)) => pg.fill_rect(b.text_x(x, w), y, w, h, f),
+            (None, None) if merged && gridlines => pg.fill_rect(b.text_x(x, w), y, w, h, [255, 255, 255]),
+            (None, None) => {}
         }
         if merged && gridlines {
             pg.rect_stroke(b.text_x(x, w), y, w, h, (0.35 * b.scale).clamp(0.1, 0.5), [0xB0, 0xB0, 0xB0]);

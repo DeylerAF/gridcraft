@@ -1298,7 +1298,7 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_budgets(&d.wb, &lays, "t", "", budget, MAX_GRADIENT_PIECES).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
     assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
@@ -2212,4 +2212,182 @@ fn printed_cells_are_formatted_once_with_the_same_text() {
         let shown = crate::display::value_text_as(wb, &v, code);
         assert!(contains(&pdf, &format!("({shown}) Tj")), "{code} prints as {shown}");
     }
+}
+
+/// A gradient cell prints as pieces clipped to the cell: up to 64 strips for a linear gradient at a
+/// multiple of 90 degrees, and a grid of up to 144 rectangles for any other gradient.
+#[test]
+fn a_gradient_fill_prints_as_strips_or_a_grid_clipped_to_its_cell() {
+    let ranges = ["A1:B1", "A2", "A3"];
+    // The same ranges filled solid: the block clips every page has, and no per-cell clip.
+    let mut plain = s();
+    for range in ranges {
+        plain.execute("home.fillColor", json!({"range": range, "color": "#808080"})).unwrap();
+    }
+    let baseline = pdf_pages(&mut plain)[0].matches(" re W n\n").count();
+
+    let mut s = s();
+    let stops = json!([[0, "#FF0000"], [1, "#0000FF"]]);
+    s.execute("home.fillGradient", json!({"range": "A1:B1", "stops": stops, "degree": 0})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A2", "stops": stops, "degree": 45})).unwrap();
+    s.execute("home.fillGradient", json!({"range": "A3", "stops": [[0, "#FFFFFF"], [1, "#000000"]], "path": {}})).unwrap();
+    let pages = pdf_pages(&mut s);
+    let page = &pages[0];
+    // Two cells at 0 degrees (64 strips each), one at 45 degrees and one path gradient (144 each).
+    assert_eq!(page.matches(" re f\n").count(), 2 * 64 + 2 * 144, "{}", &page[..page.len().min(800)]);
+    // One clip per gradient cell, on top of the block clips the solid version also has.
+    assert_eq!(page.matches(" re W n\n").count(), baseline + 4);
+    // The first strip of the first cell is nearly red, and the last nearly blue.
+    let colours: Vec<[f64; 3]> = page
+        .lines()
+        .filter_map(|l| l.strip_suffix(" rg"))
+        .filter_map(|l| {
+            let v: Vec<f64> = l.split(' ').filter_map(|t| t.parse().ok()).collect();
+            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+        })
+        .collect();
+    let first = colours.first().expect("a colour before the first strip");
+    assert!(first[0] > 0.9 && first[2] < 0.1, "first strip {first:?}");
+    assert!(colours.iter().any(|c| c[0] < 0.1 && c[2] > 0.9), "blue at the end of the first cell");
+}
+
+/// A gradient in a conditional format prints as a cell's gradient does, before a save and after one.
+#[test]
+fn a_conditional_gradient_prints_as_a_cell_gradient_before_and_after_a_save() {
+    let strips = |s: &mut Session| pdf_pages(s)[0].matches(" re f\n").count();
+    let mut cell = s();
+    cell.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+    cell.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "degree": 0})).unwrap();
+    let expected = strips(&mut cell);
+    assert_eq!(expected, 64);
+
+    let mut rule = s();
+    rule.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+    let gradient =
+        json!({"type": "linear", "degree": 0, "stops": [{"position": 0, "color": {"Rgb": 0xFF0000}}, {"position": 1, "color": {"Rgb": 0x0000FF}}]});
+    rule.execute(
+        "home.conditionalFormat",
+        json!({"range": "A1", "rule": {"type": "expression", "formula": "=TRUE", "style": {"fill": {"gradient": gradient}}}}),
+    )
+    .unwrap();
+    assert_eq!(strips(&mut rule), expected, "before a save");
+    let saved = rule.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = s();
+    reopened.execute("file.open", json!({"name": "rule.xlsx", "base64": saved["base64"].clone()})).unwrap();
+    assert_eq!(strips(&mut reopened), expected, "after a save");
+}
+
+/// A colour scale paints over a gradient under the same cells, in print as on screen: the page is the
+/// same as without the gradient, one block per cell and no gradient strips.
+#[test]
+fn a_colour_scale_wins_over_a_gradient_in_print() {
+    let mut pages = Vec::new();
+    for gradient in [false, true] {
+        let mut s = s();
+        for (r, v) in [(1, 1), (2, 2), (3, 3)] {
+            s.execute("cell.set", json!({"cell": format!("A{r}"), "input": v})).unwrap();
+        }
+        if gradient {
+            s.execute("home.fillGradient", json!({"range": "A1:A3", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "degree": 90})).unwrap();
+        }
+        s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "colorScale"}})).unwrap();
+        pages.push(pdf_pages(&mut s).remove(0));
+    }
+    assert_eq!(pages[0].matches(" re f\n").count(), 3, "one scale block per cell");
+    assert_eq!(pages[1], pages[0], "the gradient under the scale is not drawn");
+}
+
+/// What a gradient cell costs in print is fixed by its shape, not by its stops: 64 strips for a linear
+/// gradient at a multiple of 90 degrees and 144 pieces for any other, so N cells print at most 144 N.
+#[test]
+fn a_gradient_cell_prints_a_fixed_number_of_pieces_whatever_its_stops() {
+    let mut s = s();
+    for r in 1..=50 {
+        s.execute("cell.set", json!({"cell": format!("A{r}"), "input": r})).unwrap();
+    }
+    let stops: Vec<serde_json::Value> = (0..256).map(|i| json!({"position": f64::from(i) / 255.0, "color": {"Rgb": i * 65}})).collect();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1:A50", "style": {"fill": {"pattern": "Solid", "gradient": {"type": "linear", "degree": 45, "stops": stops}}}}),
+    )
+    .unwrap();
+    // The 50 rows run over more than one page: the pieces are counted over all of them.
+    let pieces: usize = pdf_pages(&mut s).iter().map(|page| page.matches(" re f\n").count()).sum();
+    assert_eq!(pieces, 50 * 144);
+}
+
+/// A conditional-format gradient needs two stops and a first stop with a colour: settled, it becomes a
+/// solid fill of that colour, which paints over the cell's own fill wherever the rule matches. Such a
+/// rule is refused, and the cell prints as it did before.
+#[test]
+fn a_conditional_gradient_that_settles_to_no_colour_is_refused_and_keeps_the_cells_fill() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A1", "color": "#FF0000"})).unwrap();
+    let printed = pdf_pages(&mut s);
+    let refused = [
+        json!([]),
+        json!([{"position": 0, "color": {"Rgb": 0x00FF00}}]),
+        json!([{"position": 0, "color": "Auto"}, {"position": 1, "color": {"Rgb": 0x0000FF}}]),
+    ];
+    for stops in refused {
+        let gradient = json!({"type": "linear", "degree": 0, "stops": stops});
+        let rule = json!({"type": "expression", "formula": "=TRUE", "style": {"fill": {"gradient": gradient}}});
+        let err = s.execute("home.conditionalFormat", json!({"range": "A1", "rule": rule})).unwrap_err();
+        assert!(err.to_string().contains("gradient fill"), "{err}");
+    }
+    assert!(s.doc().unwrap().wb.active().unwrap().cond_formats.is_empty(), "no rule was kept");
+    assert_eq!(pdf_pages(&mut s), printed, "the cell prints as before");
+}
+
+/// A path gradient whose insets are all 0 covers its cell with the first stop's colour, flat: print
+/// draws that colour and the HTML copy must too. The copy used to show a centred red-to-blue radial.
+#[test]
+fn a_zero_inset_path_gradient_copies_as_it_prints() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let zero = json!({"left": 0, "right": 0, "top": 0, "bottom": 0});
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": zero})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    assert!(html.contains("background:#FF0000;") && !html.contains("gradient"), "{html}");
+    // Every piece of the cell prints in the first stop's colour: 144 pieces for a path gradient.
+    let page = &pdf_pages(&mut s)[0];
+    let mut colour = [f64::NAN; 3];
+    let mut pieces = 0;
+    for line in page.lines() {
+        if let Some(values) = line.strip_suffix(" rg") {
+            let v: Vec<f64> = values.split(' ').filter_map(|t| t.parse().ok()).collect();
+            if v.len() == 3 {
+                colour = [v[0], v[1], v[2]];
+            }
+        }
+        if line.ends_with(" re f") {
+            pieces += 1;
+            assert_eq!(colour, [1.0, 0.0, 0.0], "piece {pieces} prints in the HTML colour");
+        }
+    }
+    assert_eq!(pieces, 144);
+}
+
+/// The gradient pieces of one render are bounded by its budget: the cells that fit are painted in full,
+/// and the rest print in their first colour alone, which the render reports. With room for every cell
+/// nothing is left solid.
+#[test]
+fn gradient_pieces_stop_at_the_print_budget_and_the_print_says_so() {
+    let mut s = s();
+    // Forty path cells of 144 pieces each.
+    s.execute("home.fillGradient", json!({"range": "A1:A40", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": {}})).unwrap();
+    let d = s.doc().unwrap();
+    let lays = layouts(&d.wb, &PrintOptions::from_params(&json!({}), "file.exportPdf").unwrap());
+    let pieces = |bytes: &[u8]| String::from_utf8_lossy(bytes).matches(" re f\n").count();
+    // Room for one cell's pieces: the first cell is painted, and each of the 39 after it is one solid rectangle.
+    let RenderedPdf { bytes, gradients_solid, .. } = render_pdf_with_budgets(&d.wb, &lays, "t", "", gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 144).unwrap();
+    assert_eq!(pieces(&bytes), 144 + 39);
+    assert!(gradients_solid, "the render reports the cells it left solid");
+    // Room for every cell: all 40 are painted and none is solid.
+    let RenderedPdf { bytes, gradients_solid, .. } =
+        render_pdf_with_budgets(&d.wb, &lays, "t", "", gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 40 * 144).unwrap();
+    assert_eq!(pieces(&bytes), 40 * 144);
+    assert!(!gradients_solid);
 }

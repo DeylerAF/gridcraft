@@ -282,17 +282,298 @@ pub enum PatternType {
     LightTrellis,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Positions of gradient stops and the insets of a path gradient: 1/100 000 of the cell's width or height.
+pub const GRADIENT_FRACTION_SCALE: u32 = 100_000;
+/// Linear gradient directions: 1/1000 of a degree, so a full turn is 360 000.
+pub const GRADIENT_ANGLE_SCALE: u32 = 1_000;
+const FULL_TURN: u32 = 360 * GRADIENT_ANGLE_SCALE;
+/// Most stops a gradient keeps; a file may name more, and the rest are dropped.
+pub const MAX_GRADIENT_STOPS: usize = 256;
+
+/// A gradient fill (SpreadsheetML `gradientFill`): colour stops along a linear direction or from
+/// an inner rectangle outwards. Positions and angles are integers, so a fill can be hashed and
+/// compared; [`GradientFill::new`] keeps the stops sorted by position.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "GradientWire", into = "GradientWire")]
+pub struct GradientFill {
+    pub kind: GradientKind,
+    pub stops: Vec<GradientStop>,
+}
+
+/// The direction or shape of a gradient.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GradientKind {
+    /// Direction in 1/1000 of a degree, `0..360 000`: 0 runs left to right, 90 000 top to bottom.
+    Linear { degree: u32 },
+    /// Insets of the inner rectangle from the left, right, top and bottom edges, in
+    /// 1/100 000 of the cell. All 0 is the whole cell; all 0.5 is its centre.
+    Path { left: u32, right: u32, top: u32, bottom: u32 },
+}
+
+/// One colour of a gradient, at a position along it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GradientStop {
+    /// Where the colour sits along the gradient, in 1/100 000 (`0..=100 000`).
+    pub position: u32,
+    pub color: Color,
+}
+
+/// Rounds a fraction to 1/100 000, clamped to `0..=1` (a value that is not finite is 0).
+fn to_fraction(v: f64) -> u32 {
+    if !v.is_finite() {
+        return 0;
+    }
+    (v.clamp(0.0, 1.0) * f64::from(GRADIENT_FRACTION_SCALE)).round() as u32
+}
+
+/// Rounds degrees to 1/1000 of a degree, wrapped into one turn (a value that is not finite is 0).
+fn to_angle(degrees: f64) -> u32 {
+    if !degrees.is_finite() {
+        return 0;
+    }
+    (degrees * f64::from(GRADIENT_ANGLE_SCALE)).round().rem_euclid(f64::from(FULL_TURN)) as u32
+}
+
+impl GradientStop {
+    /// A stop at `position` (`0..=1`, clamped).
+    pub fn new(position: f64, color: Color) -> GradientStop {
+        GradientStop { position: to_fraction(position), color }
+    }
+    pub fn position_f64(&self) -> f64 {
+        f64::from(self.position) / f64::from(GRADIENT_FRACTION_SCALE)
+    }
+}
+
+impl GradientKind {
+    /// A linear direction in degrees (0 = left to right, 90 = top to bottom), wrapped into a turn.
+    pub fn linear(degrees: f64) -> GradientKind {
+        GradientKind::Linear { degree: to_angle(degrees) }
+    }
+    /// A path gradient from its insets `[left, right, top, bottom]`, each a fraction of the cell.
+    pub fn path(insets: [f64; 4]) -> GradientKind {
+        let [left, right, top, bottom] = insets.map(to_fraction);
+        GradientKind::Path { left, right, top, bottom }
+    }
+    /// The direction of a linear gradient in degrees; `None` for a path gradient.
+    pub fn degrees(&self) -> Option<f64> {
+        match *self {
+            GradientKind::Linear { degree } => Some(f64::from(degree) / f64::from(GRADIENT_ANGLE_SCALE)),
+            GradientKind::Path { .. } => None,
+        }
+    }
+    /// The insets `[left, right, top, bottom]` of a path gradient; `None` for a linear one.
+    pub fn insets(&self) -> Option<[f64; 4]> {
+        match *self {
+            GradientKind::Path { left, right, top, bottom } => {
+                Some([left, right, top, bottom].map(|v| f64::from(v) / f64::from(GRADIENT_FRACTION_SCALE)))
+            }
+            GradientKind::Linear { .. } => None,
+        }
+    }
+    /// The inner rectangle of a path gradient as its edges `[x0, x1, y0, y1]`, each a fraction of the
+    /// cell (`0..=1`), as print takes it: a pair of insets that cross collapses to their middle.
+    /// `None` for a linear gradient.
+    pub fn inner_rect(&self) -> Option<[f64; 4]> {
+        let [left, right, top, bottom] = self.insets()?;
+        let ((x0, x1), (y0, y1)) = (inner_span(left, 1.0 - right), inner_span(top, 1.0 - bottom));
+        Some([x0, x1, y0, y1])
+    }
+}
+
+impl GradientFill {
+    /// A gradient of `kind` through `stops`, sorted by position and cut to [`MAX_GRADIENT_STOPS`].
+    pub fn new(kind: GradientKind, mut stops: Vec<GradientStop>) -> GradientFill {
+        stops.truncate(MAX_GRADIENT_STOPS);
+        stops.sort_by_key(|s| s.position);
+        GradientFill { kind, stops }
+    }
+
+    /// The colour of the first stop: the solid colour a program that knows no gradients shows.
+    pub fn first_color(&self) -> Color {
+        self.stops.first().map_or(Color::Auto, |s| s.color)
+    }
+
+    /// The stops with their colours resolved to RGB, in order. A stop whose colour is automatic
+    /// has no RGB value and is left out.
+    pub fn resolved_stops(&self, theme: &Theme) -> Vec<(f64, [u8; 3])> {
+        self.stops.iter().filter_map(|s| s.color.resolve(theme).map(|rgb| (s.position_f64(), rgb))).collect()
+    }
+
+    /// Where the point `(x, y)` of a cell `width` by `height` lies along the gradient, `0..=1`.
+    /// A linear gradient runs corner to corner: the corner that comes first along its direction
+    /// is 0 and the opposite one is 1. A path gradient is 0 inside the inner rectangle and 1 at the
+    /// cell's edges, with rectangular bands between them.
+    pub fn position_at(&self, x: f64, y: f64, width: f64, height: f64) -> f64 {
+        match self.kind {
+            GradientKind::Linear { degree } => {
+                let angle = (f64::from(degree) / f64::from(GRADIENT_ANGLE_SCALE)).to_radians();
+                let (dx, dy) = (angle.cos(), angle.sin());
+                // Half the extent of the cell along the direction: the corners sit at +-half.
+                let extent = width * dx.abs() + height * dy.abs();
+                if extent <= 0.0 || !extent.is_finite() {
+                    return 0.5;
+                }
+                let along = (x - width / 2.0) * dx + (y - height / 2.0) * dy;
+                (0.5 + along / extent).clamp(0.0, 1.0)
+            }
+            GradientKind::Path { .. } => {
+                let [left, right, top, bottom] = self.kind.insets().unwrap_or([0.0; 4]);
+                let (x0, x1) = inner_span(left * width, (1.0 - right) * width);
+                let (y0, y1) = inner_span(top * height, (1.0 - bottom) * height);
+                outside_share(x, x0, x1, width).max(outside_share(y, y0, y1, height))
+            }
+        }
+    }
+
+    /// The colour at the point `(x, y)` of a cell `width` by `height`, or `None` when no stop has
+    /// an RGB colour. Positions before the first stop take its colour, and those after the last
+    /// take the last one's; in between the colours are blended linearly.
+    pub fn color_at(&self, theme: &Theme, x: f64, y: f64, width: f64, height: f64) -> Option<[u8; 3]> {
+        self.color_in(&self.resolved_stops(theme), x, y, width, height)
+    }
+
+    /// [`GradientFill::color_at`] with the stops already resolved by [`GradientFill::resolved_stops`],
+    /// for the many points of one cell: the stops are resolved once rather than at every point.
+    pub fn color_in(&self, stops: &[(f64, [u8; 3])], x: f64, y: f64, width: f64, height: f64) -> Option<[u8; 3]> {
+        blend_stops(stops, self.position_at(x, y, width, height))
+    }
+}
+
+/// The inner span `lo..hi` of an edge; an inset pair that crosses collapses to its middle.
+fn inner_span(lo: f64, hi: f64) -> (f64, f64) {
+    if lo <= hi { (lo, hi) } else { ((lo + hi) / 2.0, (lo + hi) / 2.0) }
+}
+
+/// How far `p` lies outside the inner span `lo..hi` of an edge `size` long: 0 inside it, 1 at the
+/// edge of the cell.
+fn outside_share(p: f64, lo: f64, hi: f64, size: f64) -> f64 {
+    if p < lo {
+        share(lo - p, lo)
+    } else if p > hi {
+        share(p - hi, size - hi)
+    } else {
+        0.0
+    }
+}
+
+/// `part / whole` clamped to `0..=1`; with no room at all (`whole <= 0`) the edge is reached.
+fn share(part: f64, whole: f64) -> f64 {
+    if whole > 0.0 { (part / whole).clamp(0.0, 1.0) } else { 1.0 }
+}
+
+/// The colour at `t` between the stops (sorted by position), blending the two around it.
+fn blend_stops(stops: &[(f64, [u8; 3])], t: f64) -> Option<[u8; 3]> {
+    let mut before: Option<(f64, [u8; 3])> = None;
+    let mut after: Option<(f64, [u8; 3])> = None;
+    for &(p, c) in stops {
+        if p <= t && before.is_none_or(|(bp, _)| p >= bp) {
+            before = Some((p, c));
+        }
+        if p >= t && after.is_none_or(|(ap, _)| p <= ap) {
+            after = Some((p, c));
+        }
+    }
+    match (before, after) {
+        (None, None) => None,
+        (None, Some((_, c))) | (Some((_, c)), None) => Some(c),
+        (Some((bp, bc)), Some((ap, ac))) => {
+            if ap <= bp {
+                return Some(bc);
+            }
+            let f = (t - bp) / (ap - bp);
+            let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * f).round().clamp(0.0, 255.0) as u8;
+            Some([mix(bc[0], ac[0]), mix(bc[1], ac[1]), mix(bc[2], ac[2])])
+        }
+    }
+}
+
+/// The JSON form of a gradient: `{"type": "linear", "degree": 90, "stops": [{"position": 0,
+/// "color": …}, …]}`, or `{"type": "path", "left": 0.5, "right": 0.5, "top": 0.5, "bottom": 0.5,
+/// …}`. Fractions and degrees are plain numbers; a missing one reads as 0.
+#[derive(Serialize, Deserialize)]
+struct GradientWire {
+    #[serde(rename = "type", default)]
+    kind: WireKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    degree: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    left: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    top: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bottom: Option<f64>,
+    #[serde(default)]
+    stops: Vec<StopWire>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+enum WireKind {
+    #[default]
+    Linear,
+    Path,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StopWire {
+    position: f64,
+    color: Color,
+}
+
+impl From<GradientWire> for GradientFill {
+    fn from(w: GradientWire) -> GradientFill {
+        let kind = match w.kind {
+            WireKind::Linear => GradientKind::linear(w.degree.unwrap_or(0.0)),
+            WireKind::Path => GradientKind::path([w.left, w.right, w.top, w.bottom].map(|v| v.unwrap_or(0.0))),
+        };
+        GradientFill::new(kind, w.stops.into_iter().map(|s| GradientStop::new(s.position, s.color)).collect())
+    }
+}
+
+impl From<GradientFill> for GradientWire {
+    fn from(g: GradientFill) -> GradientWire {
+        let mut w = GradientWire {
+            kind: WireKind::Linear,
+            degree: None,
+            left: None,
+            right: None,
+            top: None,
+            bottom: None,
+            stops: g.stops.iter().map(|s| StopWire { position: s.position_f64(), color: s.color }).collect(),
+        };
+        if let Some(degrees) = g.kind.degrees() {
+            w.degree = Some(degrees);
+        }
+        if let Some([left, right, top, bottom]) = g.kind.insets() {
+            w.kind = WireKind::Path;
+            (w.left, w.right, w.top, w.bottom) = (Some(left), Some(right), Some(top), Some(bottom));
+        }
+        w
+    }
+}
+
+/// A cell's fill. A gradient fill (`gradient` set) keeps `pattern` `Solid` and `fg` at the first
+/// stop's colour, so a program that knows no gradients still shows one colour.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Fill {
     pub pattern: PatternType,
-    /// Pattern foreground (the solid colour for `Solid`).
+    /// Pattern foreground (the solid colour for `Solid`, the first stop's for a gradient).
     pub fg: Color,
     pub bg: Color,
+    /// The gradient, when the fill is one; absent (and not written) for solid and pattern fills.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Arc<GradientFill>>,
 }
 
 impl Fill {
     pub fn solid(c: Color) -> Fill {
-        Fill { pattern: PatternType::Solid, fg: c, bg: Color::Auto }
+        Fill { pattern: PatternType::Solid, fg: c, bg: Color::Auto, gradient: None }
+    }
+    /// A gradient fill: `fg` is the first stop's colour and `bg` automatic.
+    pub fn gradient(g: GradientFill) -> Fill {
+        Fill { pattern: PatternType::Solid, fg: g.first_color(), bg: Color::Auto, gradient: Some(Arc::new(g)) }
     }
 }
 
@@ -737,6 +1018,162 @@ mod tests {
         assert_eq!(Color::Theme(0, -500).resolve(&th), Some([128, 128, 128]));
         assert_eq!(Color::Theme(1, 500).resolve(&th), Some([128, 128, 128]));
         assert_eq!(Color::Auto.resolve(&th), None);
+        Ok(())
+    }
+
+    fn black_to_white(kind: GradientKind) -> GradientFill {
+        GradientFill::new(kind, vec![GradientStop::new(0.0, Color::rgb(0, 0, 0)), GradientStop::new(1.0, Color::rgb(255, 255, 255))])
+    }
+
+    #[test]
+    fn gradient_fractions_and_angles_are_integers_with_f64_accessors() {
+        let stop = GradientStop::new(0.333_33, Color::Auto);
+        assert_eq!(stop.position, 33_333);
+        assert!((stop.position_f64() - 0.33333).abs() < 1e-12);
+        assert_eq!(GradientStop::new(1.7, Color::Auto).position, 100_000);
+        assert_eq!(GradientStop::new(-2.0, Color::Auto).position, 0);
+        assert_eq!(GradientStop::new(f64::NAN, Color::Auto).position, 0);
+        assert_eq!(GradientKind::linear(450.0), GradientKind::Linear { degree: 90_000 });
+        assert_eq!(GradientKind::linear(-90.0), GradientKind::Linear { degree: 270_000 });
+        assert_eq!(GradientKind::linear(45.5).degrees(), Some(45.5));
+        assert_eq!(GradientKind::linear(45.5).insets(), None);
+        assert_eq!(GradientKind::path([0.5; 4]).insets(), Some([0.5; 4]));
+        assert_eq!(GradientKind::path([0.5; 4]).degrees(), None);
+    }
+
+    #[test]
+    fn gradient_fills_compare_by_value_and_keep_the_first_stop_as_the_solid_colour() {
+        let a = black_to_white(GradientKind::linear(90.0));
+        let same = GradientFill::new(GradientKind::linear(90.0), a.stops.iter().rev().copied().collect());
+        assert_eq!(a, same, "stops are kept sorted by position");
+        assert_ne!(a, black_to_white(GradientKind::linear(45.0)));
+        let fill = Fill::gradient(a.clone());
+        assert_eq!(fill.pattern, PatternType::Solid);
+        assert_eq!(fill.fg, Color::rgb(0, 0, 0));
+        assert_eq!(fill.bg, Color::Auto);
+        assert_eq!(fill, Fill::gradient(same));
+        let mut styles = StyleTable::default();
+        let with = styles.derive(StyleId::DEFAULT, |s| s.fill = fill.clone());
+        assert_ne!(with, StyleId::DEFAULT);
+        assert_eq!(styles.derive(with, |s| s.fill = Fill::default()), StyleId::DEFAULT, "no fill drops the gradient");
+        assert_ne!(styles.derive(with, |s| s.fill = Fill::solid(Color::rgb(0, 0, 0))), with, "a plain colour replaces it");
+        // A gradient keeps at most MAX_GRADIENT_STOPS stops.
+        let many = GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.5, Color::Auto); MAX_GRADIENT_STOPS + 9]);
+        assert_eq!(many.stops.len(), MAX_GRADIENT_STOPS);
+    }
+
+    #[test]
+    fn color_at_runs_along_the_direction_from_corner_to_corner() {
+        let th = Theme::default();
+        let (w, h) = (100.0, 40.0);
+        let across = black_to_white(GradientKind::linear(0.0));
+        assert_eq!(across.color_at(&th, 0.0, 20.0, w, h), Some([0, 0, 0]));
+        assert_eq!(across.color_at(&th, 100.0, 0.0, w, h), Some([255, 255, 255]));
+        assert_eq!(across.color_at(&th, 50.0, 7.0, w, h), Some([128, 128, 128]), "the middle is the blend");
+        let down = black_to_white(GradientKind::linear(90.0));
+        assert_eq!(down.color_at(&th, 3.0, 0.0, w, h), Some([0, 0, 0]));
+        assert_eq!(down.color_at(&th, 3.0, 40.0, w, h), Some([255, 255, 255]));
+        // Excel's 45 degrees: the top-left and bottom-right corners are the two ends.
+        let diagonal = black_to_white(GradientKind::linear(45.0));
+        assert_eq!(diagonal.color_at(&th, 0.0, 0.0, w, h), Some([0, 0, 0]));
+        assert_eq!(diagonal.color_at(&th, w, h, w, h), Some([255, 255, 255]));
+        assert_eq!(diagonal.color_at(&th, w / 2.0, h / 2.0, w, h), Some([128, 128, 128]));
+        // Stops outside 0..1 of the blend take the nearest end's colour.
+        let three = GradientFill::new(
+            GradientKind::linear(0.0),
+            vec![
+                GradientStop::new(0.25, Color::rgb(255, 0, 0)),
+                GradientStop::new(0.5, Color::rgb(0, 255, 0)),
+                GradientStop::new(1.0, Color::rgb(0, 0, 255)),
+            ],
+        );
+        assert_eq!(three.color_at(&th, 0.0, 0.0, w, h), Some([255, 0, 0]));
+        assert_eq!(three.color_at(&th, 50.0, 0.0, w, h), Some([0, 255, 0]));
+        assert_eq!(three.color_at(&th, 75.0, 0.0, w, h), Some([0, 128, 128]));
+    }
+
+    #[test]
+    fn color_at_of_a_path_gradient_is_the_first_stop_in_the_inner_rectangle() {
+        let th = Theme::default();
+        let centred = black_to_white(GradientKind::path([0.5; 4]));
+        assert_eq!(centred.color_at(&th, 50.0, 20.0, 100.0, 40.0), Some([0, 0, 0]));
+        assert_eq!(centred.color_at(&th, 0.0, 0.0, 100.0, 40.0), Some([255, 255, 255]));
+        assert_eq!(centred.color_at(&th, 0.0, 20.0, 100.0, 40.0), Some([255, 255, 255]));
+        assert_eq!(centred.color_at(&th, 25.0, 20.0, 100.0, 40.0), Some([128, 128, 128]));
+        // Insets of 0.25 leave a rectangle that fills the middle half of the cell.
+        let box_ = black_to_white(GradientKind::path([0.25; 4]));
+        assert_eq!(box_.color_at(&th, 30.0, 12.0, 100.0, 40.0), Some([0, 0, 0]));
+        assert_eq!(box_.color_at(&th, 10.0, 20.0, 100.0, 40.0), Some([153, 153, 153]), "15 of the 25 units to the edge");
+    }
+
+    #[test]
+    fn inner_rect_is_the_cell_for_zero_insets_and_collapses_crossing_insets() {
+        assert_eq!(GradientKind::path([0.0; 4]).inner_rect(), Some([0.0, 1.0, 0.0, 1.0]));
+        assert_eq!(GradientKind::path([0.25; 4]).inner_rect(), Some([0.25, 0.75, 0.25, 0.75]));
+        assert_eq!(GradientKind::path([0.5; 4]).inner_rect(), Some([0.5, 0.5, 0.5, 0.5]));
+        // Left and right insets that cross leave the middle of the width, as print places them.
+        assert_eq!(GradientKind::path([0.75, 0.75, 0.0, 0.0]).inner_rect(), Some([0.5, 0.5, 0.0, 1.0]));
+        assert_eq!(GradientKind::linear(90.0).inner_rect(), None);
+    }
+
+    #[test]
+    fn color_in_with_resolved_stops_is_color_at() {
+        let th = Theme::default();
+        let g = GradientFill::new(
+            GradientKind::linear(45.0),
+            vec![
+                GradientStop::new(0.0, Color::rgb(255, 0, 0)),
+                GradientStop::new(0.4, Color::rgb(0, 255, 0)),
+                GradientStop::new(1.0, Color::rgb(0, 0, 255)),
+            ],
+        );
+        let stops = g.resolved_stops(&th);
+        for (x, y) in [(0.0, 0.0), (7.5, 3.0), (48.0, 15.0), (20.0, 20.0)] {
+            assert_eq!(g.color_in(&stops, x, y, 48.0, 15.0), g.color_at(&th, x, y, 48.0, 15.0), "at ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn a_stop_with_an_automatic_colour_has_no_rgb_and_no_colour_when_all_are_automatic() {
+        let th = Theme::default();
+        let half =
+            GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.0, Color::Auto), GradientStop::new(1.0, Color::rgb(0, 0, 255))]);
+        assert_eq!(half.resolved_stops(&th), vec![(1.0, [0, 0, 255])]);
+        assert_eq!(half.color_at(&th, 0.0, 0.0, 10.0, 10.0), Some([0, 0, 255]));
+        let none = GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.0, Color::Auto)]);
+        assert_eq!(none.color_at(&th, 0.0, 0.0, 10.0, 10.0), None);
+    }
+
+    #[test]
+    fn gradient_json_uses_fractions_and_degrees_and_round_trips() -> Result<(), Box<dyn std::error::Error>> {
+        let linear = GradientFill::new(
+            GradientKind::linear(45.5),
+            vec![GradientStop::new(0.25, Color::Rgb(0xFF0000)), GradientStop::new(0.0, Color::Theme(4, 0))],
+        );
+        let json = serde_json::to_value(&linear)?;
+        assert_eq!(json["type"], "linear");
+        assert_eq!(json["degree"], 45.5);
+        assert_eq!(json["stops"][0]["position"], 0.0);
+        assert!(json.get("left").is_none());
+        assert_eq!(serde_json::from_value::<GradientFill>(json)?, linear);
+
+        let path = GradientFill::new(GradientKind::path([0.5; 4]), vec![GradientStop::new(0.0, Color::Auto)]);
+        let json = serde_json::to_value(&path)?;
+        assert_eq!(json["type"], "path");
+        assert_eq!(json["left"], 0.5);
+        assert!(json.get("degree").is_none());
+        assert_eq!(serde_json::from_value::<GradientFill>(json)?, path);
+
+        // A missing direction or inset reads as 0, the schema default; a missing type is linear.
+        let bare: GradientFill = serde_json::from_str(r#"{"stops":[]}"#)?;
+        assert_eq!(bare, GradientFill::new(GradientKind::Linear { degree: 0 }, vec![]));
+        assert!(serde_json::from_str::<GradientFill>(r#"{"type":"radial","stops":[]}"#).is_err());
+
+        // A fill without a gradient writes no gradient key, and an older one still reads.
+        assert!(serde_json::to_value(Fill::solid(Color::Auto))?.get("gradient").is_none());
+        let fill = Fill::gradient(linear.clone());
+        let back: Fill = serde_json::from_value(serde_json::to_value(&fill)?)?;
+        assert_eq!(back, fill);
         Ok(())
     }
 

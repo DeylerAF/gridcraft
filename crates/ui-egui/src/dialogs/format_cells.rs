@@ -243,20 +243,15 @@ pub(super) fn format_cells(app: &mut SheetApp, ui: &mut egui::Ui, d: &mut Dialog
     let mut open = true;
     ok_cancel(ui, confirm, &mut open);
     if *confirm && let Some(style) = d.values.get("style").cloned() {
-        app.run_or_alert("home.formatCells", json!({"style": dialog_style_patch(style)}));
+        // Only what the dialog changed is sent: the other cells of the range keep their own values.
+        let before = d.original_style.clone().unwrap_or(serde_json::Value::Null);
+        let patch = gridcraft_engine::cmd::format::format_cells_changes(&before, &style);
+        if patch.as_object().is_some_and(|changes| !changes.is_empty()) {
+            app.run_or_alert("home.formatCells", json!({"style": patch}));
+        }
     }
     if !open {
         app.dialog = None;
         *confirm = true; // closes
     }
-}
-
-fn dialog_style_patch(mut style: serde_json::Value) -> serde_json::Value {
-    // These effects have no controls in this dialog. Keep each selected cell's values.
-    if let Some(font) = style.get_mut("font").and_then(serde_json::Value::as_object_mut) {
-        for effect in ["shadow", "condense", "extend"] {
-            font.remove(effect);
-        }
-    }
-    style
 }
