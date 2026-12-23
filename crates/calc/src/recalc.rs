@@ -986,11 +986,11 @@ fn fill_spill(sheet: &mut gridcraft_model::Sheet, anchor: CellRef, range: RangeR
     sheet.spill_ranges.insert(anchor, range);
 }
 
-/// Current date-time as a serial (1900 system), from the system clock (browser clock on wasm).
-/// UTC; the local offset isn't available without platform calls. Falls back to a fixed date only
-/// when no clock is available.
+/// Current date-time as a serial (1900 system) in the host's local time: what TODAY(), NOW() and the
+/// dynamic date filters read. Falls back to a fixed date only when no clock is available.
 pub fn now_serial() -> f64 {
-    gridcraft_core::date::unix_now_ms().map_or(46302.5, gridcraft_core::date::serial_from_unix_ms)
+    let offset = gridcraft_core::date::local_offset_minutes();
+    gridcraft_core::date::unix_now_ms().map_or(46302.5, |ms| gridcraft_core::date::serial_from_unix_ms_at(ms, offset))
 }
 
 /// Evaluates a formula in the context of a cell without storing it (conditional formats, data
@@ -1611,5 +1611,15 @@ pub(crate) mod tests {
             true
         })
         .then_some(seen)
+    }
+
+    /// The clock TODAY() and NOW() read is the UTC clock moved by the host's offset, whatever the zone
+    /// the test runs in: the two reads differ by the offset and by the few microseconds between them.
+    #[test]
+    fn now_serial_is_the_local_clock() {
+        let utc = gridcraft_core::date::serial_from_unix_ms(gridcraft_core::date::unix_now_ms().unwrap());
+        let local = super::now_serial();
+        let offset_days = f64::from(gridcraft_core::date::local_offset_minutes()) / 1440.0;
+        assert!(((local - utc) - offset_days).abs() < 1e-4, "local {local} utc {utc} offset {offset_days}");
     }
 }
