@@ -216,8 +216,7 @@ fn comparison(c: &El) -> Option<(String, String)> {
     let value = text(c, "table:value")?;
     let wild = value.contains(['*', '?']);
     let model = match op(c)? {
-        "=" if wild => return None,
-        "!=" if wild => return None,
+        "=" | "!=" if wild => return None,
         "=" => "=",
         "!=" => "<>",
         ">" => ">",
@@ -225,11 +224,10 @@ fn comparison(c: &El) -> Option<(String, String)> {
         "<" => "<",
         "<=" => "<=",
         "contains" => "contains",
-        "does-not-contain" => "notContains",
         "begins-with" => "beginsWith",
         "ends-with" => "endsWith",
         "match" => "=",
-        "does-not-match" => "<>",
+        "!match" => "<>",
         _ => return None,
     };
     Some((model.to_string(), value.to_string()))
@@ -248,12 +246,12 @@ fn top10(c: &El) -> Option<FilterCriterion> {
     Some(FilterCriterion::Top10 { bottom, percent, count })
 }
 
-/// A filter by the background or font colour of the cell (LibreOffice's `loext` extension).
+/// A filter by the background colour of the cell (LibreOffice's `loext` extension). LibreOffice
+/// reads a font-colour condition as a text comparison, so it is not read here.
 fn colour(c: &El) -> Option<FilterCriterion> {
     let color = Color::from_hex(text(c, "table:value")?)?;
     match text(c, "loext:data-type")? {
         "background-color" => Some(FilterCriterion::FillColor(color)),
-        "font-color" => Some(FilterCriterion::FontColor(color)),
         _ => None,
     }
 }
