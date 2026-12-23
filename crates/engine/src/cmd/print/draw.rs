@@ -7,8 +7,8 @@ use std::sync::Arc;
 use gridcraft_model::style::{GradientFill, GradientKind};
 
 use super::{
-    BorderLine, BorderStyle, Borders, CellRef, Color, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value, Workbook,
-    split_sheet,
+    BorderLine, BorderStyle, Borders, CellRef, Color, HAlign, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, VAlign,
+    Value, Workbook, split_sheet,
 };
 
 // ---------------------------------------------------------------- drawing
@@ -104,6 +104,61 @@ fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &Gradient
     pg.restore();
 }
 
+/// How much of a cell a pattern covers with its colour: a print has the mixed colour in place of the pattern.
+fn pattern_share(pattern: PatternType) -> f32 {
+    match pattern {
+        PatternType::Gray75 | PatternType::DarkGrid | PatternType::DarkTrellis => 0.75,
+        PatternType::Gray50 | PatternType::DarkHorizontal | PatternType::DarkVertical | PatternType::DarkDown | PatternType::DarkUp => 0.5,
+        PatternType::Gray125 => 0.125,
+        PatternType::Gray0625 => 0.0625,
+        _ => 0.25,
+    }
+}
+
+/// Paints the data bar of a rule: its colour alone, or fading to the right as Excel has it unless a rule says otherwise.
+fn draw_bar(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), rgb: Rgb, fades: bool, gradients: &mut GradientBudget, wb: &Workbook) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    if !fades || !gradients.take(STRIPS) {
+        return pg.fill_rect(x, y, w, h, rgb);
+    }
+    let stop = |position: u32, alpha: u8| {
+        let [r, g, b] = blend([rgb[0], rgb[1], rgb[2], alpha]);
+        gridcraft_model::style::GradientStop { position, color: Color::rgb(r, g, b) }
+    };
+    let fade = GradientFill {
+        kind: GradientKind::Linear { degree: 0 },
+        stops: vec![stop(0, 230), stop(gridcraft_model::style::GRADIENT_FRACTION_SCALE, 50)],
+    };
+    draw_gradient(pg, (x, y, w, h), &fade, wb);
+}
+
+/// Draws the icon of a rule in the cell `(x, y, w, h)`, as high as its letters, and says how much of the cell it takes
+/// from its text.
+fn draw_icon(pg: &mut Page, b: &Block, look: &Look, (x, y, w, h): (f32, f32, f32, f32)) -> f32 {
+    let Some((cf, (set, level))) = look.cf.as_ref().and_then(|cf| Some((cf, cf.icon.as_ref()?))) else { return 0.0 };
+    let (align, pad) = (&look.style.align, 2.0 * b.k);
+    let side = (look.style.font.size * 1.1 * b.scale).min(h - pad).min(w - pad);
+    if side < 1.0 {
+        return 0.0;
+    }
+    // alone in its cell it goes where the text would
+    let left = match align.h {
+        HAlign::Center | HAlign::CenterAcross if cf.hide_value => (w - side) / 2.0,
+        HAlign::Right if cf.hide_value => w - side - pad,
+        _ => pad,
+    };
+    let top = match align.v {
+        VAlign::Top => pad,
+        VAlign::Bottom => h - side - pad,
+        VAlign::Center | VAlign::Justify | VAlign::Distributed => (h - side) / 2.0,
+    };
+    let icon = gridcraft_chart::render_icon(set, *level, side);
+    draw_prims(pg, &icon, Xf { ox: b.text_x(x + left, side), oy: y + top.max(0.0), k: 1.0 }, &b.fonts);
+    side + pad
+}
+
 /// The effective look of a cell: own style, table style, conditional formats.
 pub(crate) struct Look {
     pub(crate) style: Style,
@@ -156,7 +211,8 @@ pub(crate) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
         _ => {
             let fg = rgb_of(style.fill.fg, wb).unwrap_or([0, 0, 0]);
             let bg = rgb_of(style.fill.bg, wb).unwrap_or([255, 255, 255]);
-            Some([0, 1, 2].map(|i| ((fg[i] as u16 + bg[i] as u16 * 3) / 4) as u8))
+            let share = pattern_share(style.fill.pattern);
+            Some([0, 1, 2].map(|i| (f32::from(fg[i]) * share + f32::from(bg[i]) * (1.0 - share)).round() as u8))
         }
     };
     let mut gradient = (style.fill.pattern == PatternType::Solid).then(|| style.fill.gradient.clone()).flatten();
@@ -516,10 +572,10 @@ pub(super) fn draw_block(
         if merged && gridlines {
             pg.rect_stroke(b.text_x(x, w), y, w, h, (0.35 * b.scale).clamp(0.1, 0.5), [0xB0, 0xB0, 0xB0]);
         }
-        if let Some((frac, rgb, _)) = l.cf.as_ref().and_then(|cf| cf.bar) {
+        if let Some((frac, rgb, fades)) = l.cf.as_ref().and_then(|cf| cf.bar) {
             let pad = 1.5 * b.k;
             let bwid = ((w - 2.0 * pad) * frac.clamp(0.0, 1.0)).max(0.0);
-            pg.fill_rect(b.text_x(x + pad, bwid), y + pad, bwid, (h - 2.0 * pad).max(0.0), rgb);
+            draw_bar(pg, (b.text_x(x + pad, bwid), y + pad, bwid, h - 2.0 * pad), rgb, fades, gradients, b.wb);
         }
     }
     // Borders.
@@ -558,7 +614,8 @@ pub(super) fn draw_block(
         } else if let Some(on) = checkbox_state(l, &sh.value(*c)) {
             draw_checkbox(pg, (b.text_x(x, w), y, w, h), b.k, on);
         } else {
-            draw_text(pg, b, TextPlacement { cell: *c, look: l, rect: (x, y, w, h), merged, merges: &merges, limits: (bx, bx + bw) });
+            let icon = draw_icon(pg, b, l, (x, y, w, h));
+            draw_text(pg, b, TextPlacement { cell: *c, look: l, rect: (x + icon, y, w - icon, h), merged, merges: &merges, limits: (bx, bx + bw) });
         }
     }
     pg.restore();

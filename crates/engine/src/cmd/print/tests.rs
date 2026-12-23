@@ -2721,3 +2721,86 @@ fn a_standard_font_answer_with_synthetic_emphasis_prints_its_own_bold_and_obliqu
     assert!(contains(&pdf, "/BaseFont /Courier-BoldOblique"), "the bold oblique of the family is drawn");
     assert!(!contains(&pdf, "/BaseFont /Courier /"), "the plain Courier is not drawn under the emphasis");
 }
+
+/// The places and sizes of the texts of a page, in the order they are drawn: `(text, size, x, y)`, y from the foot.
+fn texts(page: &str) -> Vec<(String, f32, f32, f32)> {
+    let number = |word: Option<&str>| word.and_then(|w| w.parse::<f32>().ok()).unwrap_or(f32::NAN);
+    page.split("BT")
+        .skip(1)
+        .filter_map(|block| {
+            let block = block.split("ET").next()?;
+            let words: Vec<&str> = block.split_whitespace().collect();
+            let size = words.iter().position(|w| *w == "Tf")?;
+            let place = words.iter().position(|w| *w == "Tm" || *w == "Td")?;
+            let text = block.get(block.find('(')? + 1..block.rfind(')')?)?.to_string();
+            Some((
+                text,
+                number(words.get(size.checked_sub(1)?).copied()),
+                number(words.get(place.checked_sub(2)?).copied()),
+                number(words.get(place - 1).copied()),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn a_cell_in_superscript_or_subscript_prints_small_and_off_its_line() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Plain", "Above", "Below"]]})).unwrap();
+    s.execute("home.formatCells", json!({"range": "B1", "style": {"font": {"vert": "Superscript"}}})).unwrap();
+    s.execute("home.formatCells", json!({"range": "C1", "style": {"font": {"vert": "Subscript"}}})).unwrap();
+    let pages = pdf_pages(&mut s);
+    let found = texts(&pages[0]);
+    let [(plain, size, _, line), (above, small, _, high), (below, small_too, _, low)] = found.as_slice() else { panic!("{found:?} in {}", pages[0]) };
+    assert_eq!((plain.as_str(), above.as_str(), below.as_str()), ("Plain", "Above", "Below"));
+    assert!((small / size - 0.65).abs() < 0.01 && (small_too / size - 0.65).abs() < 0.01, "{found:?}");
+    assert!(high > line && low < high, "{found:?}");
+}
+
+#[test]
+fn the_icon_of_a_rule_is_printed_beside_its_text() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["1"], ["2"], ["3"], ["Text"]]})).unwrap();
+    s.execute("home.alignLeft", json!({"range": "A1:A4"})).unwrap();
+    let plain = pdf_pages(&mut s);
+    let marks = |page: &str| {
+        page.lines().filter(|line| matches!(line.trim(), "f" | "B" | "b" | "f*") || line.ends_with(" f") || line.ends_with(" h f")).count()
+    };
+    let place = |page: &str, name: &str| texts(page).iter().find(|(text, ..)| text == name).map(|(_, _, x, _)| *x).unwrap_or(f32::NAN);
+    s.execute("home.conditionalFormat", json!({"range": "A1:A4", "rule": {"type": "iconSet", "set": "3Arrows"}})).unwrap();
+    let ruled = pdf_pages(&mut s);
+    assert_eq!(marks(&ruled[0]), marks(&plain[0]) + 3, "an arrow for each number: {}", ruled[0]);
+    assert!(place(&ruled[0], "2") > place(&plain[0], "2") + 8.0, "the number makes room for its icon");
+    assert_eq!(place(&ruled[0], "Text"), place(&plain[0], "Text"), "a text has no icon");
+}
+
+#[test]
+fn a_data_bar_fades_unless_its_rule_says_otherwise() {
+    let bars = |gradient: bool| {
+        let mut s = s();
+        s.execute("range.setValues", json!({"range": "A1", "values": [["1"], ["2"]]})).unwrap();
+        s.execute("home.conditionalFormat", json!({"range": "A1:A2", "rule": {"type": "dataBar", "color": "#0000FF", "gradient": gradient}}))
+            .unwrap();
+        pdf_pages(&mut s)[0].matches(" re f\n").count()
+    };
+    let (solid, faded) = (bars(false), bars(true));
+    assert!(solid > 0 && faded >= solid + 63, "{solid} and {faded}");
+}
+
+#[test]
+fn a_pattern_prints_as_dark_as_it_is() {
+    let shade = |pattern: PatternType| {
+        let mut style = Style::default();
+        style.fill.pattern = pattern;
+        style.fill.fg = Color::rgb(0, 0, 0);
+        style.fill.bg = Color::rgb(255, 255, 255);
+        let mut s = s();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"fill": serde_json::to_value(&style.fill).unwrap()}})).unwrap();
+        let doc = s.active().unwrap();
+        let look = super::draw::cell_look(&doc.wb, 0, &doc.wb.sheets[0], CellRef::new(0, 0), &mut crate::cf::CfCache::default());
+        look.fill.unwrap()[0]
+    };
+    let shades = [PatternType::Gray0625, PatternType::Gray125, PatternType::LightGrid, PatternType::DarkUp, PatternType::Gray75, PatternType::Solid]
+        .map(shade);
+    assert_eq!(shades, [239, 223, 191, 128, 64, 0]);
+}

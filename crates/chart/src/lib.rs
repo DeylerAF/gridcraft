@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod axis;
+mod icons;
 mod raster;
 mod render;
 mod resolve;
@@ -24,6 +25,7 @@ pub use gridcraft_model::{Chart, ChartKind, LegendPos, SparklineKind, Trendline,
 use serde::{Deserialize, Serialize};
 
 pub use axis::{Scale, format_number, nice_scale};
+pub use icons::render_icon;
 pub use raster::rasterize;
 pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
 pub use resolve::{

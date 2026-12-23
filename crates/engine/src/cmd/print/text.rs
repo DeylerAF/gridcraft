@@ -161,6 +161,15 @@ struct Segment {
     width: f32,
 }
 
+/// How large text of size `nominal` is printed as a superscript or a subscript, and how far above its line.
+fn raised(vert: gridcraft_model::VertAlign, nominal: f32) -> (f32, f32) {
+    match vert {
+        gridcraft_model::VertAlign::Superscript => (nominal * 0.65, nominal * 0.35),
+        gridcraft_model::VertAlign::Subscript => (nominal * 0.65, -nominal * 0.1),
+        gridcraft_model::VertAlign::Baseline => (nominal, 0.0),
+    }
+}
+
 /// The runs of cell `c` as the pieces of one printed line, when they join to the printed `text`
 /// (see `display::rich_runs`). `size_k` is the cell's size as printed over its own (shrink to fit),
 /// `color` the colour a run without one of its own takes.
@@ -174,12 +183,7 @@ fn rich_segments(b: &Block, c: CellRef, cf: Option<&crate::cf::CfLook>, text: &s
     let mut out = Vec::with_capacity(runs.len());
     for run in &runs {
         let f = run.font.as_ref()?;
-        let nominal = f.size.clamp(1.0, 409.0) * unit;
-        let (size, rise) = match f.vert {
-            gridcraft_model::VertAlign::Superscript => (nominal * 0.65, nominal * 0.35),
-            gridcraft_model::VertAlign::Subscript => (nominal * 0.65, -nominal * 0.1),
-            gridcraft_model::VertAlign::Baseline => (nominal, 0.0),
-        };
+        let (size, rise) = raised(f.vert, f.size.clamp(1.0, 409.0) * unit);
         let font = b.fonts.font(&f.name, f.bold, f.italic);
         let text = run.text.replace(['\n', '\r'], " ");
         let width = gridcraft_pdf::text_width(font, size, &text);
@@ -356,7 +360,8 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         return;
     }
     let st = &l.style;
-    let mut size = st.font.size.clamp(1.0, 409.0) * b.scale;
+    let (full_size, rise) = raised(st.font.vert, st.font.size.clamp(1.0, 409.0) * b.scale);
+    let mut size = full_size;
     let font = b.fonts.font(&st.font.name, st.font.bold, st.font.italic);
     let pad = PAD_PX * b.k;
     let indent = st.align.indent as f32 * 9.0 * b.k;
@@ -393,9 +398,8 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     // Rich text prints as runs only on one line, left to right, unrotated and on a sheet that is not
     // mirrored; any other layout prints the cell's text in its one font.
-    let base_size = st.font.size.clamp(1.0, 409.0) * b.scale;
     let rich = if !wrap && rot == 0 && direction == TextDirection::LeftToRight && !sh.right_to_left && !is_num {
-        rich_segments(b, c, l.cf.as_ref(), &text, size / base_size.max(f32::MIN_POSITIVE), color)
+        rich_segments(b, c, l.cf.as_ref(), &text, size / full_size.max(f32::MIN_POSITIVE), color)
     } else {
         None
     };
@@ -465,7 +469,14 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             let (sn, cs) = angle.sin_cos();
             let (ascent, descent) = extents.unwrap_or((size * 0.8, size * 0.22));
             let ox = if sh.right_to_left { b.mirror_axis - ox - tw * cs - (ascent - descent) * sn } else { ox };
-            pg.text_rotated_with_direction(Baseline { origin: Point::new(ox, oy), angle }, size, font, color, &t.text, t.direction);
+            pg.text_rotated_with_direction(
+                Baseline { origin: Point::new(ox + rise * sn, oy - rise * cs), angle },
+                size,
+                font,
+                color,
+                &t.text,
+                t.direction,
+            );
         }
         pg.restore();
         return;
@@ -522,7 +533,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             HAlign::Center => x + (w + across - lw) / 2.0,
             _ => x + pad + indent,
         };
-        let ly = first_baseline + i as f32 * line_h;
+        let ly = first_baseline + i as f32 * line_h - rise;
         if ly - size > y + h || ly < y - line_h {
             continue;
         }
