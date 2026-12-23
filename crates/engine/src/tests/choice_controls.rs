@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_model::{CheckState, FormControl, Workbook};
+use gridcraft_model::{CheckState, ControlAction, FormControl, MacroInput, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::s;
@@ -593,6 +593,24 @@ fn a_long_chain_of_controls_that_run_commands_is_stopped() {
     // The last eight are a chain that is short enough.
     s.execute("control.setValue", json!({"id": ids[len - 8], "value": true})).unwrap();
     assert_eq!(entry(&mut s, ids[len - 1])["value"], json!(true));
+}
+
+#[test]
+fn a_control_whose_macro_the_workbook_lacks_still_takes_its_value() {
+    let mut s = s();
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    let slider = id(&s.execute("insert.slider", json!({"at": "D4", "link": "$B$2"})).unwrap());
+    // As a workbook with macros of Excel has them: the names are kept, the macros are not run.
+    for control in [c, slider] {
+        load_state(&mut s, control, |control| {
+            control.action = Some(ControlAction::Macro { name: "Refresh".into(), input: MacroInput::Selection, output: None });
+        });
+    }
+    s.doc_mut().unwrap().trust = Trust::FromFile;
+    let answer = s.execute("control.setValue", json!({"id": c, "value": true})).unwrap();
+    assert_eq!(answer, json!({"value": true, "missingMacro": "Refresh"}));
+    s.execute("control.setValue", json!({"id": slider, "value": 7})).unwrap();
+    assert_eq!((at(&s, "B1"), at(&s, "B2")), (Value::Bool(true), Value::Number(7.0)));
 }
 
 #[test]

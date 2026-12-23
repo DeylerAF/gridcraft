@@ -961,7 +961,9 @@ fn assign(s: &mut Session, p: &Json) -> Result<Json> {
 /// Sets a control's value (or, for a list with several choices, its selection) and writes it to the
 /// linked cell. An option button is chosen (true): its group is cleared and its group's cell takes
 /// its position. Its action runs after the value changed, inside the same group, so a refused
-/// action (an approval the person has not given) rolls the change back too.
+/// action (an approval the person has not given) rolls the change back too. A macro the workbook
+/// does not have is no reason to: those of Excel are kept in a file and not run, and the answer
+/// names it (`missingMacro`).
 fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "control.setValue";
     // A locked control is not refused here: its linked cell is, when the sheet is protected, as
@@ -1005,7 +1007,7 @@ fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     let changed = next.value != c.value || next.state != c.state || next.selected != c.selected;
-    let reply = match c.kind {
+    let mut reply = match c.kind {
         ControlKind::CheckBox => json!({"value": state_json(next.state)}),
         ControlKind::OptionButton => json!({"value": true}),
         ControlKind::ListBox if c.selection != ListSelection::Single => json!({"selected": next.selected}),
@@ -1026,10 +1028,23 @@ fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
             choose_option(s, sheet, id)?;
         }
         if changed {
-            run_action(s, &next, p)?;
+            match missing_macro(&s.doc()?.wb, &next) {
+                Some(name) => reply["missingMacro"] = json!(name),
+                None => {
+                    run_action(s, &next, p)?;
+                }
+            }
         }
         Ok(reply)
     })
+}
+
+/// The macro a control runs, where the workbook has none of that name.
+fn missing_macro<'a>(wb: &Workbook, c: &'a FormControl) -> Option<&'a str> {
+    match &c.action {
+        Some(ControlAction::Macro { name, .. }) if crate::macros::find(wb, name).is_none() => Some(name),
+        _ => None,
+    }
 }
 
 /// What a control does when a button is pressed or a control's value changes: its action, through
