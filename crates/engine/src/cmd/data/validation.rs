@@ -248,17 +248,33 @@ pub(super) fn validation(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// A validation value or formula typed in `region`, as the en-US text the rule keeps. A custom
-/// formula must read in the region. A list is its items split at the region's list separator (a
-/// formula or a reference is kept as a formula); a number, date or time item becomes its number.
+/// formula, or a bound typed as a formula (`=ROUND(B1;2)`), must read in the region. A list is its
+/// items split at the region's list separator (a formula or a reference is kept as a formula); a
+/// number, date or time item becomes its number. An item that holds a comma is refused: the file
+/// keeps a list's items apart with commas, so it would read back as two items.
 fn regional_rule_text(text: &str, kind: ValidationKind, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> Result<String> {
+    let is_formula = text.trim_start().starts_with('=');
     match kind {
         ValidationKind::Custom => crate::cmd::edit::canonical_formula(text, region),
-        ValidationKind::List if text.trim_start().starts_with('=') => crate::cmd::edit::canonical_formula(text, region),
-        ValidationKind::List => Ok(text
-            .split(region.list_separator)
-            .map(|item| crate::cmd::edit::canonical_input(item.trim(), sys, region))
-            .collect::<Vec<_>>()
-            .join(",")),
+        ValidationKind::List if is_formula => crate::cmd::edit::canonical_formula(text, region),
+        ValidationKind::List => {
+            let items = text
+                .split(region.list_separator)
+                .map(|item| {
+                    let canonical = crate::cmd::edit::canonical_input(item.trim(), sys, region);
+                    if canonical.contains(',') {
+                        Err(bad(
+                            "data.validation",
+                            "a list item can't hold a comma, as commas separate the items of a list; use a range for the list",
+                        ))
+                    } else {
+                        Ok(canonical)
+                    }
+                })
+                .collect::<Result<Vec<_>>>()?;
+            Ok(items.join(","))
+        }
+        _ if is_formula => crate::cmd::edit::canonical_formula(text, region),
         _ => Ok(crate::cmd::edit::canonical_input(text.trim(), sys, region)),
     }
 }

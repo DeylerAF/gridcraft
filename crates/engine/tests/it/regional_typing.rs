@@ -329,3 +329,47 @@ fn a_json_number_filter_value_is_compared_as_a_number() {
     let hidden: Vec<u32> = (1..4u32).filter(|r| sh.rows.get(r).is_some_and(|i| i.hidden)).collect();
     assert_eq!(hidden, vec![1], "only the 1 is not greater than 1.5");
 }
+
+#[test]
+fn a_regional_list_item_with_a_comma_is_refused_rather_than_split() {
+    let mut s = session("es-ES");
+    // In es-ES the items are split at `;`, so the comma is text. The file keeps a list's items
+    // apart with commas, so this item can't be stored as one item: it is refused.
+    let refused = s.execute("data.validation", json!({"range": "A1:A3", "type": "list", "formula1": "Sí, claro;No;Tal vez", "regional": true}));
+    assert!(refused.is_err(), "an item with a comma is refused: {refused:?}");
+
+    s.execute("data.validation", json!({"range": "A1:A3", "type": "list", "formula1": "Sí;No;Tal vez", "regional": true})).unwrap();
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "Sí"})).unwrap()["ok"], json!(true));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "Tal vez"})).unwrap()["ok"], json!(true));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "Sí, claro"})).unwrap()["ok"], json!(false));
+}
+
+#[test]
+fn a_regional_list_of_numbers_keeps_each_number_whole() {
+    let mut s = session("es-ES");
+    // A comma between digits is a decimal mark in this region, so each item is one number.
+    s.execute("data.validation", json!({"range": "A1:A3", "type": "list", "formula1": "1,5;2,25", "regional": true})).unwrap();
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "1.5"})).unwrap()["ok"], json!(true));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "2.25"})).unwrap()["ok"], json!(true));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "2"})).unwrap()["ok"], json!(false));
+}
+
+#[test]
+fn a_regional_whole_number_bound_given_as_a_formula_reads_in_the_region() {
+    let mut s = session("es-ES");
+    s.execute("cell.set", json!({"cell": "B1", "input": 1})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": 10})).unwrap();
+    s.execute(
+        "data.validation",
+        json!({"range": "A1:A3", "type": "whole", "operator": "between", "formula1": "=ROUND(B1;2)", "formula2": "=ROUND(B2;2)", "regional": true}),
+    )
+    .unwrap();
+    {
+        let d = s.doc().unwrap();
+        let dv = &d.wb.active().unwrap().validations[0];
+        assert_eq!(dv.f1, "ROUND(B1,2)", "the bound is stored in the file's en-US syntax");
+        assert_eq!(dv.f2.as_deref(), Some("ROUND(B2,2)"));
+    }
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "5"})).unwrap()["ok"], json!(true));
+    assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "11"})).unwrap()["ok"], json!(false));
+}
