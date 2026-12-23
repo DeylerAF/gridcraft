@@ -99,7 +99,10 @@ fn is_condition(rule: &CfRule) -> bool {
 /// the block's rules can be written.
 fn block_xml(ctx: &mut Ctx, block: &[&CondFormat], sref: &str) -> String {
     let Some(first) = block.first() else { return String::new() };
-    let Some(base) = first.ranges.first().map(|r| r.start) else { return String::new() };
+    let Some(base) = first.ranges.first().map(|r| r.start) else {
+        ctx.losses.features.insert("conditional formats without a range");
+        return String::new();
+    };
     let at = |cell: CellRef| format!("{sref}.{}", cell.a1());
     let targets: Vec<String> = first.ranges.iter().map(|r| format!("{}:{}", at(r.start), at(r.end))).collect();
     if block.last().is_some_and(|last| last.stop_if_true) {
@@ -236,10 +239,16 @@ fn period_name(period: &str) -> Option<&'static str> {
 /// written (the losses name the reason).
 fn condition_value(ctx: &mut Ctx, rule: &CfRule) -> Option<String> {
     let value = match rule {
-        CfRule::CellIs { op, a, b: None, .. } => format!("{}{}", operator(*op), formula(ctx, a)?),
+        CfRule::CellIs { op, a, b: None, .. } if !matches!(op, CfOperator::Between | CfOperator::NotBetween) => {
+            format!("{}{}", operator(*op), formula(ctx, a)?)
+        }
         CfRule::CellIs { op: CfOperator::Between, a, b: Some(b), .. } => format!("between({},{})", formula(ctx, a)?, formula(ctx, b)?),
         CfRule::CellIs { op: CfOperator::NotBetween, a, b: Some(b), .. } => format!("not-between({},{})", formula(ctx, a)?, formula(ctx, b)?),
-        CfRule::CellIs { .. } => return None,
+        // A range takes two formulas and a comparison one: any other pairing has no spelling in ODS.
+        CfRule::CellIs { .. } => {
+            ctx.losses.features.insert("comparisons with the wrong number of formulas");
+            return None;
+        }
         CfRule::Expression { formula: f, .. } => format!("formula-is({})", formula(ctx, f)?),
         CfRule::ContainsText { text, .. } => format!("contains-text(\"{text}\")"),
         CfRule::NotContainsText { text, .. } => format!("not-contains-text(\"{text}\")"),
@@ -374,6 +383,7 @@ fn icon_set(ctx: &mut Ctx, set: &str, thresholds: &[CfValueKind], reverse: bool,
         entries.push_str(&entry(kind_name, &value, i == 0 && !show_value));
     }
     if entries.is_empty() {
+        ctx.losses.features.insert("icon sets without thresholds");
         return String::new();
     }
     format!("<calcext:icon-set calcext:icon-set-type=\"{}\">{entries}</calcext:icon-set>", esc_attr(set))

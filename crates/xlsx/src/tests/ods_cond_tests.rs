@@ -333,6 +333,14 @@ fn broken_formulas_are_left_out_and_counted() {
     assert!(warnings.iter().any(|w| w.contains("3 conditional formats")), "{warnings:#?}");
 }
 
+/// The bytes of a write of `formats` on one sheet, and the warning that names what was not written
+/// (empty when nothing was left out).
+fn write_with_losses(formats: Vec<CondFormat>) -> (Vec<u8>, String) {
+    let (bytes, warnings) = write_ods_report(&workbook(formats), &|_, _| String::new()).expect("a writable workbook");
+    let line = warnings.into_iter().find(|w| w.starts_with("not written to the file")).unwrap_or_default();
+    (bytes, line)
+}
+
 #[test]
 fn libreoffice_quotes_a_sheet_name_with_a_space_in_every_range_and_all_blocks_are_read() {
     // The sheet is `My Data`: each target range names it in quotes, and the name holds a space.
@@ -366,6 +374,41 @@ fn a_sheet_name_with_a_space_or_a_colon_reads_back_its_conditional_formats() {
         assert!(!read_warnings.iter().any(|w| w.contains("conditional")), "{name}: {read_warnings:#?}");
         assert_eq!(back, formats, "{name}");
     }
+}
+
+#[test]
+fn a_range_rule_without_its_second_formula_is_named_and_not_written() {
+    // A range takes two formulas; ODS has no spelling for one without the other.
+    let rule = CfRule::CellIs { op: CfOperator::Between, a: "1".into(), b: None, style: Box::new(red()) };
+    let (bytes, line) = write_with_losses(numbered(vec![format(&["A1:A10"], rule, false)]));
+    assert!(line.contains("comparisons with the wrong number of formulas"), "{line}");
+    let (back, warnings) = read(&bytes);
+    assert!(back.is_empty(), "{back:#?}");
+    assert!(!warnings.iter().any(|w| w.contains("conditional formats")), "{warnings:#?}");
+}
+
+#[test]
+fn a_single_comparison_with_a_second_formula_is_named_and_not_written() {
+    let rule = CfRule::CellIs { op: CfOperator::Greater, a: "1".into(), b: Some("2".into()), style: Box::new(red()) };
+    let (bytes, line) = write_with_losses(numbered(vec![format(&["A1:A10"], rule, false)]));
+    assert!(line.contains("comparisons with the wrong number of formulas"), "{line}");
+    assert!(read(&bytes).0.is_empty());
+}
+
+#[test]
+fn a_format_without_a_range_is_named_and_not_written() {
+    let rule = CfRule::CellIs { op: CfOperator::Greater, a: "5".into(), b: None, style: Box::new(red()) };
+    let (bytes, line) = write_with_losses(numbered(vec![format(&[], rule, false)]));
+    assert!(line.contains("conditional formats without a range"), "{line}");
+    assert!(read(&bytes).0.is_empty());
+}
+
+#[test]
+fn an_icon_set_without_thresholds_is_named_and_not_written() {
+    let rule = CfRule::IconSet { set: "3Arrows".into(), thresholds: Vec::new(), reverse: false, show_value: true };
+    let (bytes, line) = write_with_losses(numbered(vec![format(&["A1:A10"], rule, false)]));
+    assert!(line.contains("icon sets without thresholds"), "{line}");
+    assert!(read(&bytes).0.is_empty());
 }
 
 /// Needs `soffice` and the environment variables GRIDCRAFT_ODS_SCRATCH (a folder for the files) and
