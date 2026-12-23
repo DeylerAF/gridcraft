@@ -455,3 +455,22 @@ fn a_huge_number_under_a_percent_format_keeps_its_value_on_commit() {
         }
     }
 }
+
+#[test]
+fn an_explicit_usd_default_currency_is_kept_when_a_region_is_chosen() {
+    // The region's money format applies only until a currency is chosen. USD chosen on purpose is
+    // the same as USD by default in the saved value, so the choice itself must keep it.
+    let mut regional = session("es-ES");
+    regional.execute("options.defaultAccounting", json!({"currency": "USD"})).unwrap();
+    regional.execute("home.numberFormat", json!({"range": "A1", "format": "Currency"})).unwrap();
+    regional.execute("home.accounting", json!({"range": "A2"})).unwrap();
+
+    let mut plain = session("en-US");
+    plain.execute("options.defaultAccounting", json!({"currency": "USD"})).unwrap();
+    plain.execute("home.numberFormat", json!({"range": "A1", "format": "Currency"})).unwrap();
+    plain.execute("home.accounting", json!({"range": "A2"})).unwrap();
+
+    assert_ne!(snapshot(&regional, "A1").2, region_of("es-ES").currency_format, "the euro format doesn't apply");
+    assert_eq!(snapshot(&regional, "A1").2, snapshot(&plain, "A1").2, "Currency keeps the chosen USD");
+    assert_eq!(snapshot(&regional, "A2").2, snapshot(&plain, "A2").2, "Accounting keeps the chosen USD");
+}

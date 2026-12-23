@@ -258,12 +258,18 @@ fn chosen_region(s: &Session) -> Option<&'static gridcraft_core::Region> {
     (s.region_override.is_some() || !s.prefs.region.is_empty()).then(|| s.region())
 }
 
+/// The chosen region whose money sign the presets use: only while the default currency is still
+/// the USD default and nobody chose a currency, so a USD chosen on purpose keeps its own format.
+fn region_money(s: &Session) -> Option<&'static gridcraft_core::Region> {
+    chosen_region(s).filter(|_| s.prefs.default_accounting_currency == "USD" && !s.prefs.default_accounting_currency_chosen)
+}
+
 /// The Accounting format of the session: the chosen region's money sign and position (unless the
 /// accounting position is set), else the saved currency preferences. The format is canonical (its
 /// separators are en-US), so the file keeps the same code in every region.
 pub fn accounting_format_for(s: &Session) -> String {
-    match chosen_region(s) {
-        Some(r) if s.prefs.default_accounting_currency == "USD" => {
+    match region_money(s) {
+        Some(r) => {
             let suffix = match s.prefs.accounting_symbol_position.as_str() {
                 "before" => false,
                 "after" => true,
@@ -276,12 +282,12 @@ pub fn accounting_format_for(s: &Session) -> String {
 }
 
 /// The Currency preset of the session: the chosen region's money format (its canonical code) while
-/// the default currency is still USD, else the built-in `$` format, as with no region. A changed
-/// default currency keeps the region's money format out, as it does for Accounting.
+/// no default currency was chosen, else the built-in `$` format, as with no region. A chosen default
+/// currency, USD included, keeps the region's money format out, as it does for Accounting.
 pub fn currency_format_for(s: &Session) -> String {
-    match chosen_region(s) {
-        Some(r) if s.prefs.default_accounting_currency == "USD" => r.currency_format.to_string(),
-        _ => format_code_for("Currency").to_string(),
+    match region_money(s) {
+        Some(r) => r.currency_format.to_string(),
+        None => format_code_for("Currency").to_string(),
     }
 }
 
