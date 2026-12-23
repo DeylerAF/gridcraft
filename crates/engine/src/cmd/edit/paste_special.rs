@@ -918,10 +918,10 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
             continue;
         }
         let ranges = copy.ranges.clone();
-        match join_target(&sh.cond_formats, &copy, plan.same_sheet, &placed) {
-            Some(i) => {
-                placed.push(Placed { ranges, priority: sh.cond_formats[i].priority });
-                join_into(&mut sh.cond_formats[i], copy);
+        match join_target(&sh.cond_formats, &copy, plan.same_sheet, &placed).and_then(|i| sh.cond_formats.get_mut(i)) {
+            Some(live) => {
+                placed.push(Placed { ranges, priority: live.priority });
+                join_into(live, copy);
             }
             None => {
                 placed.push(Placed { ranges, priority: u32::MAX });
