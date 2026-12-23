@@ -9,6 +9,7 @@ use gridcraft_core::{CellRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
 
+use super::conditional;
 use super::formula;
 use super::numfmt::ValueKind;
 use super::objects;
@@ -67,6 +68,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
     out.push_str(&row_groups(ctx, sheet, &rows));
+    out.push_str(&conditional::sheet_block(ctx, sheet, &sheet.name));
     out.push_str("</table:table>");
     out
 }
@@ -565,7 +567,6 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
         (!sheet.slicers.is_empty(), "slicers"),
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
-        (!sheet.cond_formats.is_empty(), "conditional formats"),
         (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
         (sheet.print != PrintSettings::default(), "print settings"),
         (view_options_set(sheet), "sheet view options"),

@@ -242,8 +242,8 @@ fn libreoffice_round_trip_keeps_the_workbook_it_was_written_from() {
                 None => core.push(format!("sheet {i} {addr:?}: link was lost")),
             }
         }
-        if sheet.cond_formats.len() != got.cond_formats.len() {
-            known.push(format!("sheet {i}: {} conditional formats, {} read back (not read yet)", sheet.cond_formats.len(), got.cond_formats.len()));
+        if sheet.cond_formats != got.cond_formats {
+            core.push(format!("sheet {i}: {} conditional formats written, {} read back", sheet.cond_formats.len(), got.cond_formats.len()));
         }
         if sheet.validations.len() != got.validations.len() {
             known.push(format!("sheet {i}: {} validations, {} read back (not read yet)", sheet.validations.len(), got.validations.len()));

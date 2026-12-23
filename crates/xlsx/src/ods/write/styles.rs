@@ -162,7 +162,7 @@ fn text_props(font: &Font, fonts: &mut BTreeSet<String>) -> String {
 }
 
 /// The background of a cell. Only solid fills are written; a pattern is written as its colour.
-fn fill_props(style: &Style, losses: &mut Losses) -> String {
+pub(super) fn fill_props(style: &Style, losses: &mut Losses) -> String {
     let fill = &style.fill;
     if fill.pattern != PatternType::None && fill.pattern != PatternType::Solid {
         losses.fills += 1;
@@ -181,7 +181,7 @@ fn fill_props(style: &Style, losses: &mut Losses) -> String {
 }
 
 /// The four sides and the two diagonals, each as `none` or a width, a style and a colour.
-fn borders(b: &gridcraft_model::Borders) -> String {
+pub(super) fn borders(b: &gridcraft_model::Borders) -> String {
     format!(
         " fo:border-left=\"{}\" fo:border-right=\"{}\" fo:border-top=\"{}\" fo:border-bottom=\"{}\" style:diagonal-tl-br=\"{}\" style:diagonal-bl-tr=\"{}\"",
         line(&b.left),
@@ -194,7 +194,7 @@ fn borders(b: &gridcraft_model::Borders) -> String {
 }
 
 /// One border as the file states it (`0.75pt solid #000000`), or `none`.
-fn line(b: &BorderLine) -> String {
+pub(super) fn line(b: &BorderLine) -> String {
     let (width, style) = match b.style {
         BorderStyle::None => return "none".into(),
         BorderStyle::Thin => (0.75, "solid"),
@@ -213,7 +213,7 @@ fn line(b: &BorderLine) -> String {
     format!("{width}pt {style} {colour}")
 }
 
-fn alignment(a: &Alignment) -> String {
+pub(super) fn alignment(a: &Alignment) -> String {
     let v = match a.v {
         VAlign::Top => "top",
         VAlign::Center => "middle",
@@ -230,7 +230,7 @@ fn alignment(a: &Alignment) -> String {
 }
 
 /// The `fo:text-align` of a horizontal alignment; `General` states none.
-fn align_h(h: HAlign) -> Option<&'static str> {
+pub(super) fn align_h(h: HAlign) -> Option<&'static str> {
     Some(match h {
         HAlign::General => return None,
         HAlign::Left => "start",

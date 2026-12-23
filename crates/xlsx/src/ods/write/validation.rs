@@ -125,7 +125,7 @@ fn error_message(v: &Validation) -> String {
 }
 
 /// A sheet name as a base cell address names it: bare when it is a plain word, else quoted.
-fn sheet_ref(name: &str) -> String {
+pub(super) fn sheet_ref(name: &str) -> String {
     if name.chars().all(|c| c.is_alphanumeric() || c == '_') { name.to_string() } else { format!("'{}'", name.replace('\'', "''")) }
 }
 
@@ -183,7 +183,7 @@ fn restriction(v: &Validation) -> Option<String> {
 
 /// The OpenFormula body of an A1 formula, without its `of:=` prefix. A formula that has no
 /// spelling is `None`.
-fn body(a1: &str) -> Option<String> {
+pub(super) fn body(a1: &str) -> Option<String> {
     let expr = gridcraft_formula::parse(a1.trim()).ok()?;
     formula_text(&expr).ok()?.strip_prefix("of:=").map(str::to_string)
 }
