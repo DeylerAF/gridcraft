@@ -448,6 +448,8 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     // Equations whose source changed (or that arrived without a layout, as from a paste) are
     // laid out here, so painting only ever reads the cache.
     wb.refresh_equations();
+    // An option button or group box the command added or moved changes where the groups start.
+    controls::mark_first_buttons(&mut wb);
     if !protection_checked {
         check_protection(&d.wb, &wb, &d.unlocked_ranges)?;
     }
@@ -476,7 +478,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
     } else {
-        let mut seeds = changed;
+        let mut seeds = changed.clone();
         if rebuild_deps {
             d.calc.rebuild(&wb);
             // See `Ctx::grown`: in manual mode only the edited cells are calculated.
@@ -496,7 +498,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         // above read before the filter moved.
         d.calc.recalc_all(&mut wb);
     }
-    controls::sync_linked_values(&mut wb);
+    controls::sync_linked_values(&mut wb, &changed);
     if let Some(t0) = t0 {
         eprintln!("commit: + recalc {:?}", since(t0));
     }

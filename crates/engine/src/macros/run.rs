@@ -41,6 +41,9 @@ pub const MAX_INPUT_CELLS: u64 = 1_000_000;
 /// The most bytes of parameters one run passes to its commands, all steps together: on the web
 /// build, where there is no clock, this and the step limit bound the work a run does.
 pub const MAX_PARAM_BYTES: u64 = 256 * 1024 * 1024;
+/// The most macro steps' commands one inside another: a control's action that a step runs can start
+/// a macro whose steps do the same. Each level takes stack, so a longer chain is stopped.
+pub const MAX_NESTED_STEPS: u32 = 8;
 /// The most ranges a footprint lists per sheet (the counts stay exact).
 const MAX_LISTED_RANGES: usize = 500;
 
@@ -699,6 +702,14 @@ impl Machine {
         if self.executed > MAX_EXECUTED_STEPS {
             return Err(at(format!("The macro ran more than {MAX_EXECUTED_STEPS} steps and was stopped.")));
         }
+        // The steps of the runs a step starts share one budget per top-level command, so nested
+        // dry runs and runs cannot multiply past it. Top-level steps are counted by their machine.
+        if s.macro_nest > 0 {
+            s.macro_steps = s.macro_steps.saturating_add(1);
+            if s.macro_steps > MAX_EXECUTED_STEPS {
+                return Err(at(format!("The macro ran more than {MAX_EXECUTED_STEPS} steps and was stopped.")));
+            }
+        }
         if self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
             return Err(at(format!("The macro ran longer than {} seconds and was stopped.", (self.time_limit_ms / 1000.0).round())));
         }
@@ -841,7 +852,7 @@ impl Machine {
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.
         let sandbox = (!file_step).then(crate::io::ScriptSandbox::enter);
-        let r = s.execute(id, resolved);
+        let r = nested(s, id, |s| s.execute(id, resolved));
         drop(sandbox);
         let edits = s.docs.iter_mut().find(|d| d.uid == self.doc).and_then(|d| d.edits.take()).unwrap_or_default();
         // Macros never open dialogs or web pages, and never start editing a cell; messages for
@@ -879,6 +890,24 @@ impl Machine {
             }
         }
         Ok(())
+    }
+}
+
+/// Runs `f`, the command `id` of a macro step or of a control's action, with [`Session::macro_nest`] raised while it runs: a
+/// control action the command starts is then nested in it. Lowered again even when `f` panics. A chain of more than
+/// [`MAX_NESTED_STEPS`] is stopped.
+pub(crate) fn nested<R>(s: &mut Session, id: &str, f: impl FnOnce(&mut Session) -> Result<R>) -> Result<R> {
+    if s.macro_nest >= MAX_NESTED_STEPS {
+        return Err(EngineError::Other(format!(
+            "{id} runs inside more than {MAX_NESTED_STEPS} macros or controls, one started by another, and was stopped."
+        )));
+    }
+    s.macro_nest = s.macro_nest.saturating_add(1);
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(s)));
+    s.macro_nest = s.macro_nest.saturating_sub(1);
+    match r {
+        Ok(r) => r,
+        Err(panic) => std::panic::resume_unwind(panic),
     }
 }
 
@@ -1150,8 +1179,11 @@ pub fn footprint(s: &mut Session, p: &Prepared, run: &Machine) -> Result<Footpri
     }
     let mut m = Machine::new(p, true);
     (m.clock, m.time_limit_ms, m.executed, m.param_bytes) = (run.clock, run.time_limit_ms, run.executed, run.param_bytes);
+    // The runs this dry run starts know they are inside it (see `make_way`), also when it panics.
+    s.macro_dry = s.macro_dry.saturating_add(1);
     // A panic in the runner itself is raised again after the state is put back.
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run_to_end(s)));
+    s.macro_dry = s.macro_dry.saturating_sub(1);
     let (after, touched) = match s.docs.iter_mut().find(|d| d.uid == p.doc) {
         Some(d) => (d.wb.clone(), d.touched.take().unwrap_or_default()),
         None => (before.clone(), Vec::new()),
@@ -1435,6 +1467,15 @@ pub fn make_way(s: &mut Session, b: &Begun) -> Result<(Machine, bool)> {
     let mut machine = Machine::new(&b.prepared, false);
     machine.time_limit_ms = b.time_limit_ms;
     if rule == OnConflict::Overwrite {
+        return Ok((machine, false));
+    }
+    // A run a dry run's step starts gets no footprint of its own: its steps would run once more for
+    // the footprint, and each level of nesting would double the work (a control's action starting two
+    // more, eight levels deep, ran 4^8 steps). It still stops at a step that writes over data, as
+    // the guard below does for any run, so the dry run fails with the same conflict.
+    if s.macro_dry > 0 {
+        let start = s.docs.iter().find(|d| d.uid == b.prepared.doc).ok_or(EngineError::NoDocument)?.wb.clone();
+        machine.guard = Some(Guard::new(start, None, rule == OnConflict::Ask));
         return Ok((machine, false));
     }
     // The dry runs and the run share one budget (steps, parameters) as they share one clock.

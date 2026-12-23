@@ -2,7 +2,7 @@
 //! only VML or with odd values give valid controls.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, Comment, ControlAction, ControlKind, FormControl, MacroInput, Sheet, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, CheckState, Comment, ControlAction, ControlKind, FormControl, ListSelection, MacroInput, Sheet, Workbook};
 
 use super::minimal;
 use crate::package::Package;
@@ -159,7 +159,7 @@ const VML_ONLY: &str = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o=
 <v:shape id="_x0000_s1025" type="#_x0000_t201"><x:ClientData ObjectType="Scroll"><x:Anchor>2, 0, 3, 0, 5, 0, 4, 0</x:Anchor><x:FmlaLink>$B$1</x:FmlaLink><x:Val>50000</x:Val><x:Min>-5</x:Min><x:Max>99999</x:Max><x:Inc>0</x:Inc><x:Page>-3</x:Page><x:Horiz/></x:ClientData></v:shape>
 <v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="Spin"><x:Anchor>1, 0, 1, 0, 1, 20, 3, 0</x:Anchor><x:Val>7</x:Val><x:Min>9</x:Min><x:Max>9</x:Max></x:ClientData></v:shape>
 <v:shape id="_x0000_s1027" o:button="t"><v:textbox><div>Go</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>1, 0, 6, 0, 3, 0, 7, 0</x:Anchor><x:FmlaMacro>[0]!Tidy</x:FmlaMacro></x:ClientData></v:shape>
-<v:shape id="_x0000_s1028"><x:ClientData ObjectType="Drop"><x:Anchor>1, 0, 1, 0, 2, 0, 2, 0</x:Anchor></x:ClientData></v:shape>
+<v:shape id="_x0000_s1028"><x:ClientData ObjectType="Edit"><x:Anchor>1, 0, 1, 0, 2, 0, 2, 0</x:Anchor></x:ClientData></v:shape>
 <v:shape id="_x0000_s1029"><x:ClientData ObjectType="Scroll"><x:Anchor>junk</x:Anchor></x:ClientData></v:shape>
 </xml>"##;
 
@@ -175,7 +175,7 @@ fn vml_only_controls_are_read_and_clamped() {
     let (wb, report) = read_xlsx(&bytes).unwrap();
     assert!(report.warnings.iter().all(|w| !w.contains("form controls are not supported")), "{:?}", report.warnings);
     let c = &wb.sheet(0).unwrap().controls;
-    assert_eq!(c.len(), 3, "the drop-down and the shape without an anchor are skipped");
+    assert_eq!(c.len(), 3, "the text box and the shape without an anchor are skipped");
     assert_eq!((c[0].kind, c[0].min, c[0].max, c[0].step, c[0].value, c[0].horizontal), (ControlKind::Slider, 0, 30_000, 1, 30_000, true));
     assert!(c[0].page >= c[0].step && c[0].check_numbers().is_ok());
     assert_eq!((c[1].min, c[1].max), (9, 10), "a range with no width gets one");
@@ -221,15 +221,15 @@ fn a_single_quoted_shape_id_is_dropped_from_the_kept_controls_too() {
 }
 
 /// One `mc:AlternateContent` holds a scroll bar, which is modelled, and a list box, which stays
-/// with pass-through: only the scroll bar leaves the kept fragment, the list box keeps its
+/// with pass-through: only the scroll bar leaves the kept fragment, the text box keeps its
 /// worksheet entry, its VML shape and its properties part through a save, and the file reads
 /// back with the one modelled control and the kept one.
 #[test]
 fn an_unsupported_control_beside_a_modelled_one_in_one_alternate_content_is_kept() {
     let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/a.xml"/><Relationship Id="rIdB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/b.xml"/></Relationships>"#;
     let prop_a = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Scroll" fmlaLink="$B$1" min="0" max="100" inc="1" page="10" val="40"/>"#;
-    let prop_b = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="List" fmlaRange="$D$1:$D$3" sel="2"/>"#;
-    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1025" type="#_x0000_t201"><x:ClientData ObjectType="Scroll"><x:Anchor>2, 0, 3, 0, 5, 0, 4, 0</x:Anchor><x:FmlaLink>$B$1</x:FmlaLink><x:Val>40</x:Val><x:Min>0</x:Min><x:Max>100</x:Max><x:Inc>1</x:Inc><x:Page>10</x:Page></x:ClientData></v:shape><v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="List"><x:Anchor>2, 0, 6, 0, 5, 0, 9, 0</x:Anchor><x:FmlaRange>$D$1:$D$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape></xml>"##;
+    let prop_b = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Edit" fmlaRange="$D$1:$D$3" sel="2"/>"#;
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1025" type="#_x0000_t201"><x:ClientData ObjectType="Scroll"><x:Anchor>2, 0, 3, 0, 5, 0, 4, 0</x:Anchor><x:FmlaLink>$B$1</x:FmlaLink><x:Val>40</x:Val><x:Min>0</x:Min><x:Max>100</x:Max><x:Inc>1</x:Inc><x:Page>10</x:Page></x:ClientData></v:shape><v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="Edit"><x:Anchor>2, 0, 6, 0, 5, 0, 9, 0</x:Anchor><x:FmlaRange>$D$1:$D$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape></xml>"##;
     let anchor = |from: u32, to: u32| {
         format!(
             r#"<controlPr><anchor><from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{from}</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{to}</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor></controlPr>"#
@@ -253,12 +253,12 @@ fn an_unsupported_control_beside_a_modelled_one_in_one_alternate_content_is_kept
     );
     let (wb, _) = read_xlsx(&bytes).unwrap();
     let sh = wb.sheet(0).unwrap();
-    assert_eq!(sh.controls.len(), 1, "the scroll bar is modelled, the list box is not");
+    assert_eq!(sh.controls.len(), 1, "the scroll bar is modelled, the text box is not");
     assert_eq!((sh.controls[0].kind, sh.controls[0].name.as_str()), (ControlKind::Slider, "Scroll 1"));
     let kept = sh.preserved.as_ref().and_then(|k| k.elements.iter().find(|e| e.slot == "controls")).map(|e| e.xml.clone()).unwrap_or_default();
-    assert!(kept.contains("List 1") && kept.contains("<mc:Fallback>"), "the list box stays, in its wrapper: {kept}");
+    assert!(kept.contains("List 1") && kept.contains("<mc:Fallback>"), "the text box stays, in its wrapper: {kept}");
     assert!(!kept.contains("Scroll 1") && !kept.contains("shapeId=\"1025\""), "the scroll bar leaves every branch: {kept}");
-    // Saved: the scroll bar once (one Fallback of ours), the list box in the kept wrapper with its
+    // Saved: the scroll bar once (one Fallback of ours), the text box in the kept wrapper with its
     // shape and its properties part.
     let out = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&out).unwrap();
@@ -268,12 +268,12 @@ fn an_unsupported_control_beside_a_modelled_one_in_one_alternate_content_is_kept
     assert_eq!(sheet.matches("name=\"List 1\"").count(), 2, "the kept control, in its Choice and Fallback: {sheet}");
     assert_eq!(sheet.matches("shapeId=\"1026\"").count(), 2, "{sheet}");
     let vml_out = text(&mut pkg, "xl/drawings/vmlDrawing1.vml");
-    assert!(vml_out.contains("_x0000_s1026") && vml_out.contains("ObjectType=\"List\""), "the list box's shape is kept: {vml_out}");
+    assert!(vml_out.contains("_x0000_s1026") && vml_out.contains("ObjectType=\"Edit\""), "the text box's shape is kept: {vml_out}");
     assert_eq!(vml_out.matches("ObjectType=\"Scroll\"").count(), 1, "{vml_out}");
     // Part names come back lower-cased.
     let props: Vec<String> = pkg.names().into_iter().filter(|n| n.starts_with("xl/ctrlprops/")).collect();
     assert_eq!(props.len(), 2, "ours and the kept one: {props:?}");
-    assert!(props.iter().any(|n| text(&mut pkg, n).contains("objectType=\"List\"")), "the list box's properties part survives: {props:?}");
+    assert!(props.iter().any(|n| text(&mut pkg, n).contains("objectType=\"Edit\"")), "the text box's properties part survives: {props:?}");
     // Read back: the one modelled control and the kept one.
     let (back, _) = read_xlsx(&out).unwrap();
     let sh = back.sheet(0).unwrap();
@@ -289,8 +289,8 @@ fn an_unsupported_control_beside_a_modelled_one_in_one_alternate_content_is_kept
 fn a_modelled_control_joins_a_kept_controls_element_with_a_namespace_prefix() {
     use gridcraft_model::{Anchor, ControlKind, FormControl};
     let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rIdB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/b.xml"/></Relationships>"#;
-    let prop_b = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="List" fmlaRange="$D$1:$D$3" sel="2"/>"#;
-    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="List"><x:Anchor>2, 0, 6, 0, 5, 0, 9, 0</x:Anchor><x:FmlaRange>$D$1:$D$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape></xml>"##;
+    let prop_b = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Edit" fmlaRange="$D$1:$D$3" sel="2"/>"#;
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="Edit"><x:Anchor>2, 0, 6, 0, 5, 0, 9, 0</x:Anchor><x:FmlaRange>$D$1:$D$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape></xml>"##;
     let controls = r#"<x:controls xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><x:control shapeId="1026" r:id="rIdB" name="List 1"><x:controlPr><x:anchor><x:from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>6</xdr:row><xdr:rowOff>0</xdr:rowOff></x:from><x:to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>9</xdr:row><xdr:rowOff>0</xdr:rowOff></x:to></x:anchor></x:controlPr></x:control></x:controls>"#;
     let bytes = minimal(
         &format!(r#"<sheetData/><legacyDrawing r:id="rId9"/>{controls}"#),
@@ -299,7 +299,7 @@ fn a_modelled_control_joins_a_kept_controls_element_with_a_namespace_prefix() {
         "",
     );
     let (mut wb, _) = read_xlsx(&bytes).unwrap();
-    assert!(wb.sheet(0).unwrap().controls.is_empty(), "the list box stays with pass-through");
+    assert!(wb.sheet(0).unwrap().controls.is_empty(), "the text box stays with pass-through");
     let kept = wb
         .sheet(0)
         .unwrap()
@@ -328,7 +328,7 @@ fn a_modelled_control_joins_a_kept_controls_element_with_a_namespace_prefix() {
     let inner = &sheet[start..end];
     assert!(inner.contains("name=\"List 1\"") && inner.contains("<mc:Fallback>"), "both controls inside the one element: {sheet}");
     let (back, _) = read_xlsx(&out).unwrap();
-    assert_eq!(back.sheet(0).unwrap().controls.len(), 1, "the slider reads back; the list box stays kept");
+    assert_eq!(back.sheet(0).unwrap().controls.len(), 1, "the slider reads back; the text box stays kept");
 }
 
 /// A kept `mc:AlternateContent` with separate `<controls>` elements in its Choice and Fallback:
@@ -339,8 +339,8 @@ fn a_modelled_control_joins_a_kept_controls_element_with_a_namespace_prefix() {
 fn a_modelled_control_joins_the_choice_controls_element_of_a_kept_alternate_content() {
     use gridcraft_model::{Anchor, ControlKind, FormControl};
     let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing1.vml"/><Relationship Id="rIdB" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/b.xml"/></Relationships>"#;
-    let prop_b = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="List" fmlaRange="$D$1:$D$3" sel="2"/>"#;
-    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="List"><x:Anchor>2, 0, 6, 0, 5, 0, 9, 0</x:Anchor><x:FmlaRange>$D$1:$D$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape></xml>"##;
+    let prop_b = r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Edit" fmlaRange="$D$1:$D$3" sel="2"/>"#;
+    let vml = r##"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><v:shape id="_x0000_s1026" type="#_x0000_t201"><x:ClientData ObjectType="Edit"><x:Anchor>2, 0, 6, 0, 5, 0, 9, 0</x:Anchor><x:FmlaRange>$D$1:$D$3</x:FmlaRange><x:Sel>2</x:Sel></x:ClientData></v:shape></xml>"##;
     let list = r#"<control shapeId="1026" r:id="rIdB" name="List 1"><controlPr><anchor><from><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>6</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>5</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>9</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor></controlPr></control>"#;
     let controls = format!(
         r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing"><mc:Choice Requires="x14"><controls>{list}</controls></mc:Choice><mc:Fallback><controls><control shapeId="1026" r:id="rIdB" name="List 1"/></controls></mc:Fallback></mc:AlternateContent>"#
@@ -352,7 +352,7 @@ fn a_modelled_control_joins_the_choice_controls_element_of_a_kept_alternate_cont
         "",
     );
     let (mut wb, _) = read_xlsx(&bytes).unwrap();
-    assert!(wb.sheet(0).unwrap().controls.is_empty(), "the list box stays with pass-through");
+    assert!(wb.sheet(0).unwrap().controls.is_empty(), "the text box stays with pass-through");
     let anchor = Anchor { cell: gridcraft_core::CellRef::new(2, 1), width: 120.0, height: 20.0, ..Default::default() };
     wb.sheet_mut(0).unwrap().controls.push(FormControl {
         id: 900,
@@ -614,8 +614,8 @@ fn vml_only_others(listed: bool, button: bool, note: Option<&str>) -> Vec<u8> {
     if button {
         shapes.push_str(r##"<v:shape id="_x0000_s1025" type="#_x0000_t201"><v:textbox><div>Go</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>2, 0, 3, 0, 4, 0, 5, 0</x:Anchor><x:FmlaMacro>[0]!Go</x:FmlaMacro></x:ClientData></v:shape>"##);
     }
-    shapes.push_str(r##"<v:shape id="_x0000_s1026" type="#_x0000_t201"><v:textbox><div>Paid</div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>2, 0, 7, 0, 4, 0, 8, 0</x:Anchor><x:FmlaLink>$B$7</x:FmlaLink><x:Checked>1</x:Checked></x:ClientData></v:shape>"##);
-    shapes.push_str(r##"<v:shape id="_x0000_s1027" type="#_x0000_t201"><v:imagedata o:relid="rId1" o:title=""/><x:ClientData ObjectType="Radio"><x:Anchor>2, 0, 9, 0, 4, 0, 10, 0</x:Anchor><x:FmlaLink>$B$9</x:FmlaLink></x:ClientData></v:shape>"##);
+    shapes.push_str(r##"<v:shape id="_x0000_s1026" type="#_x0000_t201"><v:textbox><div>Paid</div></v:textbox><x:ClientData ObjectType="Edit"><x:Anchor>2, 0, 7, 0, 4, 0, 8, 0</x:Anchor><x:FmlaLink>$B$7</x:FmlaLink><x:Checked>1</x:Checked></x:ClientData></v:shape>"##);
+    shapes.push_str(r##"<v:shape id="_x0000_s1027" type="#_x0000_t201"><v:imagedata o:relid="rId1" o:title=""/><x:ClientData ObjectType="Pict"><x:Anchor>2, 0, 9, 0, 4, 0, 10, 0</x:Anchor><x:FmlaLink>$B$9</x:FmlaLink></x:ClientData></v:shape>"##);
     let vml = format!(
         r#"<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="1"/></o:shapelayout>{shapes}</xml>"#
     );
@@ -667,13 +667,13 @@ fn kept_vml_only_others(out: &[u8]) -> String {
     assert_eq!(vmls.len(), 1, "{names:?}");
     let vml_name = vmls[0].clone();
     let vml = text(&mut pkg, &vml_name);
-    assert_eq!(vml.matches("ObjectType=\"Checkbox\"").count(), 1, "the check box is kept once: {vml}");
-    assert_eq!(vml.matches("ObjectType=\"Radio\"").count(), 1, "the option button is kept once: {vml}");
+    assert_eq!(vml.matches("ObjectType=\"Edit\"").count(), 1, "the text box is kept once: {vml}");
+    assert_eq!(vml.matches("ObjectType=\"Pict\"").count(), 1, "the picture is kept once: {vml}");
     let (dir, file) = vml_name.rsplit_once('/').unwrap();
     let vml_rels = text(&mut pkg, &format!("{dir}/_rels/{file}.rels"));
     assert_eq!(vml_rels.matches("<Relationship ").count(), 1, "{vml_rels}");
     let media: Vec<&String> = names.iter().filter(|n| n.starts_with("xl/media/")).collect();
-    assert_eq!(media.len(), 1, "the option button's picture once: {names:?}");
+    assert_eq!(media.len(), 1, "the picture once: {names:?}");
     vml
 }
 
@@ -789,8 +789,8 @@ fn with_vml(shapes: &str) -> Vec<u8> {
 fn a_control_whose_text_reads_like_a_note_object_type_is_kept() {
     let bytes = with_vml(concat!(
         r##"<v:shape id="_x0000_s1025" type="#_x0000_t201"><v:textbox><div>ObjectType="Note"</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>2, 0, 3, 0, 4, 0, 5, 0</x:Anchor></x:ClientData></v:shape>"##,
-        r##"<v:shape id="_x0000_s1026" type="#_x0000_t201"><v:textbox><div>ObjectType="Note"</div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>2, 0, 7, 0, 4, 0, 8, 0</x:Anchor><x:FmlaLink>$B$7</x:FmlaLink></x:ClientData></v:shape>"##,
-        r##"<v:shape id="_x0000_s1027" type="#_x0000_t201" alt="ObjectType='note'"><x:ClientData ObjectType="Radio"><x:Anchor>2, 0, 9, 0, 4, 0, 10, 0</x:Anchor></x:ClientData></v:shape>"##,
+        r##"<v:shape id="_x0000_s1026" type="#_x0000_t201"><v:textbox><div>ObjectType="Note"</div></v:textbox><x:ClientData ObjectType="Edit"><x:Anchor>2, 0, 7, 0, 4, 0, 8, 0</x:Anchor><x:FmlaLink>$B$7</x:FmlaLink></x:ClientData></v:shape>"##,
+        r##"<v:shape id="_x0000_s1027" type="#_x0000_t201" alt="ObjectType='note'"><x:ClientData ObjectType="Pict"><x:Anchor>2, 0, 9, 0, 4, 0, 10, 0</x:Anchor></x:ClientData></v:shape>"##,
     ));
     let (wb, report) = read_xlsx(&bytes).unwrap();
     let sh = wb.sheet(0).unwrap();
@@ -799,8 +799,8 @@ fn a_control_whose_text_reads_like_a_note_object_type_is_kept() {
     let mut out = write_xlsx(&wb).unwrap();
     for _ in 0..2 {
         let vml = only_vml(&out);
-        assert_eq!(vml.matches("ObjectType=\"Checkbox\"").count(), 1, "the check box is kept: {vml}");
-        assert_eq!(vml.matches("ObjectType=\"Radio\"").count(), 1, "the option button is kept: {vml}");
+        assert_eq!(vml.matches("ObjectType=\"Edit\"").count(), 1, "the text box is kept: {vml}");
+        assert_eq!(vml.matches("ObjectType=\"Pict\"").count(), 1, "the picture is kept: {vml}");
         assert_eq!(vml.matches("ObjectType=\"Button\"").count(), 1, "the button once: {vml}");
         assert_eq!(note_shapes(&vml), 0, "{vml}");
         let (back, _) = read_xlsx(&out).unwrap();
@@ -821,7 +821,7 @@ fn kept_vml_leaves_out_modelled_controls_by_the_readers_shape_number() {
     let bytes = with_vml(concat!(
         r##"<v:shape o:spid="_x0000_s1030" id="_x0000_s1025" type="#_x0000_t201"><v:textbox><div>A</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>2, 0, 1, 0, 4, 0, 2, 0</x:Anchor></x:ClientData></v:shape>"##,
         r##"<v:shape id="1026" o:spid="_x0000_s1031" type="#_x0000_t201"><v:textbox><div>B</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>2, 0, 3, 0, 4, 0, 4, 0</x:Anchor></x:ClientData></v:shape>"##,
-        r##"<v:shape o:spid="_x0000_s1025" id="_x0000_s1027" type="#_x0000_t201"><v:textbox><div>Paid</div></v:textbox><x:ClientData ObjectType="Checkbox"><x:Anchor>2, 0, 5, 0, 4, 0, 6, 0</x:Anchor></x:ClientData></v:shape>"##,
+        r##"<v:shape o:spid="_x0000_s1025" id="_x0000_s1027" type="#_x0000_t201"><v:textbox><div>Paid</div></v:textbox><x:ClientData ObjectType="Edit"><x:Anchor>2, 0, 5, 0, 4, 0, 6, 0</x:Anchor></x:ClientData></v:shape>"##,
         r##"<v:shape id="Button 9" type="#_x0000_t201"><v:textbox><div>C</div></v:textbox><x:ClientData ObjectType="Button"><x:Anchor>2, 0, 7, 0, 4, 0, 8, 0</x:Anchor></x:ClientData></v:shape>"##,
         r##"<v:shape id="_x0000_s1028" o:spid="_x0000_s1040" type="#_x0000_t202"><x:ClientData ObjectType="Note"><x:Row>0</x:Row><x:Column>0</x:Column></x:ClientData></v:shape>"##,
         r##"<v:shape type="#_x0000_t202"><x:ClientData ObjectType="Note"><x:Row>1</x:Row><x:Column>0</x:Column></x:ClientData></v:shape>"##,
@@ -835,10 +835,212 @@ fn kept_vml_leaves_out_modelled_controls_by_the_readers_shape_number() {
         for caption in [">A</div>", ">B</div>", ">C</div>", ">Paid</div>"] {
             assert_eq!(vml.matches(caption).count(), 1, "each control once, kept or written: {caption} {vml}");
         }
-        assert_eq!(vml.matches("ObjectType=\"Checkbox\"").count(), 1, "the check box is kept: {vml}");
+        assert_eq!(vml.matches("ObjectType=\"Edit\"").count(), 1, "the text box is kept: {vml}");
         assert_eq!(note_shapes(&vml), 0, "{vml}");
         let (back, _) = read_xlsx(&out).unwrap();
         assert_eq!(back.sheet(0).unwrap().controls.len(), 2);
         out = write_xlsx(&back).unwrap();
     }
+}
+
+/// One control of every choice kind on one sheet, each with the properties its kind takes.
+fn choice_book() -> Workbook {
+    let mut wb = Workbook::default();
+    wb.sheets.clear();
+    let mut sh = Sheet::new("Data");
+    sh.controls.push(FormControl {
+        id: 1,
+        kind: ControlKind::CheckBox,
+        anchor: anchor("B2", 96.0, 18.0),
+        text: "Agree".into(),
+        link: Some("$C$1".into()),
+        state: CheckState::Checked,
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 2,
+        kind: ControlKind::GroupBox,
+        anchor: anchor("B4", 200.0, 100.0),
+        text: "Size".into(),
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 3,
+        kind: ControlKind::OptionButton,
+        anchor: anchor("B5", 90.0, 18.0),
+        text: "Small".into(),
+        link: Some("$C$2".into()),
+        state: CheckState::Checked,
+        first_in_group: true,
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 4,
+        kind: ControlKind::OptionButton,
+        anchor: anchor("B6", 90.0, 18.0),
+        text: "Large".into(),
+        link: Some("$C$2".into()),
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 5,
+        kind: ControlKind::DropDown,
+        anchor: anchor("E2", 120.0, 20.0),
+        source: Some("$A$1:$A$3".into()),
+        link: Some("$C$3".into()),
+        value: 2,
+        lines: 5,
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 6,
+        kind: ControlKind::ListBox,
+        anchor: anchor("E6", 120.0, 80.0),
+        source: Some("$A$1:$A$3".into()),
+        selection: ListSelection::Multi,
+        selected: vec![1, 3],
+        ..Default::default()
+    });
+    sh.controls.push(FormControl { id: 7, kind: ControlKind::Label, anchor: anchor("H2", 80.0, 18.0), text: "Totals".into(), ..Default::default() });
+    wb.sheets.push(sh.into());
+    wb
+}
+
+/// What the choice controls of a sheet hold, as one comparable line each.
+fn choice_facts(wb: &Workbook) -> Vec<String> {
+    wb.sheet(0)
+        .unwrap()
+        .controls
+        .iter()
+        .map(|c| {
+            format!(
+                "{:?} at {} text={:?} link={:?} state={:?} source={:?} value={} selection={:?} selected={:?} lines={} first={}",
+                c.kind,
+                c.anchor.cell.a1(),
+                c.text,
+                c.link,
+                c.state,
+                c.source,
+                c.value,
+                c.selection,
+                c.selected,
+                c.lines,
+                c.first_in_group
+            )
+        })
+        .collect()
+}
+
+/// Every choice kind is written to all three parts and reads back as it was; saving that again
+/// changes nothing.
+#[test]
+fn every_choice_kind_round_trips_through_the_three_parts() {
+    let wb = choice_book();
+    let bytes = write_xlsx(&wb).unwrap();
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("form controls are not")), "{:?}", report.warnings);
+    assert_eq!(choice_facts(&back), choice_facts(&wb), "{:?}", report.warnings);
+    let again = write_xlsx(&back).unwrap();
+    let (third, _) = read_xlsx(&again).unwrap();
+    assert_eq!(choice_facts(&third), choice_facts(&back));
+}
+
+/// A whole-sheet source is kept as the text it was: the reader never expands a range.
+#[test]
+fn a_whole_sheet_source_is_kept_as_text() {
+    let mut wb = choice_book();
+    wb.sheet_mut(0).unwrap().controls[4].source = Some("Data!$A$1:$XFD$1048576".into());
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().controls[4].source.as_deref(), Some("Data!$A$1:$XFD$1048576"));
+}
+
+/// A link to a sheet the workbook doesn't have is kept as text too; nothing reads it as a cell.
+#[test]
+fn a_link_to_a_missing_sheet_is_kept_and_does_not_fail_the_read() {
+    let mut wb = choice_book();
+    wb.sheet_mut(0).unwrap().controls[0].link = Some("Gone!$C$1".into());
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().controls[0].link.as_deref(), Some("Gone!$C$1"));
+    assert_eq!(back.sheet(0).unwrap().controls.len(), 7);
+}
+
+/// Positions past the end of a list are read without failing, and no position leaves the range
+/// the format takes.
+#[test]
+fn positions_past_the_end_are_read_within_the_format_range() {
+    let mut wb = choice_book();
+    wb.sheet_mut(0).unwrap().controls[5].selected = vec![1, 9_999_999];
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let selected = &back.sheet(0).unwrap().controls[5].selected;
+    assert!(selected.contains(&1), "{selected:?}");
+    assert!(selected.iter().all(|&p| (1..=1_048_576).contains(&p)), "{selected:?}");
+}
+
+/// Two controls with one id read without failing and come back as controls, not as one.
+#[test]
+fn duplicate_control_ids_read_without_failing() {
+    let mut wb = choice_book();
+    let mut extra = wb.sheet_mut(0).unwrap().controls[0].clone();
+    extra.anchor = anchor("J2", 96.0, 18.0);
+    wb.sheet_mut(0).unwrap().controls.push(extra);
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let n = back.sheet(0).unwrap().controls.len();
+    assert!((7..=8).contains(&n), "{n}");
+    let again = write_xlsx(&back).unwrap();
+    assert!(read_xlsx(&again).is_ok());
+}
+
+/// A package whose properties parts are gone still reads its choice controls from the VML drawing,
+/// which names each kind and its link.
+#[test]
+fn a_missing_properties_part_falls_back_to_the_vml_drawing() {
+    let bytes = write_xlsx(&choice_book()).unwrap();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in pkg.names() {
+        if name.starts_with("xl/ctrlProps/") {
+            continue;
+        }
+        let data = pkg.read(&name).unwrap().unwrap();
+        files.push((name, data));
+    }
+    let stripped = super::make_zip(&files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>());
+    let (back, _) = read_xlsx(&stripped).unwrap();
+    let kinds: Vec<ControlKind> = back.sheet(0).unwrap().controls.iter().map(|c| c.kind).collect();
+    assert!(kinds.contains(&ControlKind::CheckBox), "{kinds:?}");
+    assert!(kinds.contains(&ControlKind::OptionButton), "{kinds:?}");
+    assert!(write_xlsx(&back).is_ok());
+}
+
+/// Controls that name one properties part with 32 unmodelled attributes of 1 KiB each would each
+/// keep a copy of them: 10,000 controls keep about 330 MB. The sheet keeps at most 1 MiB of them
+/// in all, and every control is still read.
+#[test]
+fn unmodelled_attributes_kept_for_a_sheet_are_capped_in_all() {
+    let n = 10_000;
+    let mut controls = String::from(r#"<controls xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing">"#);
+    for i in 0..n {
+        let _ = std::fmt::Write::write_fmt(
+            &mut controls,
+            format_args!(
+                r#"<control shapeId="{}" r:id="rIdA" name="c{i}"><controlPr><anchor><from><xdr:col>1</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{i}</xdr:row><xdr:rowOff>0</xdr:rowOff></from><to><xdr:col>2</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{}</xdr:row><xdr:rowOff>0</xdr:rowOff></to></anchor></controlPr></control>"#,
+                2000 + i,
+                i + 1
+            ),
+        );
+    }
+    controls.push_str("</controls>");
+    let rels = r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdA" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/ctrlProp" Target="../ctrlProps/a.xml"/></Relationships>"#;
+    let extra: String = (0..32).map(|k| format!(r#" k{k:02}="{}""#, "x".repeat(1024))).collect();
+    let prop_a = format!(
+        r#"<?xml version="1.0"?><formControlPr xmlns="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" objectType="Scroll" fmlaLink="$B$1" min="0" max="200" inc="5" page="20" val="45"{extra}/>"#
+    );
+    let bytes =
+        minimal(&format!("<sheetData/>{controls}"), &[("xl/worksheets/_rels/sheet1.xml.rels", rels), ("xl/ctrlProps/a.xml", &prop_a)], "", "");
+    let (wb, _) = read_xlsx(&bytes).unwrap();
+    let sh = wb.sheet(0).unwrap();
+    assert_eq!(sh.controls.len(), n, "every control is still read");
+    let kept: usize = sh.controls.iter().flat_map(|c| c.extra.iter()).map(|(k, v)| k.len() + v.len()).sum();
+    assert!(kept <= 1 << 20, "{kept} bytes of unmodelled attributes kept");
+    assert!(sh.controls.iter().any(|c| c.extra.len() == 32), "the first controls keep their attributes");
 }

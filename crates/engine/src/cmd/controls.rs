@@ -1,17 +1,27 @@
-//! Form controls (Insert › Controls): buttons that run a macro or a command, and sliders and spin
-//! buttons that hold a whole number from 0 to 30000 and write it to a linked cell.
+//! Form controls (Insert › Controls): buttons that run a macro or a command; sliders and spin
+//! buttons that hold a whole number from 0 to 30000; check boxes and option buttons that hold a
+//! state; drop-downs and list boxes that hold a position in a range of cells; group boxes and
+//! labels that only sit on the sheet.
 //!
-//! A slider or spin button's value lives on the control and in its linked cell. Setting it goes
-//! through `cell.set`, so the cell's dependents recalculate and Undo takes both back as one step;
-//! editing the linked cell moves the control (see [`sync_linked_values`]). Pressing a button runs
-//! its action through the macro policy with the document's trust, so a button from a file someone
-//! else made asks before it runs anything.
+//! A control's value lives on the control and, when it has a link, in its linked cell. Setting it
+//! goes through `cell.set` (or the commands of its kind), so dependents recalculate and Undo takes
+//! both back as one step; editing a linked cell moves the control (see [`sync_linked_values`]).
+//! A control's action runs after its value changes, through the macro policy with the document's
+//! trust, so a control from a file someone else made asks before it runs anything. What a list
+//! offers and which option buttons form a group is in [`choices`].
 
-use gridcraft_core::CellRef;
+mod choices;
+
+use gridcraft_core::{CellError, CellRef, Value};
 use gridcraft_model::{
-    Anchor, AnchorMode, CONTROL_MAX, ControlAction, ControlKind, FormControl, MAX_MACRO_NAME, MacroInput, ObjKind, Sheet, Workbook,
+    Anchor, AnchorMode, CONTROL_MAX, CheckState, ControlAction, ControlKind, DEFAULT_LINES, FormControl, ListSelection, MAX_MACRO_NAME, MacroInput,
+    ObjKind, Sheet, Workbook,
 };
 use serde_json::{Value as Json, json};
+
+use choices::source_range;
+pub use choices::{MAX_ITEMS, group_of, item_at, item_count, items};
+pub(crate) use choices::{mark_first_buttons, sync_linked_values};
 
 use super::{
     CommandSpec, EngineError, PROTECTED, Result, Session, anchor_mode_param, bad, bool_param, cell_param, cmd, edit, f64_param, find_command,
@@ -49,11 +59,65 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| insert_number_control(s, p, ControlKind::Spin)
         ),
         cmd!(
+            "insert.checkBoxControl",
+            "Check Box",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, text?, link?: \"$B$1\" | \"Sheet2!$B$1\", value?: true | false | \"mixed\", flat?} a check box: TRUE, FALSE or #N/A in its linked cell → {control: id}",
+            has_doc,
+            |s, p| insert_choice(s, p, ControlKind::CheckBox)
+        ),
+        cmd!(
+            "insert.optionButton",
+            "Option Button",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, text?, link?: \"$B$1\", value?: true, flat?} an option button: one of its group (the option buttons inside the same group box, or all outside one); choosing it writes its position in the group to the group's cell → {control: id}",
+            has_doc,
+            |s, p| insert_choice(s, p, ControlKind::OptionButton)
+        ),
+        cmd!(
+            "insert.dropDownControl",
+            "Drop Down",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, source: \"$A$1:$A$9\" | \"Sheet2!$A$1:$A$9\", link?: \"$B$1\", lines?: 8, value?: position} a drop-down of the cells of source; its choice (a position from 1) is written to the linked cell → {control: id}",
+            has_doc,
+            |s, p| insert_choice(s, p, ControlKind::DropDown)
+        ),
+        cmd!(
+            "insert.listBox",
+            "List Box",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, source: \"$A$1:$A$9\", link?: \"$B$1\", selection?: \"single\" | \"multi\" | \"extend\", value?: position, selected?: [positions]} a list box of the cells of source; one choice goes to the linked cell, several stay in the control → {control: id}",
+            has_doc,
+            |s, p| insert_choice(s, p, ControlKind::ListBox)
+        ),
+        cmd!(
+            "insert.groupBox",
+            "Group Box",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, text?} a frame that groups the option buttons inside it; it does nothing → {control: id}",
+            has_doc,
+            |s, p| insert_choice(s, p, ControlKind::GroupBox)
+        ),
+        cmd!(
+            "insert.labelControl",
+            "Label",
+            ["Insert", "Controls"],
+            None,
+            "{at?: \"B2\" (or cell), dx?, dy?, width?, height?, text?} a caption on the sheet; it does nothing → {control: id}",
+            has_doc,
+            |s, p| insert_choice(s, p, ControlKind::Label)
+        ),
+        cmd!(
             "control.format",
             "Format Control",
             [],
             None,
-            "{id, text?, name?, link?: \"$B$1\" | \"\" (no link), min?, max?, step?, page?, value?, horizontal?, print?, locked?} → the control (as control.list)",
+            "{id, text?, name?, link?: \"$B$1\" | \"\" (no link), min?, max?, step?, page?, value?, horizontal?, print?, locked?, flat?, source?, lines?, selection?, selected?} sets the properties the control's kind has and refuses the others → the control (as control.list)",
             has_doc,
             format
         ),
@@ -62,7 +126,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Assign Action",
             [],
             None,
-            "{id, macro?: name, input?: \"selection\" | \"B2:D9\", output?: \"F2\" | command?: id, params?: {..} | clear?: true} sets what a button runs → the control",
+            "{id, macro?: name, input?: \"selection\" | \"B2:D9\", output?: \"F2\" | command?: id, params?: {..} | clear?: true} sets what a control runs (a button when pressed; any value control after its value changes) → the control",
             has_doc,
             assign
         ),
@@ -71,7 +135,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Control Value",
             [],
             None,
-            "{id, value} clamps the value to min..max, snaps it to the step, and writes it to the linked cell → {value}",
+            "{id, value, selected?} sets a control's value and writes its linked cell: a number (slider, spin button, drop-down, single-choice list: a position, 0 = none), true | false | \"mixed\" (check box), true (option button), or selected: [positions] (a list with several choices; writes no cell) → {value}",
             has_doc,
             set_value
         ),
@@ -84,48 +148,105 @@ pub fn specs() -> Vec<CommandSpec> {
             has_doc,
             press
         ),
-        cmd!(query "control.list", "Form Controls", [], None, "{} → the active sheet's controls: [{id, kind, name, text, at, link?, value, min, max, step, page, horizontal, action?}]", has_doc, list),
+        cmd!(query "control.list", "Form Controls", [], None, "{} → the active sheet's controls: [{id, kind, name, text?, at, link?, source?, value?, state?, selected?, items?, count?, action?, …}]; a list's items are its cells as shown (at most 500), count is all of them", has_doc, list),
     ]
 }
 
 /// The longest caption or name a control takes.
 const MAX_TEXT: usize = 1_024;
+/// The largest position (row number) a list's choice takes.
+const MAX_POSITION: u32 = 1_048_576;
+/// The most positions a list with several choices takes in one command.
+const MAX_SELECTED: usize = 10_000;
 
-fn control_json(c: &FormControl) -> Json {
+/// A state as the commands report it: true, false or "mixed".
+fn state_json(st: CheckState) -> Json {
+    match st {
+        CheckState::Checked => json!(true),
+        CheckState::Unchecked => json!(false),
+        CheckState::Mixed => json!("mixed"),
+    }
+}
+
+/// The control as the commands report it: its kind, place and properties; for a list, its items
+/// (at most [`items`]'s 500, as shown in the cells) and their count.
+fn control_json(wb: &Workbook, host: usize, c: &FormControl) -> Json {
+    let kind = match c.kind {
+        ControlKind::Button => "button",
+        ControlKind::Slider => "slider",
+        ControlKind::Spin => "spinButton",
+        ControlKind::CheckBox => "checkBox",
+        ControlKind::OptionButton => "optionButton",
+        ControlKind::DropDown => "dropDown",
+        ControlKind::ListBox => "listBox",
+        ControlKind::GroupBox => "groupBox",
+        ControlKind::Label => "label",
+    };
     let mut o = json!({
         "id": c.id,
-        "kind": match c.kind { ControlKind::Button => "button", ControlKind::Slider => "slider", ControlKind::Spin => "spinButton" },
+        "kind": kind,
         "name": c.display_name(),
         "at": c.anchor.cell.a1(),
         "width": c.anchor.width,
         "height": c.anchor.height,
         "print": c.print,
         "locked": c.locked,
+        "flat": c.flat,
     });
-    if c.kind == ControlKind::Button {
+    if c.kind.has_text() {
         o["text"] = json!(c.text);
-        if let Some(a) = &c.action {
-            o["action"] = serde_json::to_value(a).unwrap_or(Json::Null);
-        }
-    } else {
-        o["value"] = json!(c.value);
-        o["min"] = json!(c.min);
-        o["max"] = json!(c.max);
-        o["step"] = json!(c.step);
-        if c.kind == ControlKind::Slider {
-            o["page"] = json!(c.page);
-            o["horizontal"] = json!(c.horizontal);
-        }
+    }
+    if let Some(a) = &c.action {
+        o["action"] = serde_json::to_value(a).unwrap_or(Json::Null);
     }
     if let Some(l) = &c.link {
         o["link"] = json!(l);
+    }
+    match c.kind {
+        ControlKind::Button | ControlKind::GroupBox | ControlKind::Label => {}
+        ControlKind::Slider | ControlKind::Spin => {
+            o["value"] = json!(c.value);
+            o["min"] = json!(c.min);
+            o["max"] = json!(c.max);
+            o["step"] = json!(c.step);
+            if c.kind == ControlKind::Slider {
+                o["page"] = json!(c.page);
+                o["horizontal"] = json!(c.horizontal);
+            }
+        }
+        ControlKind::CheckBox => o["value"] = state_json(c.state),
+        ControlKind::OptionButton => o["value"] = json!(c.state == CheckState::Checked),
+        ControlKind::DropDown | ControlKind::ListBox => {
+            if let Some(src) = &c.source {
+                o["source"] = json!(src);
+            }
+            o["count"] = json!(item_count(wb, host, c));
+            o["items"] = json!(items(wb, host, c));
+            if c.kind == ControlKind::DropDown {
+                o["value"] = json!(c.value);
+                o["lines"] = json!(c.lines);
+            } else {
+                o["selection"] = json!(match c.selection {
+                    ListSelection::Single => "single",
+                    ListSelection::Multi => "multi",
+                    ListSelection::Extend => "extend",
+                });
+                if c.selection == ListSelection::Single {
+                    o["value"] = json!(c.value);
+                } else {
+                    o["selected"] = json!(c.selected);
+                }
+            }
+        }
     }
     o
 }
 
 fn list(s: &mut Session, _: &Json) -> Result<Json> {
-    let sh = s.doc()?.wb.active().ok_or(EngineError::NoDocument)?;
-    Ok(Json::Array(sh.controls.iter().map(control_json).collect()))
+    let d = s.doc()?;
+    let host = d.wb.active_sheet();
+    let sh = d.wb.active().ok_or(EngineError::NoDocument)?;
+    Ok(Json::Array(sh.controls.iter().map(|c| control_json(&d.wb, host, c)).collect()))
 }
 
 /// A whole number from 0 to 30000 named `key`, if given. Numbers in text (`"12"`) count; anything
@@ -323,24 +444,336 @@ fn check_unlocked(s: &Session, sheet: usize, c: &FormControl) -> Result<()> {
     }
     Ok(())
 }
+/// A whole number from `min` to `max` named `key`, if given (numbers in text count). Anything
+/// else is refused with a message that names the parameter and its range.
+fn int_param(cmd: &str, p: &Json, key: &str, min: u64, max: u64) -> Result<Option<u64>> {
+    let v = match p.get(key) {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Number(n)) => n.as_f64(),
+        Some(Json::String(t)) => t.trim().parse::<f64>().ok(),
+        Some(_) => None,
+    };
+    match v {
+        Some(x) if x.is_finite() && x.fract() == 0.0 && x >= min as f64 && x <= max as f64 => Ok(Some(x as u64)),
+        _ => Err(bad(cmd, format!("`{key}` must be a whole number from {min} to {max}"))),
+    }
+}
+
+/// The number `value` names, for a slider or spin button.
+fn number_arg(cmd: &str, p: &Json) -> Result<f64> {
+    match p.get("value") {
+        Some(Json::Number(n)) => n.as_f64(),
+        Some(Json::String(t)) => t.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|v| v.is_finite())
+    .ok_or_else(|| bad(cmd, "`value` must be a number"))
+}
+
+/// A check box's state from `value`: true, false or "mixed" (any case). None when absent.
+fn state_arg(cmd: &str, p: &Json) -> Result<Option<CheckState>> {
+    let word = match p.get("value") {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Bool(b)) => (if *b { "true" } else { "false" }).to_string(),
+        Some(Json::String(t)) => t.trim().to_ascii_lowercase(),
+        Some(_) => String::new(),
+    };
+    match word.as_str() {
+        "true" => Ok(Some(CheckState::Checked)),
+        "false" => Ok(Some(CheckState::Unchecked)),
+        "mixed" => Ok(Some(CheckState::Mixed)),
+        _ => Err(bad(cmd, "`value` must be true, false or \"mixed\"")),
+    }
+}
+
+/// Whether `value` chooses an option button. Absent does not; true does. False and "mixed" are
+/// refused: an option button is cleared only by choosing another one of its group, or by its
+/// group's cell.
+fn option_arg(cmd: &str, p: &Json) -> Result<bool> {
+    match state_arg(cmd, p)? {
+        None => Ok(false),
+        Some(CheckState::Checked) => Ok(true),
+        Some(_) => Err(bad(cmd, "an option button is only chosen (`value` true): choosing another one of its group clears it")),
+    }
+}
+
+/// A list's position from `value`: 0 (none) up to `count` and no further than a row number.
+fn position_arg(cmd: &str, p: &Json, count: u64) -> Result<Option<u32>> {
+    let max = count.min(u64::from(MAX_POSITION));
+    Ok(int_param(cmd, p, "value", 0, max)?.map(|n| n as u32))
+}
+
+/// The positions a list with several choices takes from `selected`: whole numbers from 1 to
+/// `count`, in order and without repeats. None when absent.
+fn selected_arg(cmd: &str, p: &Json, count: u64) -> Result<Option<Vec<u32>>> {
+    let arr = match p.get("selected") {
+        None | Some(Json::Null) => return Ok(None),
+        Some(Json::Array(a)) => a,
+        Some(_) => return Err(bad(cmd, "`selected` must be a list of positions")),
+    };
+    let max = count.min(u64::from(MAX_POSITION)) as f64;
+    if arr.len() > MAX_SELECTED {
+        return Err(bad(cmd, format!("`selected` takes at most {MAX_SELECTED} positions")));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for x in arr {
+        let n = match x {
+            Json::Number(n) => n.as_f64(),
+            Json::String(t) => t.trim().parse::<f64>().ok(),
+            _ => None,
+        };
+        match n {
+            Some(n) if n.fract() == 0.0 && n >= 1.0 && n <= max => out.push(n as u32),
+            _ => return Err(bad(cmd, format!("`selected` must be positions from 1 to {}", max as u64))),
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(Some(out))
+}
+
+/// A list's `source` from `p`: reference text naming one range of this workbook (`$A$1:$A$9`,
+/// `Data!$A$1:$A$9`). Empty removes it. None when absent.
+fn source_arg(cmd: &str, wb: &Workbook, host: usize, p: &Json) -> Result<Option<Option<String>>> {
+    let text = match p.get("source") {
+        None => return Ok(None),
+        Some(Json::Null) => return Ok(Some(None)),
+        Some(Json::String(t)) => t.trim().trim_start_matches('=').trim().to_string(),
+        Some(_) => return Err(bad(cmd, "`source` must be a range such as $A$1:$A$9")),
+    };
+    if text.is_empty() {
+        return Ok(Some(None));
+    }
+    if text.chars().count() > 300 {
+        return Err(bad(cmd, "`source` is longer than 300 characters"));
+    }
+    if source_range(wb, host, &text).is_none() {
+        return Err(bad(cmd, format!("`{text}` isn't a range of this workbook; the source must be a range such as $A$1:$A$9")));
+    }
+    // A sheet name that needs quotes is quoted as a link's is, or Excel and LibreOffice drop the list.
+    let (sheet, body) = split_sheet(&text);
+    let stored = match sheet {
+        Some(name) => format!("{}!{}", gridcraft_formula::quote_sheet(&name), body.trim()),
+        None => text.to_string(),
+    };
+    Ok(Some(Some(stored)))
+}
+
+/// A drop-down's rows from `lines`: 1 to 100.
+fn lines_arg(cmd: &str, p: &Json) -> Result<Option<u32>> {
+    Ok(int_param(cmd, p, "lines", 1, 100)?.map(|n| n as u32))
+}
+
+/// A list box's choice type from `selection`: "single", "multi" or "extend".
+fn selection_arg(cmd: &str, p: &Json) -> Result<Option<ListSelection>> {
+    match str_param(p, "selection").map(|t| t.trim().to_ascii_lowercase()) {
+        None => Ok(None),
+        Some(t) => match t.as_str() {
+            "single" => Ok(Some(ListSelection::Single)),
+            "multi" => Ok(Some(ListSelection::Multi)),
+            "extend" => Ok(Some(ListSelection::Extend)),
+            _ => Err(bad(cmd, "`selection` must be \"single\", \"multi\" or \"extend\"")),
+        },
+    }
+}
+
+/// The command that inserts a control of `kind`.
+fn insert_name(kind: ControlKind) -> &'static str {
+    match kind {
+        ControlKind::Button => "insert.button",
+        ControlKind::Slider => "insert.slider",
+        ControlKind::Spin => "insert.spinButton",
+        ControlKind::CheckBox => "insert.checkBoxControl",
+        ControlKind::OptionButton => "insert.optionButton",
+        ControlKind::DropDown => "insert.dropDownControl",
+        ControlKind::ListBox => "insert.listBox",
+        ControlKind::GroupBox => "insert.groupBox",
+        ControlKind::Label => "insert.labelControl",
+    }
+}
+
+/// The size a new control of `kind` takes, in points.
+fn new_size(kind: ControlKind) -> (f32, f32) {
+    match kind {
+        ControlKind::CheckBox | ControlKind::OptionButton | ControlKind::Label => (96.0, 18.0),
+        ControlKind::DropDown => (120.0, 20.0),
+        ControlKind::ListBox => (120.0, 80.0),
+        ControlKind::GroupBox => (160.0, 100.0),
+        _ => (96.0, 28.0),
+    }
+}
+
+/// Inserts a check box, option button, drop-down, list box, group box or label at the active cell
+/// (or `at`), with its caption, source, link and value from `p`. A value is written to the linked
+/// cell. → {control: id}
+fn insert_choice(s: &mut Session, p: &Json, kind: ControlKind) -> Result<Json> {
+    let cmd = insert_name(kind);
+    let anchor = new_anchor(s, p, new_size(kind))?;
+    let d = s.doc()?;
+    let sheet = d.wb.active_sheet();
+    let id = d.wb.next_object_id();
+    let mut c = FormControl { id, kind, anchor, ..FormControl::default() };
+    if kind.has_text() {
+        c.text = text_param(cmd, p, "text")?.unwrap_or_else(|| format!("{} {id}", kind.label()));
+    }
+    if let Some(link) = link_param(cmd, &d.wb, sheet, p)? {
+        c.link = link;
+    }
+    c.flat = bool_param(p, "flat").unwrap_or(false);
+    if kind.has_source()
+        && let Some(src) = source_arg(cmd, &d.wb, sheet, p)?
+    {
+        c.source = src;
+    }
+    if kind == ControlKind::DropDown {
+        c.lines = lines_arg(cmd, p)?.unwrap_or(DEFAULT_LINES);
+    }
+    if kind == ControlKind::ListBox {
+        c.selection = selection_arg(cmd, p)?.unwrap_or_default();
+    }
+    let count = item_count(&d.wb, sheet, &c);
+    let mut state = None;
+    let mut chosen = false;
+    let mut position = None;
+    match kind {
+        ControlKind::CheckBox => state = state_arg(cmd, p)?,
+        ControlKind::OptionButton => chosen = option_arg(cmd, p)?,
+        ControlKind::DropDown => position = position_arg(cmd, p, count)?,
+        ControlKind::ListBox if c.selection == ListSelection::Single => position = position_arg(cmd, p, count)?,
+        ControlKind::ListBox => {
+            if let Some(sel) = selected_arg(cmd, p, count)? {
+                c.selected = sel;
+            }
+        }
+        _ => {}
+    }
+    if let Some(st) = state {
+        c.state = st;
+    }
+    if let Some(v) = position {
+        c.value = v;
+    }
+    let (link, value, st) = (c.link.clone(), c.value, c.state);
+    s.grouped(&format!("Insert {}", kind.label()), |s| {
+        edit(s, |cx| {
+            cx.sheet_mut(sheet)?.controls.push(c);
+            Ok(())
+        })?;
+        if state.is_some() {
+            write_state(s, sheet, link.as_deref(), st)?;
+        }
+        if chosen {
+            choose_option(s, sheet, id)?;
+        }
+        if position.is_some() {
+            write_link(s, sheet, link.as_deref(), value)?;
+        }
+        Ok(json!({"control": id}))
+    })
+}
+
+/// Writes a check box's state to its linked cell: TRUE, FALSE or #N/A. Nothing without a link, or
+/// when the cell already holds it (the way Format Control's OK sends the value back every time).
+fn write_state(s: &mut Session, host: usize, link: Option<&str>, st: CheckState) -> Result<()> {
+    let Some(link) = link else { return Ok(()) };
+    let Some((si, cell)) = link_target(&s.doc()?.wb, host, link) else { return Ok(()) };
+    let (input, want) = match st {
+        CheckState::Checked => ("TRUE", Value::Bool(true)),
+        CheckState::Unchecked => ("FALSE", Value::Bool(false)),
+        CheckState::Mixed => ("#N/A", Value::Error(CellError::NA)),
+    };
+    let holds = s.doc()?.wb.sheet(si).and_then(|sh| sh.cell(cell)).map(|x| x.value.clone());
+    if holds.as_ref() == Some(&want) {
+        return Ok(());
+    }
+    s.execute("cell.set", json!({"sheet": si, "cell": cell.a1(), "input": input}))?;
+    Ok(())
+}
+
+/// Chooses option button `id` of `sheet`: it is checked, the others of its group are cleared, and
+/// the cell the group shares takes its position in the group (creation order, from 1). The shared
+/// cell is the group's first link in creation order, the one [`choices::linked_changes`] reads, so
+/// a button's own link is never written apart from its group's.
+fn choose_option(s: &mut Session, sheet: usize, id: u32) -> Result<()> {
+    let (members, pos, link) = {
+        let d = s.doc()?;
+        let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
+        let members = group_of(sh, id);
+        if members.is_empty() {
+            return Ok(());
+        }
+        let link_of = |m: u32| sh.controls.iter().find(|c| c.id == m).and_then(|c| c.link.clone());
+        let pos = members.iter().position(|&m| m == id).unwrap_or(0);
+        let link = members.iter().find_map(|&m| link_of(m));
+        (members, pos, link)
+    };
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        for c in sh.controls.iter_mut().filter(|c| members.contains(&c.id)) {
+            c.state = if c.id == id { CheckState::Checked } else { CheckState::Unchecked };
+        }
+        Ok(())
+    })?;
+    write_link(s, sheet, link.as_deref(), pos as u32 + 1)
+}
+
+/// Changes control `i` of `sheet` in one edit.
+fn set_field(s: &mut Session, sheet: usize, i: usize, f: impl FnOnce(&mut FormControl)) -> Result<()> {
+    edit(s, |cx| {
+        if let Some(slot) = cx.sheet_mut(sheet)?.controls.get_mut(i) {
+            f(slot);
+        }
+        Ok(())
+    })
+}
+
+/// The properties control.format takes, of every kind. Each kind takes its own (see [`takes`]).
+const FORMAT_PROPERTIES: &[&str] = &["text", "link", "min", "max", "step", "page", "value", "horizontal", "source", "lines", "selection", "selected"];
+
+/// Whether control.format takes property `key` for a control of `kind`. Name, print, locked and
+/// flat are every kind's.
+fn takes(kind: ControlKind, key: &str) -> bool {
+    if matches!(key, "name" | "print" | "locked" | "flat") {
+        return true;
+    }
+    match kind {
+        ControlKind::Button | ControlKind::GroupBox | ControlKind::Label => key == "text",
+        ControlKind::Slider => matches!(key, "link" | "min" | "max" | "step" | "page" | "value" | "horizontal"),
+        ControlKind::Spin => matches!(key, "link" | "min" | "max" | "step" | "value"),
+        ControlKind::CheckBox | ControlKind::OptionButton => matches!(key, "text" | "link" | "value"),
+        ControlKind::DropDown => matches!(key, "link" | "source" | "lines" | "value"),
+        ControlKind::ListBox => matches!(key, "link" | "source" | "selection" | "value" | "selected"),
+    }
+}
+
+/// Refuses a property of control.format that the control's kind doesn't have.
+fn refuse_foreign(cmd: &str, p: &Json, kind: ControlKind) -> Result<()> {
+    for key in FORMAT_PROPERTIES {
+        if !matches!(p.get(key), None | Some(Json::Null)) && !takes(kind, key) {
+            return Err(bad(cmd, format!("`{key}` is not a property of this control ({})", kind.label())));
+        }
+    }
+    Ok(())
+}
 
 fn format(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "control.format";
     let (sheet, i, mut c) = find(s, CMD, p)?;
     check_unlocked(s, sheet, &c)?;
+    refuse_foreign(CMD, p, c.kind)?;
     if let Some(t) = text_param(CMD, p, "text")? {
         c.text = t;
     }
     if let Some(n) = text_param(CMD, p, "name")? {
         c.name = n.trim().to_string();
     }
-    for (key, slot) in [("print", &mut c.print), ("locked", &mut c.locked), ("horizontal", &mut c.horizontal)] {
+    for (key, slot) in [("print", &mut c.print), ("locked", &mut c.locked), ("flat", &mut c.flat), ("horizontal", &mut c.horizontal)] {
         if let Some(v) = bool_param(p, key) {
             *slot = v;
         }
     }
     let mut given = None;
-    if c.kind != ControlKind::Button {
+    if matches!(c.kind, ControlKind::Slider | ControlKind::Spin) {
         for (key, slot) in [("min", &mut c.min), ("max", &mut c.max), ("step", &mut c.step), ("page", &mut c.page)] {
             if let Some(v) = whole(CMD, p, key)? {
                 *slot = v;
@@ -352,11 +785,50 @@ fn format(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(link) = link_param(CMD, &s.doc()?.wb, sheet, p)? {
         c.link = link;
     }
-    // New bounds pull the value in; a given value is snapped to them.
-    c.value = c.snap(given.map_or(c.value as f64, f64::from));
-    let number = c.kind != ControlKind::Button;
-    let write = number && (given.is_some() || p.get("min").is_some() || p.get("max").is_some() || p.get("step").is_some());
-    let (value, link) = (c.value, c.link.clone());
+    if c.kind.has_source() {
+        if let Some(src) = source_arg(CMD, &s.doc()?.wb, sheet, p)? {
+            c.source = src;
+        }
+        if let Some(n) = lines_arg(CMD, p)? {
+            c.lines = n;
+        }
+    }
+    if c.kind == ControlKind::ListBox {
+        if let Some(sel) = selection_arg(CMD, p)? {
+            c.selection = sel;
+        }
+        if c.selection == ListSelection::Single {
+            c.selected.clear();
+        }
+    }
+    let count = item_count(&s.doc()?.wb, sheet, &c);
+    let mut state = None;
+    let mut chosen = false;
+    let mut position = None;
+    match c.kind {
+        ControlKind::CheckBox => state = state_arg(CMD, p)?,
+        ControlKind::OptionButton => chosen = option_arg(CMD, p)?,
+        ControlKind::DropDown => position = position_arg(CMD, p, count)?,
+        ControlKind::ListBox if c.selection == ListSelection::Single => position = position_arg(CMD, p, count)?,
+        ControlKind::ListBox => {
+            if let Some(sel) = selected_arg(CMD, p, count)? {
+                c.selected = sel;
+            }
+        }
+        _ => {}
+    }
+    if let Some(v) = position {
+        c.value = v;
+    }
+    if let Some(st) = state {
+        c.state = st;
+    }
+    if matches!(c.kind, ControlKind::Slider | ControlKind::Spin) {
+        c.value = c.snap(given.map_or(c.value as f64, f64::from));
+    }
+    let numeric = matches!(c.kind, ControlKind::Slider | ControlKind::Spin);
+    let write_number = numeric && (given.is_some() || p.get("min").is_some() || p.get("max").is_some() || p.get("step").is_some());
+    let (id, value, link) = (c.id, c.value, c.link.clone());
     s.grouped("Format Control", |s| {
         edit(s, |cx| {
             if let Some(slot) = cx.sheet_mut(sheet)?.controls.get_mut(i) {
@@ -364,15 +836,21 @@ fn format(s: &mut Session, p: &Json) -> Result<Json> {
             }
             Ok(())
         })?;
-        if write {
+        if chosen {
+            choose_option(s, sheet, id)?;
+        }
+        if write_number || position.is_some() {
             write_link(s, sheet, link.as_deref(), value)?;
+        }
+        if let Some(st) = state {
+            write_state(s, sheet, link.as_deref(), st)?;
         }
         Ok(())
     })?;
-    // The reply is the control as committed: a new link to a cell holding another number has
-    // moved its value there.
+    // The reply is the control as committed: a new link to a cell holding another value has
+    // moved the control there.
     let (_, _, c) = find(s, CMD, p)?;
-    Ok(control_json(&c))
+    Ok(control_json(&s.doc()?.wb, sheet, &c))
 }
 
 /// Commands a button never runs, beyond the macro policy's lists: a button has no way to show
@@ -459,20 +937,19 @@ fn action_param(s: &Session, cmd: &str, p: &Json) -> Result<Option<ControlAction
     }
     Ok(None)
 }
-
 fn assign(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "control.assign";
     let (sheet, i, mut c) = find(s, CMD, p)?;
     check_unlocked(s, sheet, &c)?;
-    if c.kind != ControlKind::Button {
-        return Err(bad(CMD, "only buttons run actions; a slider or spin button writes its value to its linked cell"));
+    if matches!(c.kind, ControlKind::GroupBox | ControlKind::Label) {
+        return Err(bad(CMD, format!("a {} does nothing, so it can't run an action", c.kind.label().to_lowercase())));
     }
     let action = action_param(s, CMD, p)?;
     if action.is_none() && bool_param(p, "clear") != Some(true) {
         return Err(bad(CMD, "pass `macro` or `command` (or `clear: true` to remove the action)"));
     }
     c.action = action;
-    let out = control_json(&c);
+    let out = control_json(&s.doc()?.wb, sheet, &c);
     edit(s, |cx| {
         if let Some(slot) = cx.sheet_mut(sheet)?.controls.get_mut(i) {
             *slot = c;
@@ -481,44 +958,94 @@ fn assign(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Sets a control's value (or, for a list with several choices, its selection) and writes it to the
+/// linked cell. An option button is chosen (true): its group is cleared and its group's cell takes
+/// its position. Its action runs after the value changed, inside the same group, so a refused
+/// action (an approval the person has not given) rolls the change back too.
 fn set_value(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "control.setValue";
+    // A locked control is not refused here: its linked cell is, when the sheet is protected, as
+    // it always was (the write goes through cell.set).
     let (sheet, i, c) = find(s, CMD, p)?;
-    if c.kind == ControlKind::Button {
-        return Err(bad(CMD, "a button has no value; use control.press"));
-    }
-    let v = match p.get("value") {
-        Some(Json::Number(n)) => n.as_f64(),
-        Some(Json::String(t)) => t.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|v| v.is_finite())
-    .ok_or_else(|| bad(CMD, "`value` must be a number"))?;
-    let value = c.snap(v);
-    let label = format!("Change {}", c.kind.label());
-    s.grouped(&label, |s| {
-        if c.value != value {
-            edit(s, |cx| {
-                if let Some(slot) = cx.sheet_mut(sheet)?.controls.get_mut(i) {
-                    slot.value = value;
-                }
-                Ok(())
-            })?;
+    let count = item_count(&s.doc()?.wb, sheet, &c);
+    let mut next = c.clone();
+    let mut write_number = false;
+    let mut write_cell_state = false;
+    let mut choose = false;
+    match c.kind {
+        ControlKind::Button => return Err(bad(CMD, "a button has no value; use control.press")),
+        ControlKind::GroupBox | ControlKind::Label => return Err(bad(CMD, format!("a {} has no value", c.kind.label().to_lowercase()))),
+        ControlKind::Slider | ControlKind::Spin => {
+            next.value = c.snap(number_arg(CMD, p)?);
+            write_number = true;
         }
-        write_link(s, sheet, c.link.as_deref(), value)?;
-        Ok(json!({"value": value}))
+        ControlKind::CheckBox => {
+            next.state = state_arg(CMD, p)?.ok_or_else(|| bad(CMD, "`value` must be true, false or \"mixed\""))?;
+            write_cell_state = true;
+        }
+        ControlKind::OptionButton => {
+            if !option_arg(CMD, p)? {
+                return Err(bad(CMD, "`value` must be true: an option button is chosen, and the other buttons of its group clear"));
+            }
+            next.state = CheckState::Checked;
+            choose = true;
+        }
+        ControlKind::DropDown => {
+            next.value =
+                position_arg(CMD, p, count)?.ok_or_else(|| bad(CMD, "`value` must be a position: 0 for none, or one up to the source's count"))?;
+            write_number = true;
+        }
+        ControlKind::ListBox if c.selection == ListSelection::Single => {
+            next.value =
+                position_arg(CMD, p, count)?.ok_or_else(|| bad(CMD, "`value` must be a position: 0 for none, or one up to the source's count"))?;
+            write_number = true;
+        }
+        ControlKind::ListBox => {
+            next.selected = selected_arg(CMD, p, count)?.ok_or_else(|| bad(CMD, "`selected` must be a list of positions"))?;
+        }
+    }
+    let changed = next.value != c.value || next.state != c.state || next.selected != c.selected;
+    let reply = match c.kind {
+        ControlKind::CheckBox => json!({"value": state_json(next.state)}),
+        ControlKind::OptionButton => json!({"value": true}),
+        ControlKind::ListBox if c.selection != ListSelection::Single => json!({"selected": next.selected}),
+        _ => json!({"value": next.value}),
+    };
+    let (id, link, value, state) = (c.id, c.link.clone(), next.value, next.state);
+    s.grouped(&format!("Change {}", c.kind.label()), |s| {
+        if changed {
+            set_field(s, sheet, i, |slot| *slot = next.clone())?;
+        }
+        if write_number {
+            write_link(s, sheet, link.as_deref(), value)?;
+        }
+        if write_cell_state {
+            write_state(s, sheet, link.as_deref(), state)?;
+        }
+        if choose && changed {
+            choose_option(s, sheet, id)?;
+        }
+        if changed {
+            run_action(s, &next, p)?;
+        }
+        Ok(reply)
     })
 }
 
-fn press(s: &mut Session, p: &Json) -> Result<Json> {
-    const CMD: &str = "control.press";
-    let (_, _, c) = find(s, CMD, p)?;
-    if c.kind != ControlKind::Button {
-        return Err(bad(CMD, "only buttons can be pressed; use control.setValue for a slider or spin button"));
-    }
+/// What a control does when a button is pressed or a control's value changes: its action, through
+/// the macro policy with the document's trust (a macro from a file someone else made asks first, a
+/// command is checked against [`BUTTON_DENIED`]). `p` carries `approve`, `onConflict`, `overwrite`
+/// and `timeLimit` for a macro, from the person who pressed or changed the control; a macro step
+/// that changes it gives none (see below). A control without an action does nothing.
+fn run_action(s: &mut Session, c: &FormControl, p: &Json) -> Result<Json> {
+    // A control a macro step changes runs its action for that macro, which asks like any other
+    // macro from a file: the `approve`, `onConflict`, `overwrite` and `timeLimit` of the step's
+    // parameters are the macro's to give, not the person's, so they don't count here.
+    let no_approval = json!({});
+    let p = if s.macro_nest > 0 { &no_approval } else { p };
     let name = c.display_name();
-    match c.action {
-        None => Err(EngineError::Other(format!("'{name}' has no action. Right-click it and choose Assign Action."))),
+    match c.action.clone() {
+        None => Ok(Json::Null),
         Some(ControlAction::Macro { name: mac, input, output }) => {
             let mut params = json!({"name": mac});
             if let MacroInput::Fixed(r) = input {
@@ -559,7 +1086,9 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             let _sandbox = (!file_command).then(crate::io::ScriptSandbox::enter);
             s.grouped(&name, |s| {
                 let queued = s.ui_requests.len();
-                let r = s.execute(&id, params.clone());
+                // A command that changes another control runs the action of that one: as a macro step it is
+                // nested, so its parameters (which a file wrote) approve nothing and the chain has an end.
+                let r = crate::macros::run::nested(s, &id, |s| s.execute(&id, params.clone()));
                 // As a macro step: a command that would open a dialog or a web page is refused
                 // and its group rolled back; messages for the person stay queued.
                 let blocked = take_requests(s, queued, &name);
@@ -571,6 +1100,18 @@ fn press(s: &mut Session, p: &Json) -> Result<Json> {
             })
         }
     }
+}
+
+fn press(s: &mut Session, p: &Json) -> Result<Json> {
+    const CMD: &str = "control.press";
+    let (_, _, c) = find(s, CMD, p)?;
+    if c.kind != ControlKind::Button {
+        return Err(bad(CMD, "only buttons can be pressed; use control.setValue for a control with a value"));
+    }
+    if c.action.is_none() {
+        return Err(EngineError::Other(format!("'{}' has no action. Right-click it and choose Assign Action.", c.display_name())));
+    }
+    run_action(s, &c, p)
 }
 
 /// The file a button's command names in its `path`, as ` (path)` for its approval question, so
@@ -598,34 +1139,6 @@ fn path_note(params: &Json) -> String {
 /// apart from a macro's fingerprint (canonical JSON, which starts with `{`).
 fn approval_key(id: &str, params: &Json) -> String {
     format!("control-command\u{0}{id}\u{0}{params}")
-}
-
-/// After an edit: each slider and spin button whose linked cell holds a number takes that number
-/// (clamped and snapped), so editing the cell moves the control. Sheets without such a control
-/// are left untouched.
-pub(crate) fn sync_linked_values(wb: &mut Workbook) {
-    for si in 0..wb.sheets.len() {
-        let updates: Vec<(usize, u32)> = match wb.sheet(si) {
-            Some(sh) if sh.controls.iter().any(|c| c.link.is_some()) => sh
-                .controls
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| c.kind != ControlKind::Button)
-                .filter_map(|(i, c)| linked_number(wb, si, c).map(|n| (i, c.snap(n))).filter(|(_, v)| *v != c.value))
-                .collect(),
-            _ => continue,
-        };
-        if updates.is_empty() {
-            continue;
-        }
-        if let Some(sh) = wb.sheet_mut(si) {
-            for (i, v) in updates {
-                if let Some(c) = sh.controls.get_mut(i) {
-                    c.value = v;
-                }
-            }
-        }
-    }
 }
 
 // ---------------------------------------------------------------- xlsx

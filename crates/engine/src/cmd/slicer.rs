@@ -133,6 +133,77 @@ pub fn slicer_items(wb: &Workbook, sheet: usize, sl: &Slicer) -> Vec<(String, bo
         .collect()
 }
 
+/// The tiles of each table slicer on `sheet` that have data once the OTHER slicers of their table
+/// filter the rows: slicer id → labels (trimmed, lowercase). Excel greys the tiles that the other
+/// slicers leave with no rows; a printed slicer does the same, and an empty set greys every tile. A
+/// PivotTable slicer has no entry (its items come from the field, not from the rows). The table's own
+/// filter buttons are not counted: the rows they hide are not kept apart per filter.
+pub fn tiles_with_data(wb: &Workbook, sheet: usize) -> HashMap<u32, HashSet<String>> {
+    let mut out: HashMap<u32, HashSet<String>> = HashMap::new();
+    let Some(sh) = wb.sheet(sheet) else { return out };
+    // The table slicers, grouped by the table they filter (table names do not depend on case).
+    let mut groups: HashMap<String, Vec<&Slicer>> = HashMap::new();
+    for sl in sh.slicers.iter().filter(|s| s.pivot.is_none()) {
+        groups.entry(sl.table.to_lowercase()).or_default().push(sl);
+    }
+    for group in groups.values() {
+        let Some(first) = group.first() else { continue };
+        let Some(t) = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(&first.table)) else { continue };
+        let Some(dr) = t.data_range() else { continue };
+        for sl in group {
+            out.entry(sl.id).or_default();
+        }
+        // Each slicer's column in the sheet, and its selection as trimmed lowercase labels (None: all).
+        let columns: Vec<Option<u32>> = group
+            .iter()
+            .map(|sl| t.column_index(&sl.column).and_then(|ci| u32::try_from(ci).ok()).and_then(|ci| dr.start.col.checked_add(ci)))
+            .collect();
+        let picked: Vec<Option<HashSet<String>>> =
+            group.iter().map(|sl| sl.selected.as_ref().map(|set| set.iter().map(|x| x.trim().to_lowercase()).collect())).collect();
+        for row in dr.start.row..=dr.end.row {
+            let labels: Vec<Option<String>> = columns
+                .iter()
+                .map(|col| col.and_then(|col| super::data::slicer_tile_text(wb, sh, CellRef::new(row, col))).map(|v| v.trim().to_lowercase()))
+                .collect();
+            // Count the slicers whose selection leaves this row out; a second one ends the count.
+            let (mut outside, mut first_outside) = (0usize, 0usize);
+            for (j, (label, set)) in labels.iter().zip(&picked).enumerate() {
+                let inside = match set {
+                    None => true,
+                    Some(set) => label.as_ref().is_some_and(|l| set.contains(l)),
+                };
+                if !inside {
+                    if outside == 0 {
+                        first_outside = j;
+                    }
+                    outside += 1;
+                    if outside > 1 {
+                        break;
+                    }
+                }
+            }
+            match outside {
+                // Inside every selection: each slicer's tile in this row has data.
+                0 => {
+                    for (sl, label) in group.iter().zip(&labels) {
+                        if let Some(l) = label {
+                            out.entry(sl.id).or_default().insert(l.clone());
+                        }
+                    }
+                }
+                // Left out by one slicer only: that slicer's tile in this row still has data.
+                1 => {
+                    if let (Some(sl), Some(Some(l))) = (group.get(first_outside), labels.get(first_outside)) {
+                        out.entry(sl.id).or_default().insert(l.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// The numbers of a PivotTable's field, each with its label under the source's format, when the field
 /// is not grouped by dates on an axis (the items of a grouped field are its groups).
 fn pivot_numbers(wb: &Workbook, pid: u32, field: &str) -> Vec<(u64, String)> {

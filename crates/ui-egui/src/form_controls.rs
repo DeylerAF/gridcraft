@@ -8,7 +8,7 @@
 
 use egui::epaint::PathShape;
 use egui::{Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use gridcraft_engine::model::{ControlKind, FormControl, ObjKind, ObjRef, Sheet};
+use gridcraft_engine::model::{CheckState, ControlKind, FormControl, ListSelection, ObjKind, ObjRef, Sheet};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -97,27 +97,29 @@ pub fn inner(geo: &Geo, r: Rect, p: Pos2) -> Pos2 {
     if geo.rtl { pos2(r.left() + r.right() - p.x, p.y) } else { p }
 }
 
-/// The part of control `c` (drawn in `r`) under `p`.
+/// The part of control `c` (drawn in `r`) under `p`. A check box or option button is one part, as a
+/// button is; a drop-down, a list box, a group box and a label have no part to press.
 pub fn part_at(r: Rect, c: &FormControl, z: f32, p: Pos2) -> Option<Part> {
     if !r.contains(p) {
         return None;
     }
-    Some(match c.kind {
-        ControlKind::Button => Part::Button,
+    match c.kind {
+        ControlKind::Button | ControlKind::CheckBox | ControlKind::OptionButton => Some(Part::Button),
         ControlKind::Spin => {
             let (up, _) = spin_parts(r);
-            if up.contains(p) { Part::Up } else { Part::Down }
+            Some(if up.contains(p) { Part::Up } else { Part::Down })
         }
         ControlKind::Slider => {
             let (_, thumb) = slider_parts(r, c, z);
-            if thumb.expand(2.0).contains(p) {
+            Some(if thumb.expand(2.0).contains(p) {
                 Part::Thumb
             } else {
                 let before = if c.horizontal { p.x < thumb.center().x } else { p.y < thumb.center().y };
                 if before { Part::TrackBefore } else { Part::TrackAfter }
-            }
+            })
         }
-    })
+        ControlKind::DropDown | ControlKind::ListBox | ControlKind::GroupBox | ControlKind::Label => None,
+    }
 }
 
 /// The value a thumb dragged to `p` stands for (`grab`: the offset from the thumb's centre where
@@ -129,7 +131,29 @@ pub fn value_at(r: Rect, c: &FormControl, z: f32, p: Pos2, grab: f32) -> f64 {
 }
 
 /// Paints control `c` in `r`, in the sheet's control colours.
-pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look) {
+/// The item a drop-down shows: its value is the 1-based position of the chosen item, 0 for none.
+fn chosen_item<'a>(c: &FormControl, items: &'a [String]) -> Option<&'a str> {
+    let i = (c.value as usize).checked_sub(1)?;
+    items.get(i).map(String::as_str)
+}
+
+/// The rows of a list box, each with whether it is chosen: a single choice's position is the value,
+/// and a list with several choices chooses the positions in `selected`.
+fn list_rows<'a>(c: &FormControl, items: &'a [String]) -> Vec<(&'a str, bool)> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let pos = i as u32 + 1;
+            let on = c.selected.contains(&pos) || (c.selection == ListSelection::Single && c.value == pos);
+            (text.as_str(), on)
+        })
+        .collect()
+}
+
+/// Draws control `c` in `r` at zoom `z`. `items` are a drop-down's or list box's items, as the
+/// engine lists them (empty for the other kinds).
+pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look, items: &[String]) {
     let t = Tokens::get(p.ctx());
     let border = Stroke::new(1.0, t.sheet_control_border);
     let bg = |part: Part| {
@@ -195,6 +219,77 @@ pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look) {
                 clip.add(PathShape::convex_polygon(tri, t.sheet_control_text, Stroke::NONE));
             }
         }
+        ControlKind::CheckBox | ControlKind::OptionButton => {
+            let side = (r.height() - 2.0 * z).clamp(4.0 * z, 14.0 * z);
+            let square = Rect::from_min_size(pos2(r.left(), r.center().y - side / 2.0), vec2(side, side));
+            let round = c.kind == ControlKind::OptionButton;
+            let fill = bg(Part::Button);
+            if round {
+                clip.circle_filled(square.center(), side / 2.0, fill);
+                clip.circle_stroke(square.center(), side / 2.0, border);
+            } else {
+                clip.rect_filled(square, 2.0 * z, fill);
+                clip.rect_stroke(square, 2.0 * z, border, StrokeKind::Inside);
+            }
+            let inner = square.shrink(side * 0.28);
+            match (c.state, round) {
+                (CheckState::Unchecked, _) => {}
+                (CheckState::Checked, true) => {
+                    clip.circle_filled(square.center(), side * 0.22, t.sheet_control_text);
+                }
+                (CheckState::Checked, false) => {
+                    clip.rect_filled(inner, 1.0 * z, t.sheet_control_text);
+                }
+                (CheckState::Mixed, _) => {
+                    clip.rect_filled(Rect::from_center_size(inner.center(), vec2(inner.width(), 2.0 * z)), 0.0, t.sheet_control_text);
+                }
+            }
+            let g = clip.layout(c.text.clone(), theme::ui_font(12.0 * z), t.sheet_control_text, (r.width() - side - 6.0 * z).max(1.0));
+            clip.galley(pos2(square.right() + 4.0 * z, r.center().y - g.size().y / 2.0), g, t.sheet_control_text);
+        }
+        ControlKind::DropDown | ControlKind::ListBox => {
+            clip.rect_filled(r, 2.0 * z, t.sheet_control_bg);
+            clip.rect_stroke(r, 2.0 * z, border, StrokeKind::Inside);
+            if c.kind == ControlKind::DropDown {
+                // The chosen item fills the field left of the arrow button, as the print draws it.
+                let bw = r.height().min(r.width() / 2.0).max(0.0);
+                let field = Rect::from_min_max(r.min, pos2((r.right() - bw).max(r.left()), r.bottom()));
+                if let Some(text) = chosen_item(c, items) {
+                    let g = clip.layout(text.to_string(), theme::ui_font(12.0 * z), t.sheet_control_text, (field.width() - 6.0 * z).max(1.0));
+                    let at = pos2(field.left() + 3.0 * z, field.center().y - g.size().y / 2.0);
+                    clip.with_clip_rect(field.intersect(clip.clip_rect())).galley(at, g, t.sheet_control_text);
+                }
+                let m = pos2(r.right() - 9.0 * z, r.center().y);
+                let s = (r.height() * 0.25).max(2.0);
+                let arrow = vec![pos2(m.x - s, m.y - s * 0.5), pos2(m.x + s, m.y - s * 0.5), pos2(m.x, m.y + s * 0.5)];
+                clip.add(PathShape::convex_polygon(arrow, t.sheet_control_text, Stroke::NONE));
+            } else {
+                // The rows that fit, the chosen ones inverted, as the print draws them.
+                let pad = 2.0 * z;
+                let row = 15.0 * z;
+                let fit = ((r.height() - 2.0 * pad) / row).floor().max(0.0) as usize;
+                for (i, (text, on)) in list_rows(c, items).into_iter().take(fit).enumerate() {
+                    let rr = Rect::from_min_size(pos2(r.left() + pad, r.top() + pad + i as f32 * row), vec2((r.width() - 2.0 * pad).max(0.0), row));
+                    if on {
+                        clip.rect_filled(rr, 0.0, t.sheet_fill);
+                    }
+                    let ink = if on { t.sheet_control_bg } else { t.sheet_control_text };
+                    let g = clip.layout(text.to_string(), theme::ui_font(12.0 * z), ink, (rr.width() - 4.0 * z).max(1.0));
+                    let at = pos2(rr.left() + 2.0 * z, rr.center().y - g.size().y / 2.0);
+                    clip.with_clip_rect(rr.intersect(clip.clip_rect())).galley(at, g, ink);
+                }
+            }
+        }
+        ControlKind::GroupBox => {
+            let frame = Rect::from_min_max(pos2(r.left(), r.top() + 7.0 * z), r.max);
+            clip.rect_stroke(frame, 2.0 * z, border, StrokeKind::Inside);
+            let g = clip.layout(c.text.clone(), theme::ui_font(11.0 * z), t.sheet_control_text, (r.width() - 12.0 * z).max(1.0));
+            clip.galley(pos2(r.left() + 6.0 * z, r.top()), g, t.sheet_control_text);
+        }
+        ControlKind::Label => {
+            let g = clip.layout(c.text.clone(), theme::ui_font(12.0 * z), t.sheet_control_text, r.width().max(1.0));
+            clip.galley(r.left_top(), g, t.sheet_control_text);
+        }
     }
     if look.focused {
         p.rect_stroke(r.expand(2.0), 3.0 * z, Stroke::new(2.0, t.sheet_focus), StrokeKind::Outside);
@@ -219,6 +314,12 @@ pub fn look(app: &SheetApp, geo: &Geo, c: &FormControl, r: Rect, hover: Option<P
 impl SheetApp {
     /// Sets a slider or spin button's value; inside a gesture, keeps it one undo step.
     fn control_set(&mut self, id: u32, value: f64) -> bool {
+        self.control_value(id, json!(value))
+    }
+
+    /// Sets a control's value through control.setValue: a number, or true, false or "mixed" for a
+    /// check box, or true for an option button.
+    fn control_value(&mut self, id: u32, value: serde_json::Value) -> bool {
         match self.session.run("control.setValue", json!({"id": id, "value": value})) {
             Ok(_) => {
                 if let Some(start) = self.grid.control.as_ref().map(|g| g.undo_start)
@@ -241,7 +342,7 @@ impl SheetApp {
     /// when `page` is set.
     pub fn control_nudge(&mut self, id: u32, steps: i64, page: bool) -> bool {
         let Some(c) = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| find(sh, id)).cloned() else { return false };
-        if c.kind == ControlKind::Button {
+        if !matches!(c.kind, ControlKind::Slider | ControlKind::Spin) {
             return false;
         }
         let by = if page && c.kind == ControlKind::Slider { c.page } else { c.step } as f64;
@@ -250,8 +351,19 @@ impl SheetApp {
 
     /// Runs a button's action. Questions (approve it, make room for a macro's output) become a
     /// prompt.
+    /// A click on a check box toggles it and on an option button chooses it; on a button it runs
+    /// the action.
     pub fn press_button(&mut self, id: u32) {
-        crate::control_ui::press(self, json!({"id": id}));
+        let kind = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| find(sh, id)).map(|c| (c.kind, c.state));
+        match kind {
+            Some((ControlKind::CheckBox, state)) => {
+                self.control_value(id, json!(state != CheckState::Checked));
+            }
+            Some((ControlKind::OptionButton, _)) => {
+                self.control_value(id, json!(true));
+            }
+            _ => crate::control_ui::press(self, json!({"id": id})),
+        }
     }
 }
 
@@ -387,6 +499,12 @@ pub fn key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, repeat: bool) -> bool
             app.grid.focused_control = None;
             true
         }
+        (ControlKind::CheckBox | ControlKind::OptionButton, Key::Space) => {
+            if !repeat {
+                app.press_button(c.id);
+            }
+            true
+        }
         (ControlKind::Button, Key::Space | Key::Enter) => {
             if !repeat {
                 app.press_button(c.id);
@@ -403,8 +521,8 @@ pub fn key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, repeat: bool) -> bool
         }
         (ControlKind::Spin, Key::PageUp) | (ControlKind::Slider, Key::PageDown) => app.control_nudge(c.id, 1, true),
         (ControlKind::Spin, Key::PageDown) | (ControlKind::Slider, Key::PageUp) => app.control_nudge(c.id, -1, true),
-        (_, Key::Home) => app.control_set(c.id, c.min as f64),
-        (_, Key::End) => app.control_set(c.id, c.max as f64),
+        (ControlKind::Slider | ControlKind::Spin, Key::Home) => app.control_set(c.id, c.min as f64),
+        (ControlKind::Slider | ControlKind::Spin, Key::End) => app.control_set(c.id, c.max as f64),
         _ => false,
     }
 }
@@ -450,6 +568,22 @@ mod tests {
         let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 18.0));
         assert_eq!(part_at(wide, &c, 1.0, pos2(35.0, 9.0)), Some(Part::Up));
         assert_eq!(part_at(wide, &c, 1.0, pos2(5.0, 9.0)), Some(Part::Down));
+    }
+
+    #[test]
+    fn a_drop_down_shows_its_chosen_item_and_a_list_box_its_rows() {
+        let items: Vec<String> = ["apple", "pear", "fig"].iter().map(|s| s.to_string()).collect();
+        let mut dd = FormControl { kind: ControlKind::DropDown, value: 2, ..Default::default() };
+        assert_eq!(chosen_item(&dd, &items), Some("pear"));
+        dd.value = 0;
+        assert_eq!(chosen_item(&dd, &items), None, "no choice shows nothing");
+        dd.value = 9;
+        assert_eq!(chosen_item(&dd, &items), None, "a position past the items shows nothing");
+        let mut lb = FormControl { kind: ControlKind::ListBox, selection: ListSelection::Single, value: 3, ..Default::default() };
+        assert_eq!(list_rows(&lb, &items), vec![("apple", false), ("pear", false), ("fig", true)]);
+        lb.selection = ListSelection::Multi;
+        lb.selected = vec![1, 2];
+        assert_eq!(list_rows(&lb, &items), vec![("apple", true), ("pear", true), ("fig", false)]);
     }
 
     #[test]

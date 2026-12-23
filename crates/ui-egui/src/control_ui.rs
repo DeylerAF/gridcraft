@@ -31,6 +31,12 @@ fn insert_id(kind: ControlKind) -> &'static str {
         ControlKind::Button => "insert.button",
         ControlKind::Slider => "insert.slider",
         ControlKind::Spin => "insert.spinButton",
+        ControlKind::CheckBox => "insert.checkBoxControl",
+        ControlKind::OptionButton => "insert.optionButton",
+        ControlKind::DropDown => "insert.dropDownControl",
+        ControlKind::ListBox => "insert.listBox",
+        ControlKind::GroupBox => "insert.groupBox",
+        ControlKind::Label => "insert.labelControl",
     }
 }
 

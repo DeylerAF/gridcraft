@@ -1,3 +1,4 @@
+use super::controls::{self, SheetSlicers};
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
 use super::fonts::MONO;
 use super::text::wrap_lines;
@@ -5,6 +6,7 @@ use super::{Anchor, Baseline, CellRef, Page, Point, RangeRef, Rect, ShapeKind, S
 use gridcraft_model::{KeptShown, ObjKind};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
+use std::rc::Rc;
 
 /// A decoded picture: RGBA pixels, width, height.
 type Decoded = (Vec<u8>, u32, u32);
@@ -40,6 +42,9 @@ pub(super) struct PicCache {
     pub(super) chart_prims: usize,
     /// The scales that groups of sparklines share.
     sparklines: gridcraft_chart::SparklineScales,
+    /// Each sheet's slicers (their tiles and which have data), read the first time one of them
+    /// prints: a slicer's tiles come from its whole column, so they are not read again per page.
+    pub(super) slicers: std::collections::HashMap<usize, Rc<SheetSlicers>>,
 }
 
 impl PicCache {
@@ -186,7 +191,7 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.save();
     pg.clip_rect(b.text_x(bx, bw), by, bw, bh);
     draw_sparklines(pg, (wb, si, sh), b, block, &mut pics.sparklines);
-    // From back to front, whatever the kind of each. Slicers and form controls are not printed.
+    // From back to front, whatever the kind of each. Form controls lie above the others.
     for (o, i) in sh.stacked() {
         match o.kind {
             ObjKind::Image => {
@@ -243,7 +248,23 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                     draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k }, &b.fonts);
                 }
             }
-            ObjKind::Slicer | ObjKind::Control => {}
+            ObjKind::Slicer => {
+                let Some(sl) = sh.slicers.get(i) else { continue };
+                let r = anchor_rect(sh, &sl.anchor);
+                if !visible(r) {
+                    continue;
+                }
+                let all = Rc::clone(pics.slicers.entry(si).or_insert_with(|| Rc::new(controls::sheet_slicers(wb, si, sh))));
+                controls::draw_slicer(pg, b, sl, &all, place(r));
+            }
+            // A control with print off is left out, as Excel leaves it off the paper.
+            ObjKind::Control => {
+                let Some(c) = sh.controls.get(i) else { continue };
+                let r = anchor_rect(sh, &c.anchor);
+                if c.print && visible(r) {
+                    controls::draw_control(pg, b, si, c, place(r));
+                }
+            }
         }
     }
     pg.restore();
