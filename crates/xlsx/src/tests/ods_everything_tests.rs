@@ -227,7 +227,7 @@ fn differences(want: &Workbook, got: &Workbook) -> Vec<String> {
 fn the_everything_workbook_reads_back_and_names_what_the_file_leaves_out() {
     let wb = everything();
     let (bytes, warnings) = write_ods_report(&wb, &cell_text).expect("the workbook is written");
-    assert_eq!(warnings, vec!["not written to the file: conditional formats, print settings, tables and filters".to_string()], "{warnings:#?}");
+    assert_eq!(warnings, vec!["not written to the file: conditional formats, print settings".to_string()], "{warnings:#?}");
 
     let (back, report) = read_ods(&bytes).expect("the file reads back");
     assert!(report.warnings.is_empty(), "the reader warns about its own file: {:?}", report.warnings);

@@ -365,3 +365,144 @@ fn a_sheet_name_in_quotes_in_an_address_is_read() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(sheet_named(&wb, "My sheet").autofilter.clone().expect("the AutoFilter").range, RangeRef::new(at(0, 0), at(5, 2)));
 }
+
+// ---------------------------------------------------------------- writing filters and tables
+
+/// A sheet of `grid()` text, with the given column filters as its AutoFilter over the grid.
+fn put_grid(sheet: &mut Sheet) {
+    for (r, row) in grid().iter().enumerate() {
+        for (c, text) in row.iter().enumerate() {
+            if !text.is_empty() {
+                text_cell(sheet, r as u32, c as u32, text);
+            }
+        }
+    }
+}
+
+fn autofilter_sheet(name: &str, criteria: Vec<(u32, FilterCriterion)>) -> Sheet {
+    let mut sheet = Sheet::new(name);
+    put_grid(&mut sheet);
+    sheet.autofilter = Some(gridcraft_model::AutoFilter { range: RangeRef::new(at(0, 0), at(5, 2)), criteria });
+    sheet
+}
+
+/// A workbook with one sheet per filter kind LibreOffice reads back, and a table with a totals row
+/// and a filter.
+fn written_workbook() -> Workbook {
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let values = FilterCriterion::Values {
+        values: vec!["North".into(), "South".into()],
+        blanks: true,
+        identities: Vec::new(),
+        dates: Vec::new(),
+        calendar_type: None,
+    };
+    wb.sheets.push(std::sync::Arc::new(autofilter_sheet("Lists", vec![(0, values)])));
+    wb.sheets.push(std::sync::Arc::new(autofilter_sheet("Top", vec![(1, FilterCriterion::Top10 { bottom: false, percent: false, count: 2 })])));
+    let black = Color::from_hex("#000000").expect("a colour");
+    let colour =
+        vec![(0, FilterCriterion::Custom { a: ("beginsWith".into(), "N".into()), b: None, and: false }), (1, FilterCriterion::FillColor(black))];
+    wb.sheets.push(std::sync::Arc::new(autofilter_sheet("Colour", colour)));
+    let mut tab = Sheet::new("Tab");
+    put_grid(&mut tab);
+    let mut sales = table("Sales", RangeRef::new(at(0, 0), at(5, 2)), &["Region", "Units", "Price"]);
+    sales.totals_row = true;
+    sales.filter = vec![(1, FilterCriterion::Custom { a: (">=".into(), "2".into()), b: None, and: false })];
+    tab.tables.push(sales);
+    wb.sheets.push(std::sync::Arc::new(tab));
+    wb
+}
+
+#[test]
+fn autofilters_and_tables_are_written_and_read_back_the_same() {
+    let wb = written_workbook();
+    let bytes = write_ods(&wb).expect("written");
+    let (back, _) = read_ods(&bytes).expect("read");
+
+    let lists = sheet_named(&back, "Lists").autofilter.clone().expect("the AutoFilter of Lists");
+    assert_eq!(lists.criteria, vec![(0, values(&["North", "South"], true))]);
+
+    let top = sheet_named(&back, "Top").autofilter.clone().expect("the AutoFilter of Top");
+    assert_eq!(top.criteria, vec![(1, FilterCriterion::Top10 { bottom: false, percent: false, count: 2 })]);
+
+    let colour = sheet_named(&back, "Colour").autofilter.clone().expect("the AutoFilter of Colour");
+    let black = Color::from_hex("#000000").expect("a colour");
+    assert_eq!(
+        colour.criteria,
+        vec![(0, FilterCriterion::Custom { a: ("beginsWith".into(), "N".into()), b: None, and: false }), (1, FilterCriterion::FillColor(black))]
+    );
+
+    let table = &sheet_named(&back, "Tab").tables[0];
+    assert_eq!(table.name, "Sales");
+    assert_eq!(table.range, RangeRef::new(at(0, 0), at(5, 2)));
+    assert!(table.header_row && table.totals_row && table.filter_button);
+    assert_eq!(table.filter, vec![(1, FilterCriterion::Custom { a: (">=".into(), "2".into()), b: None, and: false })]);
+    let names: Vec<&str> = table.columns.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Region", "Units", "Price"]);
+}
+
+#[test]
+fn a_value_list_beside_another_column_loses_its_alternatives_and_says_so() {
+    let values = FilterCriterion::Values {
+        values: vec!["North".into(), "South".into()],
+        blanks: false,
+        identities: Vec::new(),
+        dates: Vec::new(),
+        calendar_type: None,
+    };
+    let beside = vec![(0, values), (1, FilterCriterion::Custom { a: (">=".into(), "3".into()), b: None, and: false })];
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(std::sync::Arc::new(autofilter_sheet("Lists", beside)));
+    let (bytes, warnings) = crate::write_ods_report(&wb, &|_, _| String::new()).expect("written");
+    assert!(warnings.iter().any(|w| w.contains("filters with alternatives over several columns")), "{warnings:?}");
+    let (back, _) = read_ods(&bytes).expect("read");
+    let lists = sheet_named(&back, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert_eq!(lists.criteria, vec![(1, FilterCriterion::Custom { a: (">=".into(), "3".into()), b: None, and: false })], "the AND part is kept");
+}
+
+#[test]
+fn a_filter_ods_cannot_say_is_left_out_and_reported() {
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let font = FilterCriterion::FontColor(Color::Rgb(0xff0000));
+    let average = FilterCriterion::AboveAverage(true);
+    let mut sheet = autofilter_sheet("Lists", vec![(0, font)]);
+    sheet.autofilter = Some(gridcraft_model::AutoFilter { range: RangeRef::new(at(0, 0), at(5, 2)), criteria: vec![(0, average)] });
+    wb.sheets.push(std::sync::Arc::new(sheet));
+    let (bytes, warnings) = crate::write_ods_report(&wb, &|_, _| String::new()).expect("written");
+    assert!(warnings.iter().any(|w| w.contains("average filters")), "{warnings:?}");
+    let (back, _) = read_ods(&bytes).expect("read");
+    assert!(sheet_named(&back, "Lists").autofilter.clone().expect("the AutoFilter").criteria.is_empty());
+}
+
+#[test]
+fn rows_hidden_by_a_filter_are_written_as_filtered_and_the_others_as_collapsed() {
+    // The filter covers rows 1 to 2 only: row 2 holds South, which the North-only filter hides.
+    let mut sheet = autofilter_sheet(
+        "Lists",
+        vec![(
+            0,
+            FilterCriterion::Values { values: vec!["North".into()], blanks: false, identities: Vec::new(), dates: Vec::new(), calendar_type: None },
+        )],
+    );
+    if let Some(af) = sheet.autofilter.as_mut() {
+        af.range = RangeRef::new(at(0, 0), at(2, 2));
+    }
+    // Row 4 is outside the filter, so it can only have been hidden by hand.
+    sheet.rows.insert(2, gridcraft_model::LineInfo { hidden: true, ..Default::default() });
+    sheet.rows.insert(4, gridcraft_model::LineInfo { hidden: true, ..Default::default() });
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(std::sync::Arc::new(sheet));
+    let bytes = write_ods(&wb).expect("written");
+    let content = part(&bytes, "content.xml");
+    assert!(content.contains(r#"table:visibility="filter""#), "the filtered row is marked");
+    assert!(content.contains(r#"table:visibility="collapse""#), "the row hidden by hand is marked");
+    let (back, _) = read_ods(&bytes).expect("read");
+    let lists = sheet_named(&back, "Lists");
+    assert!(lists.is_row_filtered(2), "the filtered row reads back as filtered");
+    assert!(!lists.is_row_filtered(4), "the row hidden by hand is not filtered");
+    assert!(lists.is_row_hidden(4), "and it stays hidden");
+}

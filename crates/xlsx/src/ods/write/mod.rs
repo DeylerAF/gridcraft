@@ -8,6 +8,7 @@
 
 mod chart;
 mod content;
+mod database;
 mod formula;
 mod numfmt;
 mod objects;
@@ -97,6 +98,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         body.push_str(&content::table(&mut ctx, index, sheet));
     }
     body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
+    body.push_str(&database::ranges(&mut ctx, wb));
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
     pkg.file("styles.xml", "text/xml", styles_xml().as_bytes());

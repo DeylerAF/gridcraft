@@ -284,7 +284,10 @@ fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, 
             attrs.push_str(&format!(" table:style-name=\"{name}\""));
         }
         if l.hidden {
-            attrs.push_str(" table:visibility=\"collapse\"");
+            // A row the sheet's filter hid says so, so the filter can show it again; any other is
+            // collapsed by hand.
+            let visibility = if sheet.is_row_filtered(row) { "filter" } else { "collapse" };
+            attrs.push_str(&format!(" table:visibility=\"{visibility}\""));
         }
         if let Some(style) = l.style {
             let name = ctx.autos.cell(ctx.wb, style, &mut ctx.losses);
@@ -567,7 +570,10 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
         (!sheet.cond_formats.is_empty(), "conditional formats"),
-        (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
+        (sheet.tables.iter().any(|t| !t.style.is_empty()), "table styles"),
+        (sheet.tables.iter().any(|t| t.banded_rows || t.banded_cols || t.first_col || t.last_col), "table style options"),
+        (sheet.tables.iter().any(|t| t.columns.iter().any(|c| c.formula.is_some())), "calculated table columns"),
+        (sheet.tables.iter().any(|t| t.table_type.is_some() || t.connection_id.is_some() || t.query_table.is_some()), "XML-mapped and query tables"),
         (sheet.print != PrintSettings::default(), "print settings"),
         (view_options_set(sheet), "sheet view options"),
     ];
