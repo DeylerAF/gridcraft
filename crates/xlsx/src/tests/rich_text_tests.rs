@@ -107,14 +107,31 @@ fn a_string_without_a_run_with_rpr_is_plain() -> Result<(), Box<dyn std::error::
 }
 
 #[test]
-fn an_escape_split_by_a_run_boundary_keeps_the_text_and_drops_the_formats() -> Result<(), Box<dyn std::error::Error>> {
-    // The escape `_x0041_` spans two runs: the text reads it as `A`, the runs cannot, so the cell
-    // keeps its text plain.
-    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>x_x00</t></r><r><t>41_</t></r></si></sst>"#;
+fn an_escape_split_by_a_run_boundary_is_read_as_each_run_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+    // `_x0041_` split as `_x00` | `41_` is not an escape: each `<t>` is read on its own, so the text
+    // is `_x0041_` (as LibreOffice reads it), the runs keep their formats and join to that text.
+    // A surrogate escape split the same way is not joined either.
+    let cases = [("_x00", "41_", "_x0041_"), ("_xD83D_", "_xDE00_", "_xD83D__xDE00_")];
+    for (first, second, text) in cases {
+        let sst = format!(
+            r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>{first}</t></r><r><t>{second}</t></r></si></sst>"#
+        );
+        let (wb, _) = read_xlsx(&package(RICH_BODY, &sst))?;
+        let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+        assert_eq!(cell.value, Value::text(text), "{first} | {second}");
+        let runs = cell.rich_runs().ok_or("no runs")?;
+        assert_eq!(bold_of_runs(runs), vec![(first.to_string(), true), (second.to_string(), false)], "{first} | {second}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_plain_string_split_by_a_run_boundary_is_read_as_each_run_reads_it() -> Result<(), Box<dyn std::error::Error>> {
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><t>_x00</t></r><r><t>41_</t></r></si></sst>"#;
     let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
     let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
-    assert_eq!(cell.value, Value::text("xA"));
-    assert!(cell.rich_runs().is_none());
+    assert_eq!(cell.value, Value::text("_x0041_"));
+    assert!(cell.rich.is_none());
     Ok(())
 }
 

@@ -50,8 +50,8 @@ fn joined_to(runs: Vec<RichRun>, text: &str) -> Option<Arc<RichText>> {
 }
 
 /// The `<r>` runs of a rich text, for the body of a shared string item. `None` when the runs would
-/// not read back as the same text: each run must read as its own text, and the runs as the whole
-/// text, which is how the file is read.
+/// not read back as the same text: each run must read as its own text (the reader's reading), and
+/// the runs as one joined text too, so a reader that decodes the whole item reads the same text.
 pub(crate) fn runs_xml(rich: &RichText) -> Option<String> {
     let text: Vec<char> = rich.runs.iter().flat_map(|r| r.text.chars()).collect();
     let mut out = String::new();

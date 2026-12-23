@@ -97,32 +97,23 @@ impl El {
 
 /// Text of a SpreadsheetML string item (`<si>`, `<is>`, comment `<text>`): `<t>` and rich text
 /// runs `<r><t>`, phonetic runs ignored (read them with [`phonetic_data`] instead — they are hints,
-/// not part of the text). Decodes `_xHHHH_` escapes.
+/// not part of the text). Decodes `_xHHHH_` escapes, each `<t>` on its own: an escape that a run
+/// boundary splits is not one, as LibreOffice reads it, and the runs read the same way, so the text
+/// is the runs' text.
 pub fn rich_text(e: &El) -> String {
     let mut s = String::new();
-    let mut decoded: Option<String> = None;
     for c in &e.children {
-        if c.text_gap_before {
-            decoded.get_or_insert_with(String::new).push_str(&decode_xstring(&s));
-            s.clear();
-        }
         match c.name.as_str() {
-            "t" => s.push_str(&c.text),
+            "t" => s.push_str(&decode_xstring(&c.text)),
             "r" => {
                 for t in c.kids("t") {
-                    s.push_str(&t.text);
+                    s.push_str(&decode_xstring(&t.text));
                 }
             }
             _ => {}
         }
     }
-    match decoded {
-        Some(mut result) => {
-            result.push_str(&decode_xstring(&s));
-            result
-        }
-        None => decode_xstring(&s),
-    }
+    s
 }
 
 /// The phonetic (furigana) data of a string item: its `<rPh>` runs in document order, and its
@@ -1227,12 +1218,15 @@ mod tests {
     }
 
     #[test]
-    fn rich_text_decodes_surrogates_only_within_the_same_stretch() {
+    fn rich_text_reads_each_element_on_its_own() {
+        // A surrogate pair split by a run boundary is two escapes, not one character, and a pair
+        // within one element is one character; a dropped part changes nothing.
         let run = |text: &str| El { name: "r".into(), children: vec![El { name: "t".into(), text: text.into(), ..El::default() }], ..El::default() };
         let mut si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
-        assert_eq!(rich_text(&si), "😀");
+        assert_eq!(rich_text(&si), "_xD83D__xDE00_");
         si.children[1].text_gap_before = true;
         assert_eq!(rich_text(&si), "_xD83D__xDE00_");
+        assert_eq!(rich_text(&El { children: vec![run("_xD83D__xDE00_")], ..El::default() }), "😀");
     }
 
     #[test]
