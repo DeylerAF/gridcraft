@@ -1478,6 +1478,33 @@ fn a_data_bar_copied_to_the_next_column_joins_its_rule() {
 }
 
 #[test]
+fn skip_blanks_with_no_conditional_format_is_not_limited_by_the_populated_cells() {
+    // 3000 populated cells tiled 2700 times make 8.1 million pieces, over the cap, but no rule is
+    // copied or cut, so nothing needs them.
+    let mut s = cf_book();
+    for row in 1..=3000 {
+        s.execute("cell.set", json!({"cell": format!("A{row}"), "input": "1"})).unwrap();
+    }
+    let src: gridcraft_model::Sheet = s.doc().unwrap().wb.sheet(0).unwrap().clone();
+    let no_rows = std::collections::BTreeSet::new();
+    let plan = paste_special::CondCopy {
+        src: RangeRef::parse("A1:A3000").unwrap(),
+        anchor: CellRef::new(0, 2),
+        rows: 0..=0,
+        cols: 0..=2699,
+        area: RangeRef::new(CellRef::new(0, 2), CellRef::new(2999, 2701)),
+        transpose: false,
+        same_sheet: true,
+        skip_rows: &no_rows,
+        skip_blanks: Some(&src),
+    };
+    let d = s.doc_mut().unwrap();
+    let copied = crate::cmd::commit(d, |cx| paste_special::copy_cond_formats(cx, 0, &src.cond_formats, &plan));
+    assert!(!copied.unwrap());
+    assert!(cf_rules(&s, 0).is_empty());
+}
+
+#[test]
 fn the_format_painter_brings_the_rule_of_the_painted_cells() {
     let mut s = cf_book();
     expression_rule(&mut s, "A1:A2", "=A1>0");

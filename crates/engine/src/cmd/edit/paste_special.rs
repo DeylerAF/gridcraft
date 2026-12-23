@@ -826,12 +826,16 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
             (!parts.is_empty()).then_some((cf, parts))
         })
         .collect();
+    let dest_has_rules =
+        cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.intersection(&plan.area).is_some())));
+    // The populated cells are scanned only when a rule is copied or cut: a paste of a large block
+    // without conditional formats is not limited by its size.
     let keep = match plan.skip_blanks {
-        Some(src_sheet) => Some(
+        Some(src_sheet) if !sources.is_empty() || dest_has_rules => Some(
             populated_runs(src_sheet, plan.src, plan.transpose, plan.anchor, plan.rows.clone(), plan.cols.clone(), plan.skip_rows)
                 .ok_or_else(|| EngineError::Other(TOO_MANY_CF_AREAS.into()))?,
         ),
-        None => None,
+        _ => None,
     };
     let parts_total = sources.iter().map(|(_, parts)| parts.len() as u64).sum::<u64>();
     let keep_len = keep.as_ref().map_or(1, |k| k.len().max(1) as u64);
@@ -854,8 +858,6 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
         return Err(EngineError::Other(TOO_MANY_CF_AREAS.into()));
     }
     let formulas = copies.iter().any(|c| !c.rule.formulas().is_empty());
-    let dest_has_rules =
-        cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.intersection(&plan.area).is_some())));
     let cut: Vec<RangeRef> = match &keep {
         Some(_) if !dest_has_rules => Vec::new(),
         Some(keep) => {
