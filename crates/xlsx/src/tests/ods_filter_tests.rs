@@ -506,3 +506,26 @@ fn rows_hidden_by_a_filter_are_written_as_filtered_and_the_others_as_collapsed()
     assert!(!lists.is_row_filtered(4), "the row hidden by hand is not filtered");
     assert!(lists.is_row_hidden(4), "and it stays hidden");
 }
+
+#[test]
+fn a_million_set_items_and_groups_nested_deeply_are_bounded_and_left_out() {
+    let items: String = (0..1_000_000).map(|i| format!(r#"<table:filter-set-item table:value="v{i}"/>"#)).collect();
+    let million = format!(
+        r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter><table:filter-or><table:filter-condition table:value="v0" table:operator="=" table:field-number="0">{items}</table:filter-condition></table:filter-or></table:filter></table:database-range></table:database-ranges>"#
+    );
+    let (wb, warnings) = read(&lo_sheets(), &million);
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert!(lists.criteria.is_empty(), "a million items are left out");
+    assert!(warnings.iter().any(|w| w.contains("database ranges")));
+
+    let depth = 60;
+    let open: String = "<table:filter-and>".repeat(depth);
+    let close: String = "</table:filter-and>".repeat(depth);
+    let deep = format!(
+        r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="true"><table:filter>{open}<table:filter-condition table:value="North" table:operator="=" table:field-number="0"/>{close}</table:filter></table:database-range></table:database-ranges>"#
+    );
+    let (wb, warnings) = read(&lo_sheets(), &deep);
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert!(lists.criteria.is_empty(), "groups nested past one level are not read");
+    assert!(!warnings.is_empty());
+}
