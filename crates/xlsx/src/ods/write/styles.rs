@@ -8,6 +8,7 @@ use gridcraft_model::{Alignment, BorderLine, BorderStyle, Color, Font, HAlign, P
 
 use super::Losses;
 use super::numfmt::{self, DataStyle, ValueKind};
+use crate::ods::styles::MAX_INDENT;
 
 /// The automatic styles written into `content.xml`, and what they refer to.
 #[derive(Default)]
@@ -102,6 +103,11 @@ fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -
     let mut para = String::new();
     if let Some(h) = align_h(style.align.h) {
         para.push_str(&format!(" fo:text-align=\"{h}\""));
+    }
+    if style.align.indent > 0 {
+        // The indent level as the paragraph's left margin (LibreOffice's step of 0.1042 inch).
+        let level = f64::from(style.align.indent.min(MAX_INDENT));
+        para.push_str(&format!(" fo:margin-left=\"{:.4}in\"", level * 0.10417));
     }
     let mut cell = fill_props(style, losses);
     cell.push_str(&borders(&style.borders));

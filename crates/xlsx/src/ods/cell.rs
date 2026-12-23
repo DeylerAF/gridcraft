@@ -55,6 +55,8 @@ pub(super) struct RowCx<'c> {
     pub(super) budget: &'c mut Budget,
     /// The default cell style of each column (its start, its end and the style), by start.
     pub(super) col_defaults: &'c BTreeMap<u32, (u32, String)>,
+    /// The default cell style of the row, when its `table:table-row` states one.
+    pub(super) row_default: Option<&'c str>,
 }
 
 /// One cell of a row, at its column, with its spans. `cell` is `None` for a merged cell with no
@@ -236,11 +238,14 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
         return Err(IoError::TooLarge(format!("the spreadsheet's text is longer than {} bytes", MAX_TEXT)));
     }
     let has_content = raw.is_some() || !text.is_empty() || formula_text.is_some() || matches!(value_type, Some(t) if t != ValueType::Void);
-    if !has_content && own_style.is_none() {
+    let own = own_style.is_some();
+    if !has_content && !own {
         return Ok(None);
     }
     // A cell without a style of its own takes its column's default cell style.
-    let style_name = own_style.or_else(|| column_default(cx.col_defaults, col).map(str::to_string));
+    // The row's default comes before the column's: a row states its own style for its cells.
+    let style_name =
+        own_style.clone().or_else(|| cx.row_default.map(str::to_string)).or_else(|| column_default(cx.col_defaults, col).map(str::to_string));
     let src = craft_ods::Cell {
         value_type: value_type.map(to_ods),
         raw: raw.clone(),
@@ -257,6 +262,7 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
     };
     // craft-ods has no value for an error cell: its displayed text is the error code.
     let cached = match value_type {
+        _ if !has_content => Some(Value::Empty),
         Some(ValueType::Error) => CellError::parse(text.trim()).map(Value::Error),
         _ => src.value().map(map_value),
     };
@@ -268,11 +274,14 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
             Cell { value: Value::Text(Arc::from(shown)), formula, style: StyleId::DEFAULT, py: None }
         }
     };
-    if matches!(cell.value, Value::Empty) && cell.formula.is_none() {
-        return Ok(None);
-    }
     let base = cx.styles.id(style_name.as_deref(), cx.wb);
     cell.style = typed_style(base, value_type, raw.as_deref(), cx.wb);
+    // A blank cell is kept only when it states a style of its own. A blank cell that states the
+    // default is dropped too: the cell store keeps no blank cell with the default style, so it
+    // cannot mask a row or column default (a limit of the model).
+    if matches!(cell.value, Value::Empty) && cell.formula.is_none() && (!own || cell.style == StyleId::DEFAULT) {
+        return Ok(None);
+    }
     Ok(Some(cell))
 }
 

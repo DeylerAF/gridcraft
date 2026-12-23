@@ -264,9 +264,16 @@ fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, 
         if l.hidden {
             attrs.push_str(" table:visibility=\"collapse\"");
         }
+        if let Some(style) = l.style {
+            let name = ctx.autos.cell(ctx.wb, style, &mut ctx.losses);
+            attrs.push_str(&format!(" table:default-cell-style-name=\"{}\"", esc_attr(&name)));
+        }
     }
+    // Cells of a row with a default style name their own style even when it is the default, so
+    // they do not take the row's.
+    let row_default = line.is_some_and(|l| l.style.is_some());
     let cells = match slots {
-        Some(slots) => row_cells(ctx, sheet, row, slots),
+        Some(slots) => row_cells(ctx, sheet, row, slots, row_default),
         None => String::new(),
     };
     if cells.is_empty() { format!("<table:table-row{attrs}/>") } else { format!("<table:table-row{attrs}>{cells}</table:table-row>") }
@@ -274,13 +281,13 @@ fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, 
 
 /// The cells of one row in column order: blank gaps, then each position, with a run of identical
 /// plain cells written once with a repeat count.
-fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: &BTreeMap<u32, Slot<'_>>) -> String {
+fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: &BTreeMap<u32, Slot<'_>>, row_default: bool) -> String {
     let wb = ctx.wb;
     // Each position is rendered once, so what it reports to the losses is counted once.
     let rendered: Vec<(u32, String, bool)> = slots
         .iter()
         .map(|(&col, &slot)| {
-            let (xml, plain) = slot_xml(ctx, wb, sheet, CellRef::new(row, col), slot, col);
+            let (xml, plain) = slot_xml(ctx, wb, sheet, CellRef::new(row, col), slot, col, row_default);
             (col, xml, plain)
         })
         .collect();
@@ -319,11 +326,11 @@ fn with_repeat(xml: &str, repeat: u32) -> String {
 }
 
 /// The XML of one position, and whether it may repeat (a plain cell, or a covered one).
-fn slot_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, col: u32) -> (String, bool) {
+fn slot_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, col: u32, row_default: bool) -> (String, bool) {
     match slot {
         Slot::Covered => ("<table:covered-table-cell/>".into(), true),
         Slot::Cell { cell, rows, cols } => {
-            let col_default = sheet.cols.get(&col).and_then(|l| l.style).is_some();
+            let col_default = row_default || sheet.cols.get(&col).and_then(|l| l.style).is_some();
             cell_xml(ctx, wb, sheet, addr, cell, (rows, cols), col_default)
         }
     }

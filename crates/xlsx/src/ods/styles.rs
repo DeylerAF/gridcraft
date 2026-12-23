@@ -213,9 +213,22 @@ fn alignment(props: &Properties) -> Alignment {
         wrap: props.get(CELL_PROPS, "fo:wrap-option") == Some("wrap"),
         shrink: props.get(CELL_PROPS, "style:shrink-to-fit") == Some("true"),
         rotation,
+        indent: indent(props.get(PARA, "fo:margin-left")),
         ..Alignment::default()
     }
 }
+
+/// The indent level of a cell: its paragraph's left margin, in steps of one level (`0.1042in`, as
+/// LibreOffice writes one). An unreadable or negative margin is no indent.
+pub(super) fn indent(margin: Option<&str>) -> u8 {
+    let Some(pt) = margin.and_then(units::length_pt).filter(|pt| pt.is_finite() && *pt > 0.0) else { return 0 };
+    (pt / INDENT_PT).round().min(f64::from(MAX_INDENT)) as u8
+}
+
+/// One indent level, in points: LibreOffice's 0.1042 inch.
+pub(super) const INDENT_PT: f64 = 0.10417 * 72.0;
+/// The most indent levels a cell keeps (Excel's limit).
+pub(super) const MAX_INDENT: u8 = 15;
 
 /// Cell protection, as the file states it. The attribute name is not verified against a
 /// LibreOffice file yet; without it the model's default (locked, not hidden) stands.

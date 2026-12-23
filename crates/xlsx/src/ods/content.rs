@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craft_xml::{Canonical, Doctype, El, Event, Node, Options as XmlOptions};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, Sheet, Workbook};
+use gridcraft_model::{Cell, Sheet, StyleId, Workbook};
 
 use super::MAX_LINES;
 use super::cell::extra_text;
@@ -233,7 +233,7 @@ impl<'a> Reader<'a> {
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.col;
         let end = first.saturating_add(repeat).min(MAX_COLS);
-        if let Some(info) = line_info(size, size.is_some(), hidden, 0) {
+        if let Some(info) = line_info(size, size.is_some(), hidden, 0, None) {
             store_lines(&mut state.sheet.cols, first..end, &info, &mut self.budget, &mut self.counts);
         }
         if let Some(name) = default_style {
@@ -251,7 +251,10 @@ impl<'a> Reader<'a> {
         let (size, custom) = self.styles.row_height(attr(el, "table:style-name")?);
         let hidden = matches!(attr(el, "table:visibility")?, Some("collapse" | "filter")) || self.row_groups.iter().any(|shown| !shown);
         let outline = self.row_groups.len().min(7) as u8;
-        let info = line_info(size, custom, hidden, outline);
+        // A row that states a default cell style (`table:default-cell-style-name`) keeps it.
+        let row_default = attr(el, "table:default-cell-style-name")?;
+        let row_style = row_default.map(|name| self.styles.id(Some(name), &mut self.wb.styles)).filter(|id| *id != StyleId::DEFAULT);
+        let info = line_info(size, custom, hidden, outline, row_style);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
         let end = first.saturating_add(repeat);
@@ -263,6 +266,7 @@ impl<'a> Reader<'a> {
                 counts: &mut self.counts,
                 budget: &mut self.budget,
                 col_defaults: &state.col_defaults,
+                row_default,
             };
             row_pieces(el, &mut cx)?
         };
@@ -290,8 +294,16 @@ impl<'a> Reader<'a> {
 
 /// The line of a row or column, when it differs from the default: a size, a hidden line, or an
 /// outline level. `None` for the default line, which is not stored.
-fn line_info(size: Option<f32>, custom: bool, hidden: bool, outline: u8) -> Option<LineInfo> {
-    (size.is_some() || hidden || outline > 0).then_some(LineInfo { size, xlsx_width: None, hidden, outline, collapsed: false, style: None, custom })
+fn line_info(size: Option<f32>, custom: bool, hidden: bool, outline: u8, style: Option<StyleId>) -> Option<LineInfo> {
+    (size.is_some() || hidden || outline > 0 || style.is_some()).then_some(LineInfo {
+        size,
+        xlsx_width: None,
+        hidden,
+        outline,
+        collapsed: false,
+        style,
+        custom,
+    })
 }
 
 /// Stores `info` for each line of `range`, within the read's line limit. Past the limit the
