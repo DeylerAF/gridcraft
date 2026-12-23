@@ -11319,6 +11319,24 @@ fn a_path_gradient_css_cannot_copy_faithfully_is_copied_as_its_solid_colour() {
     assert!(html.contains("background:#FF0000;") && !html.contains("gradient"), "{html}");
 }
 
+/// Stops 0.5 and 0.50002 with the inner span at 0.2 to 0.8 put print's breakpoints 0.000004 apart, at
+/// 0.099996 and 0.1, and the copy must keep them apart: the written percentages must be in order and
+/// distinct, so the copy draws the same ramp print does.
+#[test]
+fn a_path_gradient_breakpoints_a_hair_apart_stay_apart_in_the_copy() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "path"})).unwrap();
+    let insets = json!({"left": 0, "right": 0, "top": 0.2, "bottom": 0.2});
+    let stops = json!([[0, "#FF0000"], [0.5, "#00FF00"], [0.50002, "#0000FF"], [1, "#000000"]]);
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": stops, "path": insets})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    let gradient = html.split("linear-gradient(").nth(1).and_then(|g| g.split(");").next()).expect("a copied gradient");
+    let percents: Vec<f64> =
+        gradient.split(',').skip(1).map(|stop| stop.rsplit(' ').next().unwrap().trim_end_matches('%').parse().unwrap()).collect();
+    assert!(percents.len() >= 2 && percents.windows(2).all(|w| w[0] < w[1]), "{gradient}");
+}
+
 /// A session whose A1 holds a gradient with an automatic first stop. A file can hold one, while the
 /// commands refuse it, so the test writes the style with the model.
 fn session_with_an_automatic_first_stop() -> Session {

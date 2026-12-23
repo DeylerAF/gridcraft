@@ -1049,9 +1049,12 @@ fn css_list(list: &[(f64, [u8; 3])]) -> String {
     list.iter().map(|&(position, [r, gr, b])| format!("#{r:02X}{gr:02X}{b:02X} {}%", css_number(position * 100.0))).collect::<Vec<_>>().join(",")
 }
 
-/// A CSS number with at most three decimals and no trailing zeros.
+/// A CSS number with at most eight decimals and no trailing zeros. A breakpoint of print is one product and
+/// one sum of fractions of 1/100 000 of the cell, so it is a multiple of 1e-10, which is 1e-8 of a percent.
+/// At three decimals two breakpoints 0.000004 apart were written as one percentage, and the copy drew a hard
+/// step where print ramps.
 fn css_number(v: f64) -> String {
-    let s = format!("{v:.3}");
+    let s = format!("{v:.8}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
