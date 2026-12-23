@@ -8,7 +8,7 @@
 
 use egui::epaint::PathShape;
 use egui::{Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use gridcraft_engine::model::{CheckState, ControlKind, FormControl, ObjKind, ObjRef, Sheet};
+use gridcraft_engine::model::{CheckState, ControlKind, FormControl, ListSelection, ObjKind, ObjRef, Sheet};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -131,7 +131,29 @@ pub fn value_at(r: Rect, c: &FormControl, z: f32, p: Pos2, grab: f32) -> f64 {
 }
 
 /// Paints control `c` in `r`, in the sheet's control colours.
-pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look) {
+/// The item a drop-down shows: its value is the 1-based position of the chosen item, 0 for none.
+fn chosen_item<'a>(c: &FormControl, items: &'a [String]) -> Option<&'a str> {
+    let i = (c.value as usize).checked_sub(1)?;
+    items.get(i).map(String::as_str)
+}
+
+/// The rows of a list box, each with whether it is chosen: a single choice's position is the value,
+/// and a list with several choices chooses the positions in `selected`.
+fn list_rows<'a>(c: &FormControl, items: &'a [String]) -> Vec<(&'a str, bool)> {
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let pos = i as u32 + 1;
+            let on = c.selected.contains(&pos) || (c.selection == ListSelection::Single && c.value == pos);
+            (text.as_str(), on)
+        })
+        .collect()
+}
+
+/// Draws control `c` in `r` at zoom `z`. `items` are a drop-down's or list box's items, as the
+/// engine lists them (empty for the other kinds).
+pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look, items: &[String]) {
     let t = Tokens::get(p.ctx());
     let border = Stroke::new(1.0, t.sheet_control_border);
     let bg = |part: Part| {
@@ -229,10 +251,33 @@ pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look) {
             clip.rect_filled(r, 2.0 * z, t.sheet_control_bg);
             clip.rect_stroke(r, 2.0 * z, border, StrokeKind::Inside);
             if c.kind == ControlKind::DropDown {
+                // The chosen item fills the field left of the arrow button, as the print draws it.
+                let bw = r.height().min(r.width() / 2.0).max(0.0);
+                let field = Rect::from_min_max(r.min, pos2((r.right() - bw).max(r.left()), r.bottom()));
+                if let Some(text) = chosen_item(c, items) {
+                    let g = clip.layout(text.to_string(), theme::ui_font(12.0 * z), t.sheet_control_text, (field.width() - 6.0 * z).max(1.0));
+                    let at = pos2(field.left() + 3.0 * z, field.center().y - g.size().y / 2.0);
+                    clip.with_clip_rect(field.intersect(clip.clip_rect())).galley(at, g, t.sheet_control_text);
+                }
                 let m = pos2(r.right() - 9.0 * z, r.center().y);
                 let s = (r.height() * 0.25).max(2.0);
                 let arrow = vec![pos2(m.x - s, m.y - s * 0.5), pos2(m.x + s, m.y - s * 0.5), pos2(m.x, m.y + s * 0.5)];
                 clip.add(PathShape::convex_polygon(arrow, t.sheet_control_text, Stroke::NONE));
+            } else {
+                // The rows that fit, the chosen ones inverted, as the print draws them.
+                let pad = 2.0 * z;
+                let row = 15.0 * z;
+                let fit = ((r.height() - 2.0 * pad) / row).floor().max(0.0) as usize;
+                for (i, (text, on)) in list_rows(c, items).into_iter().take(fit).enumerate() {
+                    let rr = Rect::from_min_size(pos2(r.left() + pad, r.top() + pad + i as f32 * row), vec2((r.width() - 2.0 * pad).max(0.0), row));
+                    if on {
+                        clip.rect_filled(rr, 0.0, t.sheet_fill);
+                    }
+                    let ink = if on { t.sheet_control_bg } else { t.sheet_control_text };
+                    let g = clip.layout(text.to_string(), theme::ui_font(12.0 * z), ink, (rr.width() - 4.0 * z).max(1.0));
+                    let at = pos2(rr.left() + 2.0 * z, rr.center().y - g.size().y / 2.0);
+                    clip.with_clip_rect(rr.intersect(clip.clip_rect())).galley(at, g, ink);
+                }
             }
         }
         ControlKind::GroupBox => {
@@ -523,6 +568,22 @@ mod tests {
         let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 18.0));
         assert_eq!(part_at(wide, &c, 1.0, pos2(35.0, 9.0)), Some(Part::Up));
         assert_eq!(part_at(wide, &c, 1.0, pos2(5.0, 9.0)), Some(Part::Down));
+    }
+
+    #[test]
+    fn a_drop_down_shows_its_chosen_item_and_a_list_box_its_rows() {
+        let items: Vec<String> = ["apple", "pear", "fig"].iter().map(|s| s.to_string()).collect();
+        let mut dd = FormControl { kind: ControlKind::DropDown, value: 2, ..Default::default() };
+        assert_eq!(chosen_item(&dd, &items), Some("pear"));
+        dd.value = 0;
+        assert_eq!(chosen_item(&dd, &items), None, "no choice shows nothing");
+        dd.value = 9;
+        assert_eq!(chosen_item(&dd, &items), None, "a position past the items shows nothing");
+        let mut lb = FormControl { kind: ControlKind::ListBox, selection: ListSelection::Single, value: 3, ..Default::default() };
+        assert_eq!(list_rows(&lb, &items), vec![("apple", false), ("pear", false), ("fig", true)]);
+        lb.selection = ListSelection::Multi;
+        lb.selected = vec![1, 2];
+        assert_eq!(list_rows(&lb, &items), vec![("apple", true), ("pear", true), ("fig", false)]);
     }
 
     #[test]

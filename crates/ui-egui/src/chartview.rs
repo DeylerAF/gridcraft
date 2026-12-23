@@ -443,7 +443,14 @@ pub(crate) fn paint_objects(app: &SheetApp, p: &Painter, geo: &Geo, wb: &Arc<Wor
             continue;
         }
         let start = p.add(egui::Shape::Noop);
-        crate::form_controls::paint(p, r, c, geo.z, crate::form_controls::look(app, geo, c, r, hover));
+        // A drop-down's chosen item and a list box's rows are drawn from the items.
+        let items = match c.kind {
+            gridcraft_engine::model::ControlKind::DropDown | gridcraft_engine::model::ControlKind::ListBox => {
+                gridcraft_engine::cmd::controls::items(wb, si, c)
+            }
+            _ => Vec::new(),
+        };
+        crate::form_controls::paint(p, r, c, geo.z, crate::form_controls::look(app, geo, c, r, hover), &items);
         done(start, r);
     }
     // The selected object's frame and handles go over every object, and move with it on a
