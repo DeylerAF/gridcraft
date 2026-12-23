@@ -135,7 +135,6 @@ fn what_the_file_cannot_hold_of_the_window_and_the_workbook_is_named() {
         "the width of the sheet tab bar",
         "the R1C1 reference style",
         "automatic calculation except data tables",
-        "the protection of the workbook's structure",
         "custom document properties",
         "the page layout and page break preview views",
     ] {

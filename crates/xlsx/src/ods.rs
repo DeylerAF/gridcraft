@@ -96,6 +96,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     let content = package.read("content.xml").map_err(map_odf)?.ok_or_else(|| IoError::Format("the ODS package has no content.xml".into()))?;
 
     let scan = content::scan(&content)?;
+    let protected = scan.protected;
     let ods_names = scan.names;
     if ods_names.is_empty() {
         return Err(IoError::Format("ODS contains no worksheets".into()));
@@ -122,6 +123,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         report.warn("settings.xml could not be read; the views of the sheets were left out.");
     }
     wb.view = global.workbook_view();
+    wb.protected_structure = protected;
     if let Some(mode) = global.calc_mode() {
         wb.calc.mode = mode;
     }

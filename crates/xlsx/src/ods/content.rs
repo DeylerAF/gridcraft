@@ -604,6 +604,9 @@ fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &m
 /// declarations and automatic styles, which the cell styles need before any row is read.
 pub(super) struct Scan {
     pub(super) names: Vec<String>,
+    /// Whether the document's structure is protected: LibreOffice states it as
+    /// `table:structure-protected="true"` on `office:spreadsheet`.
+    pub(super) protected: bool,
     /// An `office:document-content` holding only the font declarations and automatic styles.
     pub(super) styles: El,
 }
@@ -616,7 +619,7 @@ pub(super) fn scan(content: &[u8]) -> Result<Scan, IoError> {
     let mut events = xml.events(&text);
     let mut stack: Vec<String> = Vec::new();
     let mut capture: Option<Capture> = None;
-    let mut found = Scan { names: Vec::new(), styles: El::new("office:document-content") };
+    let mut found = Scan { names: Vec::new(), protected: false, styles: El::new("office:document-content") };
     while let Some(event) = events.next().map_err(xml_error)? {
         match event {
             Event::Start { name, attrs } => {
@@ -627,6 +630,8 @@ pub(super) fn scan(content: &[u8]) -> Result<Scan, IoError> {
                     if name == "table:table" && parent == Some("office:spreadsheet") {
                         let sheet = attrs.iter().find(|(k, _)| k == "table:name").map(|(_, v)| v.clone()).unwrap_or_default();
                         found.names.push(sheet);
+                    } else if name == "office:spreadsheet" {
+                        found.protected = attrs.iter().any(|(k, v)| k == "table:structure-protected" && v == "true");
                     } else if matches!(name.as_str(), "office:font-face-decls" | "office:automatic-styles")
                         && parent == Some("office:document-content")
                     {

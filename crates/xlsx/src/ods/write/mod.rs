@@ -139,11 +139,13 @@ fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
     let fonts: String = ctx.autos.fonts.iter().map(|f| font_face(f)).collect();
     // The arrow-head marker of a line lives with the automatic styles of the document.
     let autos = ctx.autos.xml() + &objects::marker_xml(&ctx.parts);
+    // LibreOffice states the structure protection on the spreadsheet element.
+    let protected = if ctx.wb.protected_structure { " table:structure-protected=\"true\"" } else { "" };
     format!(
         "{XML_DECL}<office:document-content{ns} office:version=\"1.3\"><office:scripts/>\
          <office:font-face-decls>{fonts}</office:font-face-decls>\
          <office:automatic-styles>{autos}</office:automatic-styles>\
-         <office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>",
+         <office:body><office:spreadsheet{protected}>{body}</office:spreadsheet></office:body></office:document-content>",
         ns = namespaces(),
         autos = autos,
     )
@@ -294,8 +296,9 @@ fn workbook_losses(wb: &Workbook, losses: &mut Losses) {
     if wb.calc.mode == CalcMode::AutomaticExceptTables {
         losses.features.insert("automatic calculation except data tables");
     }
-    if wb.protected_structure || wb.structure_password.is_some() {
-        losses.features.insert("the protection of the workbook's structure");
+    // The protection itself is written; only its password has no place in the file.
+    if wb.structure_password.is_some() {
+        losses.features.insert("the password of the workbook's structure protection");
     }
     if wb.props.custom_properties.is_some() {
         losses.features.insert("custom document properties");

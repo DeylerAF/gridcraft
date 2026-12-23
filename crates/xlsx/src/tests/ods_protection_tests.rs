@@ -137,3 +137,40 @@ fn libreoffice_keeps_the_sheet_operations_and_the_cell_protection() {
     let read = back.styles.get(back.sheets[0].cell(at(0)).unwrap().style).protection;
     assert_eq!(read, Protection { locked: false, hidden: true }, "LibreOffice keeps the formula hidden on an unlocked cell");
 }
+
+#[test]
+fn the_workbook_structure_protection_is_written_and_read_back() {
+    let mut wb = Workbook::new();
+    wb.protected_structure = true;
+    let (back, warnings) = round_trip(&wb);
+    assert!(back.protected_structure, "the structure protection reads back");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn a_structure_password_is_named_as_lost_and_the_protection_is_still_written() {
+    let mut wb = Workbook::new();
+    wb.protected_structure = true;
+    wb.structure_password = Some(gridcraft_model::PasswordHash::new_sha256_digest("secret"));
+    let (back, warnings) = round_trip(&wb);
+    assert!(back.protected_structure);
+    assert!(back.structure_password.is_none(), "the file has no place for the password");
+    assert!(warnings.iter().any(|w| w.contains("the password of the workbook's structure protection")), "{warnings:?}");
+}
+
+#[test]
+fn libreoffice_reads_the_structure_protection_the_writer_gives_it() {
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(|d| PathBuf::from(d).join("structure")) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to a directory to run the LibreOffice conversion");
+        return;
+    };
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(&scratch).expect("the scratch folder is made");
+    let mut wb = Workbook::new();
+    wb.protected_structure = true;
+    let written = scratch.join("structure.ods");
+    fs::write(&written, crate::write_ods(&wb).expect("the workbook is written")).expect("the ODS file is written");
+    let converted = soffice(&scratch, "ods", &written).expect("LibreOffice converts the file to ODS");
+    let (back, _) = read_ods(&fs::read(&converted).expect("the converted file")).expect("the converted file reads");
+    assert!(back.protected_structure, "LibreOffice keeps the structure protection");
+}
