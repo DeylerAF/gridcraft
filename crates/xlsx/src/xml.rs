@@ -116,22 +116,23 @@ pub(crate) fn t_elements(e: &El) -> Vec<&El> {
 /// The text of each raw `<t>` of a string item (`raws`, in document order), each decoded on its
 /// own, so an escape that a run boundary splits is not one. The exception is a surrogate pair:
 /// a `<t>` that ends with a high surrogate escape and the next one that starts with a low one make
-/// one character, which the first `<t>` holds (the second holds nothing). The result has one entry
-/// per `<t>`.
+/// one character, which the first `<t>` holds. The low escape is the only part of the next `<t>`
+/// that the first one takes: the text after it is that `<t>`'s own, decoded with it, so its format
+/// does not move. The result has one entry per `<t>`.
 pub(crate) fn decode_each_t(raws: &[&str]) -> Vec<String> {
     let mut out = Vec::with_capacity(raws.len());
-    let mut rest = raws;
-    while let Some((raw, tail)) = rest.split_first() {
-        match tail.first() {
-            Some(next) if ends_with_high_surrogate(raw) && starts_with_low_surrogate(next) => {
-                out.push(decode_xstring(&format!("{raw}{next}")));
-                out.push(String::new());
-                rest = tail.get(1..).unwrap_or_default();
+    // The text of the current `<t>` when the `<t>` before it took the low escape: the rest of it.
+    let mut rest: Option<&str> = None;
+    for (k, raw) in raws.iter().enumerate() {
+        let own: &str = rest.take().unwrap_or(*raw);
+        match raws.get(k + 1).copied() {
+            Some(next) if ends_with_high_surrogate(own) && starts_with_low_surrogate(next) => {
+                // The low escape is seven ASCII bytes, so the split is on a character boundary.
+                let low = next.get(..7).unwrap_or_default();
+                out.push(decode_xstring(&format!("{own}{low}")));
+                rest = Some(next.get(7..).unwrap_or_default());
             }
-            _ => {
-                out.push(decode_xstring(raw));
-                rest = tail;
-            }
+            _ => out.push(decode_xstring(own)),
         }
     }
     out

@@ -147,6 +147,31 @@ fn a_surrogate_pair_split_by_a_run_boundary_is_one_character_in_the_first_run() 
 }
 
 #[test]
+fn the_text_after_a_split_surrogate_pairs_low_half_keeps_its_own_run() -> Result<(), Box<dyn std::error::Error>> {
+    // The second run starts with the low half, then plain text: the pair is the first run's, and
+    // the text after it stays the second run's (plain), not the first run's (bold).
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>_xD83D_</t></r><r><t>_xDE00_abc</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("😀abc"));
+    assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), vec![("😀".to_string(), true), ("abc".to_string(), false)]);
+    Ok(())
+}
+
+#[test]
+fn a_surrogate_pair_split_again_after_a_low_half_keeps_each_run_its_own_text() -> Result<(), Box<dyn std::error::Error>> {
+    // The second run's rest ends with a high half that the third run's low half completes: each
+    // pair belongs to the run that holds its high half, and the runs keep their formats.
+    let sst = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><si><r><rPr><b/></rPr><t>x_xD83D_</t></r><r><t>_xDE00_y_xD83D_</t></r><r><rPr><b/></rPr><t>_xDE00_z</t></r></si></sst>"#;
+    let (wb, _) = read_xlsx(&package(RICH_BODY, sst))?;
+    let cell = wb.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(cell.value, Value::text("x😀y😀z"));
+    let want = vec![("x😀".to_string(), true), ("y😀".to_string(), false), ("z".to_string(), true)];
+    assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), want);
+    Ok(())
+}
+
+#[test]
 fn inline_split_escapes_and_surrogate_pairs_are_read_as_shared_strings_are() -> Result<(), Box<dyn std::error::Error>> {
     // Craft joins an inline string's `<t>` elements before it decodes them; these items are read again
     // from their own elements. The direct `<t>` of an item with runs is read too.
