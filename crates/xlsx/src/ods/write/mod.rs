@@ -58,8 +58,8 @@ pub(super) struct Losses {
     formulas: u64,
     /// Cell styles whose pattern fill is not solid; they keep the pattern's colour.
     fills: u64,
-    /// Characters XML 1.0 cannot hold, left out of the text.
-    dropped_chars: u64,
+    /// What cell text could not keep as it was (see `text::TextLosses`).
+    text: text::TextLosses,
 }
 
 /// The workbook as the bytes of an `.ods` file, showing each cell's plain value as its text.
@@ -257,8 +257,14 @@ fn warnings(losses: &Losses) -> Vec<String> {
     if losses.fills > 0 {
         out.push(format!("{} cell style(s) with a pattern fill are written with the pattern's colour only", losses.fills));
     }
-    if losses.dropped_chars > 0 {
-        out.push(format!("{} character(s) that XML cannot hold were left out of the text", losses.dropped_chars));
+    if losses.text.dropped > 0 {
+        out.push(format!("{} character(s) that XML cannot hold were left out of the text", losses.text.dropped));
+    }
+    if losses.text.carriage_returns > 0 {
+        out.push(format!(
+            "{} carriage return(s) in the text were written as line breaks; ODF cannot hold them, so they read back as line feeds",
+            losses.text.carriage_returns
+        ));
     }
     out
 }

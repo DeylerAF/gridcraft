@@ -3,23 +3,41 @@
 
 use craft_xml::{esc, esc_attr, is_xml_char};
 
+/// What writing cell text could not keep as it was.
+#[derive(Default)]
+pub(super) struct TextLosses {
+    /// Characters XML 1.0 cannot hold, left out of the text.
+    pub(super) dropped: u64,
+    /// Carriage returns, written as paragraph breaks: an ODF text cannot hold one (XML reads a literal
+    /// one as a line feed, and whitespace in `text:p` is collapsed), so they read back as line feeds.
+    pub(super) carriage_returns: u64,
+}
+
 /// Writes `text` as `text:p` paragraphs into `out`. With `link`, the first paragraph's text is
-/// wrapped in a `text:a` to that location. `dropped` counts the characters XML cannot hold.
-pub(super) fn paragraphs(out: &mut String, text: &str, link: Option<&str>, dropped: &mut u64) {
+/// wrapped in a `text:a` to that location. `losses` counts what the text could not keep.
+pub(super) fn paragraphs(out: &mut String, text: &str, link: Option<&str>, losses: &mut TextLosses) {
+    losses.carriage_returns += text.matches('\r').count() as u64;
     for (i, line) in lines(text).enumerate() {
         let wrap = if i == 0 { link } else { None };
         if let Some(href) = wrap {
             out.push_str(&format!("<text:p><text:a xlink:href=\"{}\">", esc_attr(href)));
-            runs(out, line, dropped);
+            runs(out, line, losses);
             out.push_str("</text:a></text:p>");
         } else if line.is_empty() {
             out.push_str("<text:p/>");
         } else {
             out.push_str("<text:p>");
-            runs(out, line, dropped);
+            runs(out, line, losses);
             out.push_str("</text:p>");
         }
     }
+}
+
+/// `text` as an attribute value. The characters XML 1.0 cannot hold are left out by the escape, so they are
+/// counted in `losses` here, as [`paragraphs`] counts them in text.
+pub(super) fn esc_attr_counted(text: &str, losses: &mut TextLosses) -> String {
+    losses.dropped += text.chars().filter(|c| !is_xml_char(*c)).count() as u64;
+    esc_attr(text)
 }
 
 /// The lines of `text`, split at `\n`, `\r\n` or a lone `\r`. Text with no line break is one line,
@@ -43,7 +61,7 @@ fn lines(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The runs of one line: escaped text, spaces as `text:s`, tabs as `text:tab`.
-fn runs(out: &mut String, line: &str, dropped: &mut u64) {
+fn runs(out: &mut String, line: &str, losses: &mut TextLosses) {
     let mut spaces = 0usize;
     for c in line.chars() {
         if c == ' ' {
@@ -53,7 +71,7 @@ fn runs(out: &mut String, line: &str, dropped: &mut u64) {
         flush_spaces(out, &mut spaces);
         match c {
             '\t' => out.push_str("<text:tab/>"),
-            c if !is_xml_char(c) => *dropped += 1,
+            c if !is_xml_char(c) => losses.dropped += 1,
             c => out.push_str(&esc(c.encode_utf8(&mut [0; 4]))),
         }
     }
@@ -74,11 +92,11 @@ fn flush_spaces(out: &mut String, spaces: &mut usize) {
 mod tests {
     use super::*;
 
-    fn para(text: &str, link: Option<&str>) -> (String, u64) {
+    fn para(text: &str, link: Option<&str>) -> (String, TextLosses) {
         let mut out = String::new();
-        let mut dropped = 0;
-        paragraphs(&mut out, text, link, &mut dropped);
-        (out, dropped)
+        let mut losses = TextLosses::default();
+        paragraphs(&mut out, text, link, &mut losses);
+        (out, losses)
     }
 
     #[test]
@@ -90,16 +108,16 @@ mod tests {
 
     #[test]
     fn markup_characters_are_escaped_and_spaces_and_tabs_are_runs() {
-        let (xml, dropped) = para("a<b>&c\t  d   e", None);
+        let (xml, losses) = para("a<b>&c\t  d   e", None);
         assert_eq!(xml, "<text:p>a&lt;b&gt;&amp;c<text:tab/> <text:s text:c=\"1\"/>d <text:s text:c=\"2\"/>e</text:p>");
-        assert_eq!(dropped, 0);
+        assert_eq!(losses.dropped, 0);
     }
 
     #[test]
     fn control_characters_xml_cannot_hold_are_left_out_and_counted() {
-        let (xml, dropped) = para("a\u{1}b", None);
+        let (xml, losses) = para("a\u{1}b", None);
         assert_eq!(xml, "<text:p>ab</text:p>");
-        assert_eq!(dropped, 1);
+        assert_eq!(losses.dropped, 1);
     }
 
     #[test]

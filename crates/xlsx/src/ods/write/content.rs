@@ -11,6 +11,7 @@ use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings
 use super::formula;
 use super::numfmt::ValueKind;
 use super::objects;
+use super::text::esc_attr_counted;
 use super::text::paragraphs;
 use super::validation;
 use super::{Ctx, Losses};
@@ -55,7 +56,8 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let mut out = String::new();
     let style = table_style(ctx, sheet);
     let protected = if sheet.protection.is_some() { " table:protected=\"true\"" } else { "" };
-    out.push_str(&format!("<table:table table:name=\"{}\"{}{}>", esc_attr(&sheet.name), style_attr(style.as_deref()), protected));
+    let name = esc_attr_counted(&sheet.name, &mut ctx.losses.text);
+    out.push_str(&format!("<table:table table:name=\"{}\"{}{}>", name, style_attr(style.as_deref()), protected));
     let names = named_expressions(ctx, wb, |n| n.scope == Some(index));
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
@@ -106,7 +108,8 @@ pub(super) fn named_expressions(ctx: &mut Ctx, wb: &Workbook, keep: impl Fn(&gri
         };
         match formula::formula_text(&expr) {
             Ok(text) => {
-                out.push_str(&format!("<table:named-expression table:name=\"{}\" table:expression=\"{}\"/>", esc_attr(&name.name), esc_attr(&text)))
+                let (n, t) = (esc_attr_counted(&name.name, &mut ctx.losses.text), esc_attr_counted(&text, &mut ctx.losses.text));
+                out.push_str(&format!("<table:named-expression table:name=\"{n}\" table:expression=\"{t}\"/>"))
             }
             Err(_) => {
                 ctx.losses.features.insert("names that have no OpenFormula spelling");
@@ -394,8 +397,11 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
     };
     let href = link.map(href);
     match (shown.is_empty(), &href) {
-        (true, Some(target)) => inner.push_str(&format!("<text:p><text:a xlink:href=\"{}\"/></text:p>", esc_attr(target))),
-        (false, _) => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.dropped_chars),
+        (true, Some(target)) => {
+            let target = esc_attr_counted(target, &mut ctx.losses.text);
+            inner.push_str(&format!("<text:p><text:a xlink:href=\"{target}\"/></text:p>"));
+        }
+        (false, _) => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.text),
         (true, None) => {}
     }
     let frames = objects::frames(ctx, sheet, addr);
@@ -428,7 +434,7 @@ fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, span: (u32, u32)) -> 
     };
     match formula::formula_text(expr) {
         Ok(text) => {
-            let mut attrs = format!(" table:formula=\"{}\"", esc_attr(&text));
+            let mut attrs = format!(" table:formula=\"{}\"", esc_attr_counted(&text, &mut ctx.losses.text));
             if f.array.is_some() {
                 attrs.push_str(&format!(" table:number-matrix-columns-spanned=\"{}\" table:number-matrix-rows-spanned=\"{}\"", span.1, span.0));
             }
@@ -450,7 +456,7 @@ fn value_attrs(ctx: &mut Ctx, wb: &Workbook, cell: &Cell, formula: bool) -> Stri
         Value::Number(n) if !n.is_finite() => error_attrs(),
         Value::Number(n) => number_attrs(ctx, wb, cell, *n),
         Value::Text(t) => {
-            let extra = if formula { format!(" office:string-value=\"{}\"", esc_attr(t)) } else { String::new() };
+            let extra = if formula { format!(" office:string-value=\"{}\"", esc_attr_counted(t, &mut ctx.losses.text)) } else { String::new() };
             format!(" office:value-type=\"string\"{extra}")
         }
         Value::Bool(b) => format!(" office:value-type=\"boolean\" office:boolean-value=\"{b}\""),
@@ -512,7 +518,7 @@ fn annotation(ctx: &mut Ctx, note: &Comment) -> String {
         ctx.losses.features.insert("threaded comments (written as notes)");
     }
     let mut text = String::new();
-    paragraphs(&mut text, &note.text, None, &mut ctx.losses.dropped_chars);
+    paragraphs(&mut text, &note.text, None, &mut ctx.losses.text);
     let shown = if note.visible { "true" } else { "false" };
     format!("<office:annotation office:display=\"{shown}\"><dc:creator>{}</dc:creator>{text}</office:annotation>", craft_xml::esc(&author))
 }

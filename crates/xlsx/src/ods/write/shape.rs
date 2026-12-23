@@ -26,7 +26,7 @@ pub(super) fn frame(ctx: &mut Ctx, shape: &Shape) -> String {
         return line(shape, &name, &style);
     }
     let mut text = String::new();
-    paragraphs(&mut text, &shape.text, None, &mut ctx.losses.dropped_chars);
+    paragraphs(&mut text, &shape.text, None, &mut ctx.losses.text);
     if text.is_empty() {
         text.push_str("<text:p/>");
     }

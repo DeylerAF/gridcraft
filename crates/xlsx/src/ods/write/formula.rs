@@ -8,6 +8,110 @@ use std::borrow::Cow;
 use gridcraft_core::CellRef;
 use gridcraft_formula::{Anchor, BinOp, Dialect, Expr, RefKind, Reference, SheetSel, UnOp};
 
+/// The Excel 2010+ functions LibreOffice reads only under the `COM.MICROSOFT.` prefix, which is how it
+/// writes them. A call with no arguments is `#NAME?` without the prefix and known with it (probed with
+/// LibreOffice 26.8 for every name of the XLSX future-function list). The other names of that list,
+/// such as `IFNA`, `BITAND` or `DAYS`, are known plain, and the prefix would break them.
+const MICROSOFT_FUNCTIONS: &[&str] = &[
+    "AGGREGATE",
+    "BETA.DIST",
+    "BETA.INV",
+    "BINOM.DIST",
+    "BINOM.INV",
+    "CEILING.MATH",
+    "CEILING.PRECISE",
+    "CHISQ.DIST",
+    "CHISQ.DIST.RT",
+    "CHISQ.INV",
+    "CHISQ.INV.RT",
+    "CHISQ.TEST",
+    "CHOOSECOLS",
+    "CHOOSEROWS",
+    "CONCAT",
+    "CONFIDENCE.NORM",
+    "CONFIDENCE.T",
+    "COVARIANCE.P",
+    "COVARIANCE.S",
+    "DROP",
+    "ENCODEURL",
+    "ERF.PRECISE",
+    "ERFC.PRECISE",
+    "EXPAND",
+    "EXPON.DIST",
+    "F.DIST",
+    "F.DIST.RT",
+    "F.INV",
+    "F.INV.RT",
+    "F.TEST",
+    "FILTER",
+    "FILTERXML",
+    "FLOOR.MATH",
+    "FLOOR.PRECISE",
+    "FORECAST.ETS",
+    "FORECAST.ETS.CONFINT",
+    "FORECAST.ETS.SEASONALITY",
+    "FORECAST.ETS.STAT",
+    "FORECAST.LINEAR",
+    "GAMMA.DIST",
+    "GAMMA.INV",
+    "GAMMALN.PRECISE",
+    "HSTACK",
+    "HYPGEOM.DIST",
+    "IFS",
+    "LET",
+    "LOGNORM.DIST",
+    "LOGNORM.INV",
+    "MAXIFS",
+    "MINIFS",
+    "MODE.MULT",
+    "MODE.SNGL",
+    "NEGBINOM.DIST",
+    "NORM.DIST",
+    "NORM.INV",
+    "NORM.S.DIST",
+    "NORM.S.INV",
+    "PERCENTILE.EXC",
+    "PERCENTILE.INC",
+    "PERCENTRANK.EXC",
+    "PERCENTRANK.INC",
+    "POISSON.DIST",
+    "QUARTILE.EXC",
+    "QUARTILE.INC",
+    "RANDARRAY",
+    "RANK.AVG",
+    "RANK.EQ",
+    "SEQUENCE",
+    "SORT",
+    "SORTBY",
+    "STDEV.P",
+    "STDEV.S",
+    "SWITCH",
+    "T.DIST",
+    "T.DIST.2T",
+    "T.DIST.RT",
+    "T.INV",
+    "T.INV.2T",
+    "T.TEST",
+    "TAKE",
+    "TEXTAFTER",
+    "TEXTBEFORE",
+    "TEXTJOIN",
+    "TEXTSPLIT",
+    "TOCOL",
+    "TOROW",
+    "UNIQUE",
+    "VAR.P",
+    "VAR.S",
+    "VSTACK",
+    "WEBSERVICE",
+    "WEIBULL.DIST",
+    "WRAPCOLS",
+    "WRAPROWS",
+    "XLOOKUP",
+    "XMATCH",
+    "Z.TEST",
+];
+
 /// The OpenFormula spelling of the engine's syntax.
 pub(super) struct OpenFormula;
 
@@ -61,7 +165,11 @@ impl Dialect for OpenFormula {
     }
 
     fn function<'a>(&self, name: &'a str) -> Cow<'a, str> {
-        Cow::Borrowed(name)
+        if MICROSOFT_FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name)) {
+            Cow::Owned(format!("COM.MICROSOFT.{}", name.to_ascii_uppercase()))
+        } else {
+            Cow::Borrowed(name)
+        }
     }
 
     fn boolean(&self, b: bool) -> &'static str {

@@ -381,3 +381,98 @@ fn a_template_reads_like_the_spreadsheet_it_is_based_on() {
     let (a, b) = (wb.sheet(0).expect("a sheet").value(at(0, 0)), back.sheet(0).expect("a sheet").value(at(0, 0)));
     assert!(same_value(&a, &b), "{a:?} vs {b:?}");
 }
+
+/// A workbook with the formulas the Excel 2010+ names and their classic or core-ODF neighbours are written with.
+fn microsoft_names_fixture() -> Workbook {
+    let mut s = Sheet::new("Sheet1");
+    put(&mut s, 0, 0, Value::Number(1.0), StyleId::DEFAULT);
+    formula(&mut s, 0, 1, "=STDEV.S(A1:A1)", Value::Number(0.0));
+    formula(&mut s, 1, 1, "=IFS(A1>0,\"big\",TRUE(),\"small\")", Value::text("big"));
+    formula(&mut s, 2, 1, "=IFNA(A1,2)", Value::Number(1.0));
+    formula(&mut s, 3, 1, "=BITAND(6,3)", Value::Number(2.0));
+    formula(&mut s, 4, 1, "=SUM(A1:A1)", Value::Number(1.0));
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    wb
+}
+
+/// The Excel 2010+ functions are written with LibreOffice's `COM.MICROSOFT.` prefix, the spelling it
+/// reads them under. The functions it reads plain (`IFNA`, `BITAND`, `SUM`) keep their spelling, since the
+/// prefix would break them, and the reader takes the prefix off again.
+#[test]
+fn excel_2010_functions_are_written_with_the_prefix_libreoffice_reads() {
+    let wb = microsoft_names_fixture();
+    let bytes = write_ods(&wb).expect("written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
+    for want in ["of:=COM.MICROSOFT.STDEV.S(", "of:=COM.MICROSOFT.IFS(", "of:=IFNA(", "of:=BITAND(", "of:=SUM("] {
+        assert!(content.contains(want), "{want} is in content.xml: {content}");
+    }
+    assert!(!content.contains("COM.MICROSOFT.IFNA(") && !content.contains("COM.MICROSOFT.BITAND("), "plain names stay plain");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    assert_eq!(formula_text(back.sheets[0].cells.get(at(0, 1))).as_deref(), Some("STDEV.S(A1:A1)"));
+    assert_eq!(formula_text(back.sheets[0].cells.get(at(1, 1))).as_deref(), Some("IFS(A1>0,\"big\",TRUE(),\"small\")"));
+}
+
+/// LibreOffice recalculates the Excel 2010+ functions the writer wrote: its XLSX export spells each with
+/// the `_xlfn.` prefix, which it does for the names it knows. Without the prefix every one is `#NAME?`.
+#[test]
+fn libreoffice_reads_the_excel_2010_functions_the_writer_wrote() {
+    let Some(scratch) = scratch() else {
+        eprintln!("skipped: GRIDCRAFT_ODS_SCRATCH is not set");
+        return;
+    };
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let written = scratch.join("microsoft-names.ods");
+    fs::write(&written, write_ods(&microsoft_names_fixture()).expect("written")).expect("the scratch file is written");
+    let Some(xlsx) = soffice(&scratch, "xlsx", &written) else {
+        eprintln!("skipped: soffice could not convert the written file to xlsx");
+        return;
+    };
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(fs::read(&xlsx).expect("the xlsx"))).expect("a ZIP package");
+    let mut sheet = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").expect("sheet1"), &mut sheet).expect("UTF-8");
+    assert!(sheet.contains("_xlfn.STDEV.S("), "STDEV.S is known to LibreOffice: {sheet}");
+    assert!(sheet.contains("_xlfn.IFS("), "IFS is known to LibreOffice: {sheet}");
+    assert!(!sheet.contains("<f aca=\"false\">IFNA("), "IFNA is not prefixed");
+}
+
+/// A control character in a formula, or in a formula's string value, is left out of its attribute and
+/// counted, as one in the cell's text is: the character is counted in each of the three places it is written.
+#[test]
+fn control_characters_in_formula_attributes_are_counted_too() {
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Sheet1");
+    formula(&mut s, 0, 0, "=\"a\u{1}b\"", Value::text("a\u{1}b"));
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (bytes, warnings) = write_ods_report(&wb, &|sheet, at| match sheet.cells.get(at).map(|c| &c.value) {
+        Some(Value::Text(t)) => t.to_string(),
+        _ => String::new(),
+    })
+    .expect("written");
+    assert!(warnings.iter().any(|w| w.starts_with("3 character(s)")), "the formula, its value and its text: {warnings:?}");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    assert_eq!(back.sheets[0].cells.get(at(0, 0)).map(|c| c.value.clone()), Some(Value::text("ab")));
+}
+
+/// ODS keeps a cell's line breaks as paragraphs, and they read back as line feeds. The carriage return of a
+/// CRLF, or a lone CR, is not kept: ODF paragraphs collapse whitespace and XML reads a literal one as a line
+/// feed. `a\r\nb\rc` reads back as `a\nb\nc`, and the save says so.
+#[test]
+fn carriage_returns_read_back_as_line_feeds_and_are_reported() {
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Sheet1");
+    put(&mut s, 0, 0, Value::text("a\r\nb\rc"), StyleId::DEFAULT);
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (bytes, warnings) = write_ods_report(&wb, &|sheet, at| match sheet.cells.get(at).map(|c| &c.value) {
+        Some(Value::Text(t)) => t.to_string(),
+        _ => String::new(),
+    })
+    .expect("written");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    assert_eq!(back.sheets[0].cells.get(at(0, 0)).map(|c| c.value.clone()), Some(Value::text("a\nb\nc")));
+    assert!(warnings.iter().any(|w| w.contains("2 carriage return(s)")), "{warnings:?}");
+}
