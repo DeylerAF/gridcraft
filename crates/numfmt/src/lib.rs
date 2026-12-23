@@ -21,8 +21,12 @@ use gridcraft_core::{CellError, DateSystem, Region, Value};
 
 pub use decimal::format_general_fit;
 
-use parse::{DatePart, SecKind, Section, System, Tok};
 use render::Out;
+
+// The parsed form of a code, for writers that map it to another format (see
+// [`NumberFormat::sections`]).
+pub use calendar::Calendar;
+pub use parse::{Cond, CondOp, DatePart, SecKind, Section, System, Tok};
 
 /// Width (in characters) of General output in a cell.
 const GENERAL_WIDTH: usize = 11;
@@ -218,6 +222,24 @@ impl NumberFormat {
 
     pub fn general() -> NumberFormat {
         NumberFormat::parse("General")
+    }
+
+    /// The parsed sections of the code, at most four, in the order written. Empty for General and
+    /// for a code that is refused. A section's tokens are what it shows; a `[Red]` tag, a condition and
+    /// the kind of value it formats are in its own fields.
+    pub fn sections(&self) -> &[Section] {
+        &self.inner.sections
+    }
+
+    /// How many leading sections format numbers. The section after them, when there is one, formats
+    /// text: a fourth section is always the text section, as Excel reads it.
+    pub fn number_section_count(&self) -> usize {
+        self.inner.num_sections
+    }
+
+    /// The index of the section that formats text, if any (see [`NumberFormat::number_section_count`]).
+    pub fn text_section_index(&self) -> Option<usize> {
+        self.inner.text_section
     }
 
     pub fn code(&self) -> &str {
@@ -574,7 +596,7 @@ mod parse_cache {
                         .toks
                         .iter()
                         .map(|tok| match tok {
-                            Tok::Lit(text) | Tok::FixedDenom(text) => text.capacity(),
+                            Tok::Lit(text) | Tok::FixedDenom(text) | Tok::Symbol { text, .. } => text.capacity(),
                             _ => 0,
                         })
                         .sum::<usize>();

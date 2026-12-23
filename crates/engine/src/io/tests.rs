@@ -1990,8 +1990,8 @@ fn an_ods_save_returns_the_warnings_of_what_the_file_cannot_hold() {
     use gridcraft_core::Value;
     use gridcraft_model::{Cell, NumFmt, StyleId};
     let mut book = Workbook::new();
-    // A scientific format is not translated: the value stays, the format is named as lost.
-    let scientific = book.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("0.0E+00"));
+    // A lower-case exponent has no ODF form: it is not translated, the value stays and the format is named as lost.
+    let scientific = book.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("0.0e+00"));
     let sheet = book.sheet_mut(0).unwrap();
     sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::Number(1500.0), formula: None, style: scientific, py: None, rich: None });
     let (bytes, warnings) = save_bytes_report(&book, "book.ods").unwrap();

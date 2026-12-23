@@ -553,9 +553,9 @@ pub(crate) fn render_number(sec: &Section, v: f64, region: &Region) -> Out {
     for (i, t) in toks.iter().enumerate() {
         out.push(parts.before(i));
         match t {
-            Tok::Lit(s) => match parts.slots.get(i).and_then(|sl| sl.lit_spaces) {
+            _ if t.is_literal() => match parts.slots.get(i).and_then(|sl| sl.lit_spaces) {
                 Some(k) => out.text.extend(std::iter::repeat_n(' ', k)),
-                None => out.push(s),
+                None => t.push_literal(&mut out.text),
             },
             Tok::Percent => out.push("%"),
             Tok::Fill(c) => out.fill(*c),
@@ -611,8 +611,8 @@ fn approximate(x: f64, max_den: u64) -> (u64, u64) {
 /// Display width of a token in a fraction section, for blanking a hidden part with spaces.
 fn shown_width(t: &Tok) -> usize {
     match t {
-        Tok::Lit(s) | Tok::FixedDenom(s) => s.chars().count(),
-        Tok::Digit(_) | Tok::Slash => 1,
+        Tok::Lit(s) | Tok::FixedDenom(s) | Tok::Symbol { text: s, .. } => s.chars().count(),
+        Tok::Digit(_) | Tok::Slash | Tok::Blank(_) => 1,
         _ => 0,
     }
 }
@@ -624,7 +624,7 @@ fn blank_range(toks: &[Tok], range: std::ops::Range<usize>, spaces: bool, parts:
         let Some(t) = toks.get(i) else { break };
         let width = if spaces { shown_width(t) } else { 0 };
         match t {
-            Tok::Lit(_) => parts.set_lit_spaces(i, width),
+            t if t.is_literal() => parts.set_lit_spaces(i, width),
             Tok::Digit(_) | Tok::Slash | Tok::FixedDenom(_) => parts.set_spaces(i, width),
             _ => {}
         }
@@ -659,7 +659,7 @@ fn fraction_layout(toks: &[Tok]) -> Option<FractionLayout> {
         Some(Tok::FixedDenom(s)) => (Some(s.parse::<u64>().unwrap_or(u64::MAX).clamp(1, 1_000_000_000)), slash + 1),
         _ => {
             let mut i = slash + 1;
-            while matches!(toks.get(i), Some(Tok::Lit(_))) {
+            while toks.get(i).is_some_and(Tok::is_literal) {
                 i += 1;
             }
             (None, i)
