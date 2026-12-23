@@ -33,6 +33,8 @@ fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &Gradient
         return;
     }
     let (wd, ht) = (f64::from(w), f64::from(h));
+    // Resolved once for the whole cell: every piece below looks its colour up in these.
+    let stops = g.resolved_stops(&wb.theme);
     pg.save();
     pg.clip_rect(x, y, w, h);
     if let GradientKind::Linear { degree } = g.kind
@@ -44,7 +46,7 @@ fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &Gradient
             let (a, b) = (i as f64 / STRIPS as f64, (i + 1) as f64 / STRIPS as f64);
             let mid = (a + b) / 2.0;
             let (sx, sy) = if across_x { (mid * wd, ht / 2.0) } else { (wd / 2.0, mid * ht) };
-            let Some(c) = g.color_at(&wb.theme, sx, sy, wd, ht) else { continue };
+            let Some(c) = g.color_in(&stops, sx, sy, wd, ht) else { continue };
             // Each strip overlaps the next by a little, so no hairline shows between them.
             let (px, py, pw, ph) = if across_x {
                 (x + (a * wd) as f32, y, ((b - a) * wd) as f32 + 0.5, h)
@@ -58,7 +60,7 @@ fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &Gradient
             for i in 0..GRID {
                 let (ax, bx) = (i as f64 / GRID as f64, (i + 1) as f64 / GRID as f64);
                 let (ay, by) = (j as f64 / GRID as f64, (j + 1) as f64 / GRID as f64);
-                let Some(c) = g.color_at(&wb.theme, (ax + bx) / 2.0 * wd, (ay + by) / 2.0 * ht, wd, ht) else { continue };
+                let Some(c) = g.color_in(&stops, (ax + bx) / 2.0 * wd, (ay + by) / 2.0 * ht, wd, ht) else { continue };
                 let (px, py) = (x + (ax * wd) as f32, y + (ay * ht) as f32);
                 pg.fill_rect(px, py, ((bx - ax) * wd) as f32 + 0.5, ((by - ay) * ht) as f32 + 0.5, c);
             }

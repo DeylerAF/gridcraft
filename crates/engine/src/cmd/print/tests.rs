@@ -2222,3 +2222,68 @@ fn a_gradient_fill_prints_as_strips_or_a_grid_clipped_to_its_cell() {
     assert!(first[0] > 0.9 && first[2] < 0.1, "first strip {first:?}");
     assert!(colours.iter().any(|c| c[0] < 0.1 && c[2] > 0.9), "blue at the end of the first cell");
 }
+
+/// A gradient in a conditional format prints as a cell's gradient does, before a save and after one.
+#[test]
+fn a_conditional_gradient_prints_as_a_cell_gradient_before_and_after_a_save() {
+    let strips = |s: &mut Session| pdf_pages(s)[0].matches(" re f\n").count();
+    let mut cell = s();
+    cell.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+    cell.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "degree": 0})).unwrap();
+    let expected = strips(&mut cell);
+    assert_eq!(expected, 64);
+
+    let mut rule = s();
+    rule.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+    let gradient =
+        json!({"type": "linear", "degree": 0, "stops": [{"position": 0, "color": {"Rgb": 0xFF0000}}, {"position": 1, "color": {"Rgb": 0x0000FF}}]});
+    rule.execute(
+        "home.conditionalFormat",
+        json!({"range": "A1", "rule": {"type": "expression", "formula": "=TRUE", "style": {"fill": {"gradient": gradient}}}}),
+    )
+    .unwrap();
+    assert_eq!(strips(&mut rule), expected, "before a save");
+    let saved = rule.execute("file.saveBytes", json!({"format": "xlsx"})).unwrap();
+    let mut reopened = s();
+    reopened.execute("file.open", json!({"name": "rule.xlsx", "base64": saved["base64"].clone()})).unwrap();
+    assert_eq!(strips(&mut reopened), expected, "after a save");
+}
+
+/// A colour scale paints over a gradient under the same cells, in print as on screen: the page is the
+/// same as without the gradient, one block per cell and no gradient strips.
+#[test]
+fn a_colour_scale_wins_over_a_gradient_in_print() {
+    let mut pages = Vec::new();
+    for gradient in [false, true] {
+        let mut s = s();
+        for (r, v) in [(1, 1), (2, 2), (3, 3)] {
+            s.execute("cell.set", json!({"cell": format!("A{r}"), "input": v})).unwrap();
+        }
+        if gradient {
+            s.execute("home.fillGradient", json!({"range": "A1:A3", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "degree": 90})).unwrap();
+        }
+        s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "colorScale"}})).unwrap();
+        pages.push(pdf_pages(&mut s).remove(0));
+    }
+    assert_eq!(pages[0].matches(" re f\n").count(), 3, "one scale block per cell");
+    assert_eq!(pages[1], pages[0], "the gradient under the scale is not drawn");
+}
+
+/// What a gradient cell costs in print is fixed by its shape, not by its stops: 64 strips for a linear
+/// gradient at a multiple of 90 degrees and 144 pieces for any other, so N cells print at most 144 N.
+#[test]
+fn a_gradient_cell_prints_a_fixed_number_of_pieces_whatever_its_stops() {
+    let mut s = s();
+    for r in 1..=50 {
+        s.execute("cell.set", json!({"cell": format!("A{r}"), "input": r})).unwrap();
+    }
+    let stops: Vec<serde_json::Value> = (0..256).map(|i| json!({"position": f64::from(i) / 255.0, "color": {"Rgb": i * 65}})).collect();
+    s.execute(
+        "home.formatCells",
+        json!({"range": "A1:A50", "style": {"fill": {"pattern": "Solid", "gradient": {"type": "linear", "degree": 45, "stops": stops}}}}),
+    )
+    .unwrap();
+    // The 50 rows run over more than one page: the pieces are counted over all of them.
+    let pieces: usize = pdf_pages(&mut s).iter().map(|page| page.matches(" re f\n").count()).sum();
+    assert_eq!(pieces, 50 * 144);
+}
