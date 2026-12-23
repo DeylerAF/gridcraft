@@ -215,9 +215,33 @@ fn libreoffice_opens_the_written_file_and_a_libreoffice_file_round_trips() {
     let (converted, _) = read_xlsx(&fs::read(&xlsx).expect("the xlsx")).expect("the xlsx reads");
     for (i, sheet) in wb.sheets.iter().enumerate() {
         for (addr, cell) in sheet.cells.iter() {
-            let got = converted.sheets[i].cells.get(addr).map_or(Value::Empty, |c| c.value.clone());
-            assert!(same_value(&cell.value, &got), "LibreOffice read sheet {i} {addr:?} as {got:?}, wrote {:?}", cell.value);
+            let got = converted.sheets[i].cells.get(addr);
+            let value = got.map_or(Value::Empty, |c| c.value.clone());
+            assert!(same_value(&cell.value, &value), "LibreOffice read sheet {i} {addr:?} as {value:?}, wrote {:?}", cell.value);
+            // LibreOffice spells some functions with the `_xlfn.` prefix of the XLSX file.
+            let spelled = formula_text(got).map(|f| f.replace("_xlfn.", ""));
+            assert_eq!(formula_text(Some(cell)), spelled, "sheet {i} {addr:?}: the formula after LibreOffice");
+            // LibreOffice escapes the separators of a date code and may write it in capitals: the
+            // same format, so both sides lose their escapes and case before the comparison.
+            let plain = |code: &str| code.replace('\\', "").to_ascii_lowercase();
+            let format = plain(wb.styles.get(cell.style).num_fmt.as_str());
+            // A General cell is not compared: LibreOffice gives a boolean its own format.
+            let after = got.map(|c| plain(converted.styles.get(c.style).num_fmt.as_str()));
+            if format != "general" {
+                assert_eq!(after.as_deref(), Some(format.as_str()), "sheet {i} {addr:?}: the number format after LibreOffice");
+            }
         }
+    }
+    let dialect = dialect_fixture();
+    let back = through_libreoffice(&scratch, "dialect", &dialect);
+    for (addr, cell) in dialect.sheets[0].cells.iter() {
+        // The value of a matrix member (D2) is in LibreOffice's XLSX, but read_xlsx keeps none for it;
+        // the writer spells it as LibreOffice does in ODS (a plain cell with its value).
+        if addr == at(1, 3) {
+            continue;
+        }
+        let got = back.sheets[0].cells.get(addr).map_or(Value::Empty, |c| c.value.clone());
+        assert!(same_value(&cell.value, &got), "dialect {addr:?}: LibreOffice gives {got:?}, wrote {:?}", cell.value);
     }
     let pdf = soffice(&scratch, "pdf", &written).expect("soffice converts the written file to pdf");
     assert!(fs::read(&pdf).expect("the pdf").starts_with(b"%PDF"), "the pdf starts with %PDF");
@@ -241,4 +265,80 @@ fn libreoffice_opens_the_written_file_and_a_libreoffice_file_round_trips() {
             assert!(same_value(&cell.value, &got), "sheet {i} {addr:?} after the save: {:?} became {got:?}", cell.value);
         }
     }
+}
+
+#[test]
+fn the_package_has_mimetype_first_and_stored() {
+    let bytes = write_ods(&fixture()).expect("written");
+    // A local file header: the name `mimetype` (eight bytes) at 30, and method 0, which is stored.
+    assert!(bytes.starts_with(b"PK\x03\x04"), "a zip file");
+    assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), 0, "the mimetype entry is stored");
+    assert_eq!(&bytes[30..38], b"mimetype", "the mimetype entry is the first");
+}
+
+#[test]
+fn a_million_equal_rows_are_one_element() {
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Tall");
+    for row in 0..1_000_000u32 {
+        s.rows.insert(row, LineInfo { size: Some(20.0), custom: true, ..Default::default() });
+    }
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let bytes = write_ods(&wb).expect("written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = package.read("content.xml").expect("read").expect("content.xml");
+    let text = String::from_utf8_lossy(&content);
+    assert_eq!(text.matches("<table:table-row").count(), 1, "one row element");
+    assert!(text.contains("table:number-rows-repeated=\"1000000\""), "the run is counted");
+    assert!(content.len() < 4_096, "{} bytes for a million rows", content.len());
+}
+
+#[test]
+fn a_run_of_equal_rows_reads_back_row_by_row() {
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Runs");
+    for row in 2..6u32 {
+        s.rows.insert(row, LineInfo { size: Some(30.0), custom: true, ..Default::default() });
+    }
+    put(&mut s, 6, 0, Value::Number(1.0), StyleId::DEFAULT);
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (back, _) = read_ods(&write_ods(&wb).expect("written")).expect("reads back");
+    for row in 2..6u32 {
+        let size = back.sheets[0].rows.get(&row).and_then(|l| l.size).expect("the row has its height");
+        assert!((size - 30.0).abs() < 0.01, "row {row} is {size} px");
+    }
+    assert_eq!(back.sheets[0].cells.get(at(6, 0)).map(|c| c.value.clone()), Some(Value::Number(1.0)));
+}
+
+/// Constructs whose spelling differs between programs: a function newer than the OpenFormula
+/// list, a matrix formula, and a name that belongs to one sheet.
+fn dialect_fixture() -> Workbook {
+    let mut wb = Workbook::new();
+    let mut s = Sheet::new("Calc");
+    put(&mut s, 0, 0, Value::Number(2.0), StyleId::DEFAULT);
+    put(&mut s, 1, 0, Value::Number(3.0), StyleId::DEFAULT);
+    formula(&mut s, 0, 1, "=CONCAT(\"a\",\"b\")", Value::text("ab"));
+    formula(&mut s, 0, 2, "=IFS(A1>1,\"big\",TRUE,\"small\")", Value::text("big"));
+    formula(&mut s, 1, 1, "=Local*10", Value::Number(30.0));
+    let mut matrix = Formula::new("=A1:A2*2");
+    matrix.array = Some(RangeRef::new(at(0, 3), at(1, 3)));
+    let mut cell = Cell::formula(matrix);
+    cell.value = Value::Number(4.0);
+    s.cells.set(at(0, 3), cell);
+    put(&mut s, 1, 3, Value::Number(6.0), StyleId::DEFAULT);
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    wb.names.push(DefinedName { name: "Local".into(), scope: Some(0), formula: "Calc!$A$2".into(), comment: String::new(), hidden: false });
+    wb
+}
+
+/// Writes `wb` into the scratch folder as `name.ods`, has LibreOffice convert it to XLSX and reads
+/// the result back.
+fn through_libreoffice(scratch: &Path, name: &str, wb: &Workbook) -> Workbook {
+    let written = scratch.join(format!("{name}.ods"));
+    fs::write(&written, write_ods(wb).expect("written")).expect("the scratch file is written");
+    let xlsx = soffice(scratch, "xlsx", &written).expect("soffice converts the written file to xlsx");
+    read_xlsx(&fs::read(&xlsx).expect("the xlsx")).expect("the xlsx reads").0
 }
