@@ -40,6 +40,7 @@ mod ods_line_tests;
 mod ods_objects_tests;
 mod ods_roundtrip_tests;
 mod ods_sheet_tests;
+mod ods_sparkline_tests;
 mod ods_style_tests;
 mod ods_tests;
 mod ods_validation_tests;

@@ -14,6 +14,7 @@ use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::conditional;
 use super::formula;
 use super::objects;
+use super::sparkline;
 use super::styles::CellStyles;
 use super::validation;
 use super::views::{TableView, Views};
@@ -45,6 +46,8 @@ enum Keep {
     Conditional,
     /// `table:shapes`: the objects that sit on the sheet.
     Shapes,
+    /// `calcext:sparkline-groups`: the sparklines of the sheet.
+    Sparklines,
 }
 
 /// The sheet being read.
@@ -147,6 +150,7 @@ impl<'a> Reader<'a> {
             "table:content-validations" => Some(Keep::Validations),
             "calcext:conditional-formats" if self.sheet.is_some() => Some(Keep::Conditional),
             "table:shapes" if self.sheet.is_some() => Some(Keep::Shapes),
+            "calcext:sparkline-groups" if self.sheet.is_some() => Some(Keep::Sparklines),
             _ => None,
         }
     }
@@ -237,6 +241,12 @@ impl<'a> Reader<'a> {
             Keep::Shapes => {
                 if let Some(state) = self.sheet.as_mut() {
                     objects::sheet_objects(&el, &mut state.objects, &mut self.objects.unread, &self.styles);
+                }
+                Ok(())
+            }
+            Keep::Sparklines => {
+                if let Some(state) = self.sheet.as_mut() {
+                    sparkline::read_block(&el, &mut state.sheet.sparklines, self.sheets, &mut self.budget, &mut self.counts)?;
                 }
                 Ok(())
             }
@@ -634,6 +644,19 @@ impl Reader<'_> {
         }
         if c.unread_conditional > 0 {
             self.report.warn(format!("{} conditional formats, or parts of them, were not read.", c.unread_conditional));
+        }
+        if c.unread_sparklines > 0 {
+            self.report.warn(format!(
+                "{} sparklines were not read: their data is not one range of cells GridCraft reads, or the file has more than {} sparklines.",
+                c.unread_sparklines,
+                sparkline::MAX_SPARKLINES
+            ));
+        }
+        if c.sparkline_settings > 0 {
+            self.report.warn(format!(
+                "{} sparkline groups keep settings GridCraft does not hold yet (line width, colours of negative, axis, marker and extreme points, first, last, high and low flags, right to left); those settings are left out.",
+                c.sparkline_settings
+            ));
         }
         if c.links_unread > 0 {
             self.report.warn(format!("{} hyperlinks were not read: a second link in a cell, or a location GridCraft cannot read.", c.links_unread));
