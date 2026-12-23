@@ -99,8 +99,9 @@ fn parse_color(text: &str) -> Result<Color> {
         return Ok(Color::Auto);
     }
     let hex = text.strip_prefix('#').unwrap_or(text);
+    // Exactly six hex digits: from_str_radix alone would also take a leading sign.
     match u32::from_str_radix(hex, 16) {
-        Ok(v) if hex.len() == 6 => Ok(Color::Rgb(v)),
+        Ok(v) if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(Color::Rgb(v)),
         _ => Err(bad("cell.formatText", "`color` is RRGGBB or auto")),
     }
 }
@@ -269,6 +270,9 @@ mod tests {
         assert_eq!(parse_color("auto").ok(), Some(Color::Auto));
         assert_eq!(parse_color("#00FF7F").ok(), Some(Color::Rgb(0x00FF7F)));
         assert!(parse_color("red").is_err());
+        // from_str_radix takes a leading sign, which is not a hex digit.
+        assert!(parse_color("+FFFFF").is_err());
+        assert!(parse_color("#+00000").is_err());
         let bad_vert = Change::from_params(&json!({"vert": "middle"}));
         assert!(bad_vert.is_err());
         let sub = Change::from_params(&json!({"vert": "sub", "size": 999})).expect("valid");
