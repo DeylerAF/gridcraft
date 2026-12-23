@@ -289,6 +289,8 @@ pub const GRADIENT_ANGLE_SCALE: u32 = 1_000;
 const FULL_TURN: u32 = 360 * GRADIENT_ANGLE_SCALE;
 /// Most stops a gradient keeps; a file may name more, and the rest are dropped.
 pub const MAX_GRADIENT_STOPS: usize = 256;
+/// The colour an automatic gradient stop shows: the window's white.
+const AUTOMATIC_WHITE: [u8; 3] = [255, 255, 255];
 
 /// A gradient fill (SpreadsheetML `gradientFill`): colour stops along a linear direction or from
 /// an inner rectangle outwards. Positions and angles are integers, so a fill can be hashed and
@@ -381,10 +383,11 @@ impl GradientKind {
 }
 
 impl GradientFill {
-    /// A gradient of `kind` through `stops`, sorted by position and cut to [`MAX_GRADIENT_STOPS`].
+    /// A gradient of `kind` through `stops`, sorted by position and then cut to [`MAX_GRADIENT_STOPS`],
+    /// so the cut drops the highest positions whatever order the stops came in.
     pub fn new(kind: GradientKind, mut stops: Vec<GradientStop>) -> GradientFill {
-        stops.truncate(MAX_GRADIENT_STOPS);
         stops.sort_by_key(|s| s.position);
+        stops.truncate(MAX_GRADIENT_STOPS);
         GradientFill { kind, stops }
     }
 
@@ -393,10 +396,10 @@ impl GradientFill {
         self.stops.first().map_or(Color::Auto, |s| s.color)
     }
 
-    /// The stops with their colours resolved to RGB, in order. A stop whose colour is automatic
-    /// has no RGB value and is left out.
+    /// The stops with their colours resolved to RGB, in order. An automatic colour is the window's
+    /// white, in the grid, in print and in a copy alike.
     pub fn resolved_stops(&self, theme: &Theme) -> Vec<(f64, [u8; 3])> {
-        self.stops.iter().filter_map(|s| s.color.resolve(theme).map(|rgb| (s.position_f64(), rgb))).collect()
+        self.stops.iter().map(|s| (s.position_f64(), s.color.resolve(theme).unwrap_or(AUTOMATIC_WHITE))).collect()
     }
 
     /// Where the point `(x, y)` of a cell `width` by `height` lies along the gradient, `0..=1`.
@@ -1060,6 +1063,26 @@ mod tests {
         // A gradient keeps at most MAX_GRADIENT_STOPS stops.
         let many = GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.5, Color::Auto); MAX_GRADIENT_STOPS + 9]);
         assert_eq!(many.stops.len(), MAX_GRADIENT_STOPS);
+    }
+
+    #[test]
+    fn the_stop_cap_keeps_the_lowest_positions_whatever_the_input_order() {
+        // Given from the last position down, the first stop at position 0 must survive the cap.
+        let descending: Vec<GradientStop> = (0..=300u32).rev().map(|i| GradientStop::new(f64::from(i) / 300.0, Color::Rgb(i))).collect();
+        let g = GradientFill::new(GradientKind::linear(0.0), descending);
+        assert_eq!(g.stops.len(), MAX_GRADIENT_STOPS);
+        assert_eq!((g.stops[0].position, g.first_color()), (0, Color::Rgb(0)));
+        assert_eq!(g.stops.last().map(|s| s.position), Some(GradientStop::new(255.0 / 300.0, Color::Auto).position));
+    }
+
+    #[test]
+    fn an_automatic_stop_is_the_window_white_in_every_colour_read() {
+        let th = Theme::default();
+        let g =
+            GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.0, Color::Auto), GradientStop::new(1.0, Color::rgb(0, 0, 255))]);
+        assert_eq!(g.first_color(), Color::Auto);
+        assert_eq!(g.resolved_stops(&th), vec![(0.0, [255, 255, 255]), (1.0, [0, 0, 255])]);
+        assert_eq!(g.color_at(&th, 0.0, 5.0, 10.0, 10.0), Some([255, 255, 255]));
     }
 
     #[test]
