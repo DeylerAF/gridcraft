@@ -1563,4 +1563,34 @@ mod gradient_tests {
         s.execute("edit.pasteSpecial", json!({"at": "B1", "what": "formats"})).unwrap();
         assert_eq!(fill(&mut s, "B1")["gradient"], fill(&mut s, "A1")["gradient"]);
     }
+
+    /// The Format Cells dialog sends the whole style of the active cell back. A tab that does not touch
+    /// the fill keeps the gradient; the Fill tab's palette colour, or its "No Color", replaces it.
+    #[test]
+    fn the_format_cells_fill_tab_replaces_a_gradient_and_other_tabs_keep_it() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 90})).unwrap();
+        let send = |s: &mut crate::Session, st: &Style| {
+            s.execute("home.formatCells", json!({"range": "A1", "style": format_cells_style_json(st).unwrap()})).unwrap();
+        };
+        // The Font tab changes and the Fill tab is left alone: the gradient stays, first stop solid.
+        let mut st = active_style(&s).unwrap();
+        st.font.bold = true;
+        send(&mut s, &st);
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["fg"].clone(), f["gradient"]["type"].clone()), (json!({"Rgb": 0xFF0000}), json!("linear")));
+        // The Fill tab picks a palette colour, which is a plain fill as the dialog builds it.
+        let mut st = active_style(&s).unwrap();
+        st.fill = Fill::solid(Color::Rgb(0x00FF00));
+        send(&mut s, &st);
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["fg"].clone(), f["gradient"].is_null()), (json!({"Rgb": 0x00FF00}), true));
+        // The Fill tab's "No Color" is the default fill, which clears the gradient as well.
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 90})).unwrap();
+        let mut st = active_style(&s).unwrap();
+        st.fill = Fill::default();
+        send(&mut s, &st);
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["pattern"].clone(), f["gradient"].is_null()), (json!("None"), true));
+    }
 }
