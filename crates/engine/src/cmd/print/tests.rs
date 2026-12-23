@@ -2649,3 +2649,15 @@ fn a_font_source_without_an_answer_prints_as_without_one() {
     let mut unanswered = headed_sheet(Some(std::sync::Arc::new(|_: &str, _: bool, _: bool| None)));
     assert_eq!(pdf_pages(&mut plain), pdf_pages(&mut unanswered));
 }
+
+#[test]
+fn a_standard_font_answer_with_synthetic_emphasis_prints_its_own_bold_and_oblique() {
+    // A standard font takes the bold or oblique of its family, not a stroke or a slant on top of it.
+    let source: crate::FontSource = std::sync::Arc::new(|_: &str, _: bool, _: bool| {
+        Some(crate::PrintFace { font: gridcraft_pdf::Font::Courier, synthetic_bold: true, synthetic_italic: true })
+    });
+    let mut s = headed_sheet(Some(source));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "/BaseFont /Courier-BoldOblique"), "the bold oblique of the family is drawn");
+    assert!(!contains(&pdf, "/BaseFont /Courier /"), "the plain Courier is not drawn under the emphasis");
+}
