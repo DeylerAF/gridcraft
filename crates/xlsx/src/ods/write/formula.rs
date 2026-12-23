@@ -11,6 +11,11 @@ use gridcraft_core::CellRef;
 use gridcraft_formula::{Anchor, BinOp, Dialect, Expr, RefKind, Reference, SheetSel, StructItem, StructRef, UnOp};
 use gridcraft_model::Workbook;
 
+use super::Losses;
+
+/// What a structured reference becomes in the file: the cells it names, which do not follow the table.
+const STRUCTURED_AS_CELLS: &str = "structured references written as cell ranges";
+
 /// The Excel 2010+ functions LibreOffice reads only under the `COM.MICROSOFT.` prefix, which is how it
 /// writes them. A call with no arguments is `#NAME?` without the prefix and known with it (probed with
 /// LibreOffice 26.8 for every name of the XLSX future-function list). The other names of that list,
@@ -246,11 +251,16 @@ impl Dialect for OpenFormula {
 
 /// The OpenFormula text of `expr`, with its `of:=` prefix, or the reason it has no spelling. The
 /// formula stands at `place` (the sheet's index and the cell's address); a defined name has none
-/// (`None`), so its structured references must name a table.
-pub(super) fn formula_text(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &Expr) -> Result<String, &'static str> {
+/// (`None`), so its structured references must name a table. A structured reference that is written
+/// as cells is named in `losses`.
+pub(super) fn formula_text(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &Expr, losses: &mut Losses) -> Result<String, &'static str> {
     let resolved = resolve_structs(wb, place, expr);
     if let Some(why) = refusal(&resolved) {
         return Err(why);
+    }
+    // Only a resolved expression is owned, and a structured reference left in one was refused above.
+    if matches!(resolved, Cow::Owned(_)) {
+        losses.features.insert(STRUCTURED_AS_CELLS);
     }
     Ok(format!("of:={}", gridcraft_formula::print_with(&resolved, &OpenFormula)))
 }

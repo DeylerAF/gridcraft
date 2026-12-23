@@ -128,6 +128,16 @@ fn structured_references_are_written_as_the_cells_they_name() {
 }
 
 #[test]
+fn a_structured_reference_written_as_cells_is_named_as_lost() {
+    // The file holds the cells the reference named, not the table: a row added later is not in them.
+    let (bytes, warnings) = crate::write_ods_report(&structured_workbook(&[(0, 4, "SUM(Sales[Units])")]), &|_, _| String::new()).expect("written");
+    assert_eq!(formulas(&bytes), vec!["of:=SUM([$Tab.$B$2:.$B$5])".to_string()]);
+    assert!(warnings.iter().any(|w| w.contains("structured references written as cell ranges")), "{warnings:?}");
+    let (_, plain) = crate::write_ods_report(&structured_workbook(&[(0, 4, "SUM(B2:B5)")]), &|_, _| String::new()).expect("written");
+    assert!(!plain.iter().any(|w| w.contains("structured references")), "a plain range is not named: {plain:?}");
+}
+
+#[test]
 fn a_structured_reference_that_names_nothing_is_not_written() {
     // A missing table, a column the table does not have, and a this-row reference outside the table.
     let wb = structured_workbook(&[(0, 4, "SUM(Missing[Units])"), (0, 5, "SUM(Sales[Nope])"), (9, 4, "Sales[[#This Row],[Units]]")]);

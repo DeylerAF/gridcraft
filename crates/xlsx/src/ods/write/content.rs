@@ -109,7 +109,7 @@ pub(super) fn named_expressions(ctx: &mut Ctx, wb: &Workbook, keep: impl Fn(&gri
                 continue;
             }
         };
-        match formula::formula_text(wb, None, &expr) {
+        match formula::formula_text(wb, None, &expr, &mut ctx.losses) {
             Ok(text) => {
                 formula::unknown_functions(&expr, &mut ctx.losses.unknown_functions);
                 let (n, t) = (esc_attr_counted(&name.name, &mut ctx.losses.text), esc_attr_counted(&text, &mut ctx.losses.text));
@@ -452,7 +452,7 @@ fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, at: CellRef, span: (u
             }
         },
     };
-    match formula::formula_text(ctx.wb, Some((ctx.sheet, at)), expr) {
+    match formula::formula_text(ctx.wb, Some((ctx.sheet, at)), expr, &mut ctx.losses) {
         Ok(text) => {
             formula::unknown_functions(expr, &mut ctx.losses.unknown_functions);
             let mut attrs = format!(" table:formula=\"{}\"", esc_attr_counted(&text, &mut ctx.losses.text));
