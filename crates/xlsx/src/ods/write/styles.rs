@@ -6,9 +6,9 @@ use std::collections::{BTreeSet, HashMap};
 use craft_xml::esc_attr;
 use gridcraft_model::{Alignment, BorderLine, BorderStyle, Color, Font, HAlign, PatternType, Style, StyleId, Underline, VAlign, VertAlign, Workbook};
 
-use super::Losses;
 use super::numfmt::{self, DataStyle, ValueKind};
-use crate::ods::styles::MAX_INDENT;
+use super::{Ctx, Losses};
+use crate::ods::styles::{MAX_INDENT, MAX_NAMED_STYLES};
 
 /// The automatic styles written into `content.xml`, and what they refer to.
 #[derive(Default)]
@@ -102,6 +102,62 @@ impl Autos {
         self.list.push(format!("<number:{el} style:name=\"{name}\">{inner}</number:{el}>", el = d.element, inner = d.inner));
         (name, d.kind)
     }
+}
+
+/// The named cell styles of the workbook, as `styles.xml` declares them: each style of
+/// `Workbook.cell_styles` but the default one, with its own properties and the default style as its
+/// parent, and the number formats they use. A style of `styles.xml` cannot name a data style of
+/// `content.xml`, so those are declared here as `NS{n}`. Past `MAX_NAMED_STYLES` the styles are left
+/// out, and the losses say so; a key that is empty, `Default` or a repeat of an earlier one is not written.
+pub(super) fn named_cell_styles(ctx: &mut Ctx) -> String {
+    let wb = ctx.wb;
+    let mut numbers: Vec<String> = Vec::new();
+    let mut number_names: HashMap<String, Option<String>> = HashMap::new();
+    let mut styles = String::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut count = 0usize;
+    for (key, style) in &wb.cell_styles {
+        if key.is_empty() || key == "Default" || !seen.insert(key.as_str()) {
+            continue;
+        }
+        if count == MAX_NAMED_STYLES {
+            ctx.losses.features.insert("named cell styles past the file's limit");
+            break;
+        }
+        count += 1;
+        let data = named_number(style.num_fmt.as_str(), &mut numbers, &mut number_names, &mut ctx.losses);
+        let attrs = data.map_or(String::new(), |name| format!(" style:data-style-name=\"{name}\""));
+        let body = cell_body(style, &mut ctx.autos.fonts, &mut ctx.losses);
+        styles.push_str(&format!(
+            "<style:style style:name=\"CellStyle_5f_{count}\" style:display-name=\"{display}\" style:family=\"table-cell\" style:parent-style-name=\"Default\"{attrs}>{body}</style:style>",
+            display = esc_attr(key),
+        ));
+    }
+    numbers.concat() + &styles
+}
+
+/// The data style of a number format code in `styles.xml`, written once per code as `NS{n}`. The
+/// code is `None` for `General` and for a code that is not translated, which the losses name.
+fn named_number(code: &str, numbers: &mut Vec<String>, names: &mut HashMap<String, Option<String>>, losses: &mut Losses) -> Option<String> {
+    if code.is_empty() || code == "General" {
+        return None;
+    }
+    if let Some(known) = names.get(code) {
+        return known.clone();
+    }
+    let found = match numfmt::translate(code) {
+        Some(d) => {
+            let name = format!("NS{}", numbers.len() + 1);
+            numbers.push(format!("<number:{el} style:name=\"{name}\">{inner}</number:{el}>", el = d.element, inner = d.inner));
+            Some(name)
+        }
+        None => {
+            losses.formats.insert(code.to_string());
+            None
+        }
+    };
+    names.insert(code.to_string(), found.clone());
+    found
 }
 
 /// The inner XML of an automatic cell style: its text, paragraph and cell properties.

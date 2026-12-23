@@ -15,7 +15,7 @@ use super::conditional;
 use super::formula;
 use super::objects;
 use super::sparkline;
-use super::styles::CellStyles;
+use super::styles::{self, CellStyles};
 use super::validation;
 use super::views::{TableView, Views};
 use super::xml::{Capture, attr, count};
@@ -618,6 +618,11 @@ impl Reader<'_> {
             if let Some(sheet) = self.wb.sheets.get_mut(index) {
                 Arc::make_mut(sheet).cond_formats = formats;
             }
+        }
+        let (named, dropped) = self.styles.named();
+        self.wb.cell_styles = named;
+        if dropped > 0 {
+            self.report.warn(format!("{dropped} named cell styles were left out: the file has more than {} of them.", styles::MAX_NAMED_STYLES));
         }
         let c = &self.counts;
         if c.external > 0 {

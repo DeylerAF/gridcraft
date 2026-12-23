@@ -2,7 +2,8 @@
 //! family defaults and the data style); this maps the properties it states to the model's style
 //! table. A chain of parents that repeats stops at the repeat, which craft-odf does itself.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use craft_odf::style::{Properties, Style as OdfStyle, Styles};
 use craft_odf::units;
@@ -15,6 +16,10 @@ use gridcraft_model::{
 };
 
 const CELL: &str = "table-cell";
+/// The name of the default cell style, which is no named cell style.
+const DEFAULT: &str = "Default";
+/// The most named cell styles a file keeps (`Workbook.cell_styles`).
+pub(super) const MAX_NAMED_STYLES: usize = 10_000;
 /// The family of the character styles that a `text:span` names.
 const SPAN: &str = "text";
 const TEXT: &str = "style:text-properties";
@@ -25,13 +30,49 @@ const CELL_PROPS: &str = "style:table-cell-properties";
 pub(super) struct CellStyles {
     styles: Styles,
     cache: HashMap<String, StyleId>,
+    /// The common `table-cell` styles of `styles.xml` that can be named cell styles, as (key, name):
+    /// the key is the display name when the style has one, the name is the style's own.
+    named: Vec<(String, String)>,
+    /// The names of the styles the cells chain to (their automatic style and its parents).
+    used: HashSet<String>,
+    /// The names of the styles conditional formats apply, as styles.xml names them.
+    conditional: RefCell<HashSet<String>>,
 }
 
 impl CellStyles {
     /// The document's styles: `styles.xml` when there is one, and the font declarations and
     /// automatic styles of `content`, an `office:document-content` holding only those.
     pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
-        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
+        CellStyles {
+            styles: Styles::read(styles_xml, Some(content)),
+            cache: HashMap::new(),
+            named: named_candidates(styles_xml),
+            used: HashSet::new(),
+            conditional: RefCell::new(HashSet::new()),
+        }
+    }
+
+    /// The named cell styles of the document, for `Workbook.cell_styles`: each common `table-cell`
+    /// style but the default one, keyed by its display name when it has one. A style that only
+    /// conditional formats apply is left out, since those formats keep it. The styles past
+    /// `MAX_NAMED_STYLES` are left out too, and their number is returned.
+    pub(super) fn named(&self) -> (Vec<(String, Style)>, usize) {
+        let conditional = self.conditional.borrow();
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut out = Vec::new();
+        let mut dropped = 0;
+        for (key, name) in &self.named {
+            let only_conditional = conditional.contains(name) && !self.used.contains(name);
+            if only_conditional || !seen.insert(key.as_str()) {
+                continue;
+            }
+            if out.len() < MAX_NAMED_STYLES {
+                out.push((key.clone(), self.map(name)));
+            } else {
+                dropped += 1;
+            }
+        }
+        (out, dropped)
     }
 
     /// The font of a run of a text cell in the text style `name` (a `text:span`'s), over `base`, the
@@ -100,7 +141,11 @@ impl CellStyles {
     /// style states stays unset. No name, or a name the document does not declare, is no style.
     pub(super) fn differential(&self, name: Option<&str>) -> Style {
         let Some(name) = name.filter(|n| !n.is_empty()) else { return Style::default() };
-        let chain = Chain(self.styles.chain(CELL, name));
+        let found = self.styles.chain(CELL, name);
+        if let Some(first) = found.first() {
+            self.conditional.borrow_mut().insert(first.name.clone());
+        }
+        let chain = Chain(found);
         let mut style = Style::default();
         self.font(&chain, &mut style.font);
         dxf_font_flags(&chain, &style.font, &mut style.dxf_stated);
@@ -131,6 +176,7 @@ impl CellStyles {
         if let Some(id) = self.cache.get(name) {
             return *id;
         }
+        self.used.extend(self.styles.chain(CELL, name).iter().map(|s| s.name.clone()));
         let id = table.intern(self.map(name));
         self.cache.insert(name.to_string(), id);
         id
@@ -212,6 +258,21 @@ impl CellStyles {
         let data = self.styles.chain(CELL, name).into_iter().find_map(|s| s.data_style.clone())?;
         self.styles.data_styles().format_code(&data)
     }
+}
+
+/// The common `table-cell` styles of `styles.xml` that can be named cell styles, as (key, name). The
+/// default style is not one.
+fn named_candidates(styles_xml: Option<&El>) -> Vec<(String, String)> {
+    let Some(common) = styles_xml.and_then(|part| part.child("office:styles")) else { return Vec::new() };
+    common
+        .children("style:style")
+        .filter(|s| s.attr("style:family") == Some(CELL))
+        .filter_map(|s| {
+            let name = s.attr("style:name").filter(|n| !n.is_empty() && *n != DEFAULT)?;
+            let key = s.attr("style:display-name").unwrap_or(name);
+            (!key.is_empty() && key != DEFAULT).then(|| (key.to_string(), name.to_string()))
+        })
+        .collect()
 }
 
 /// What a sheet's table style states.

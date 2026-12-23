@@ -100,8 +100,10 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     }
     body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
     let mut pkg = craft_odf::PackageWriter::new(MIME);
+    // The named cell styles come before the content, which declares the fonts they use.
+    let named = styles::named_cell_styles(&mut ctx);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
-    pkg.file("styles.xml", "text/xml", styles_xml(&ctx.cond_styles.xml()).as_bytes());
+    pkg.file("styles.xml", "text/xml", styles_xml(&format!("{named}{}", ctx.cond_styles.xml()), &ctx.autos.fonts).as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta_xml(wb).as_bytes());
     for (path, (media, data)) in &ctx.parts.pictures {
@@ -143,8 +145,12 @@ fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
 }
 
 /// `styles.xml`: the default cell style (the one the cells without a style of their own take), the
-/// page layout, and the master page the sheets name.
-fn styles_xml(named: &str) -> String {
+/// named cell styles, the page layout, and the master page the sheets name. It declares the default
+/// font and every font the styles use.
+fn styles_xml(named: &str, fonts: &BTreeSet<String>) -> String {
+    let mut faces: BTreeSet<&str> = fonts.iter().map(String::as_str).collect();
+    faces.insert(DEFAULT_FONT);
+    let face: String = faces.into_iter().map(font_face).collect();
     format!(
         "{XML_DECL}<office:document-styles{ns} office:version=\"1.3\">\
          <office:font-face-decls>{face}</office:font-face-decls>\
@@ -158,7 +164,6 @@ fn styles_xml(named: &str) -> String {
          <office:master-styles><style:master-page style:name=\"Default\" style:page-layout-name=\"pm1\"/></office:master-styles>\
          </office:document-styles>",
         ns = namespaces(),
-        face = font_face(DEFAULT_FONT),
         font = esc_attr(DEFAULT_FONT),
         size = DEFAULT_FONT_SIZE,
     )
