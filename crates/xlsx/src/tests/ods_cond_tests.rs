@@ -47,9 +47,14 @@ fn numbered(mut formats: Vec<CondFormat>) -> Vec<CondFormat> {
 }
 
 fn workbook(formats: Vec<CondFormat>) -> Workbook {
+    workbook_named("Kinds", formats)
+}
+
+/// A workbook of one sheet called `name` that holds `formats`.
+fn workbook_named(name: &str, formats: Vec<CondFormat>) -> Workbook {
     let mut wb = Workbook::new();
     wb.sheets.clear();
-    let mut sheet = Sheet::new("Kinds");
+    let mut sheet = Sheet::new(name);
     sheet.cond_formats = formats;
     wb.sheets.push(Arc::new(sheet));
     wb
@@ -147,8 +152,13 @@ fn every_kind() -> Vec<CondFormat> {
 
 /// An ODS package whose one sheet `Kinds` holds `sheet` and whose styles are `styles`.
 fn package(sheet: &str, styles: &str) -> Vec<u8> {
+    package_named("Kinds", sheet, styles)
+}
+
+/// An ODS package whose one sheet called `name` holds `sheet` and whose styles are `styles`.
+fn package_named(name: &str, sheet: &str, styles: &str) -> Vec<u8> {
     let content = format!(
-        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:spreadsheet><table:table table:name="Kinds">{sheet}</table:table></office:spreadsheet></office:body></office:document-content>"##
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:spreadsheet><table:table table:name="{name}">{sheet}</table:table></office:spreadsheet></office:body></office:document-content>"##
     );
     let styles = format!(r##"<?xml version="1.0"?><office:document-styles {NS}><office:styles>{styles}</office:styles></office:document-styles>"##);
     make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes())])
@@ -321,6 +331,41 @@ fn broken_formulas_are_left_out_and_counted() {
     let (formats, warnings) = read(&package(sheet, ""));
     assert!(formats.is_empty(), "{formats:#?}");
     assert!(warnings.iter().any(|w| w.contains("3 conditional formats")), "{warnings:#?}");
+}
+
+#[test]
+fn libreoffice_quotes_a_sheet_name_with_a_space_in_every_range_and_all_blocks_are_read() {
+    // The sheet is `My Data`: each target range names it in quotes, and the name holds a space.
+    let block = |range: &str, base: &str, value: &str| {
+        format!(
+            r##"<calcext:conditional-format calcext:target-range-address="{range}"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="{value}" calcext:base-cell-address="{base}"/></calcext:conditional-format>"##
+        )
+    };
+    let sheet = format!(
+        "<calcext:conditional-formats>{}{}{}</calcext:conditional-formats>",
+        block("'My Data'.A1:'My Data'.A3", "'My Data'.A1", "&gt;5"),
+        block("'My Data'.A4:'My Data'.A6", "'My Data'.A4", "&lt;2"),
+        block("'My Data'.B2:'My Data'.B3", "'My Data'.B2", "=5"),
+    );
+    let (formats, warnings) = read(&package_named("My Data", &sheet, LIBREOFFICE_STYLES));
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    let ranges: Vec<Vec<RangeRef>> = formats.iter().map(|f| f.ranges.clone()).collect();
+    assert_eq!(ranges, vec![vec![rr("A1:A3")], vec![rr("A4:A6")], vec![rr("B2:B3")]], "{formats:#?}");
+}
+
+#[test]
+fn a_sheet_name_with_a_space_or_a_colon_reads_back_its_conditional_formats() {
+    for name in ["Sales Data", "Q1: Plan"] {
+        let formats = numbered(vec![
+            format(&["A1:A10"], CfRule::CellIs { op: CfOperator::Greater, a: "5".into(), b: None, style: Box::new(red()) }, false),
+            format(&["B2:B4", "D2:D4"], CfRule::Expression { formula: "B2>1".into(), style: Box::new(red()) }, false),
+        ]);
+        let (bytes, warnings) = write_ods_report(&workbook_named(name, formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+        assert!(!warnings.iter().any(|w| w.contains("conditional")), "{name}: {warnings:#?}");
+        let (back, read_warnings) = read(&bytes);
+        assert!(!read_warnings.iter().any(|w| w.contains("conditional")), "{name}: {read_warnings:#?}");
+        assert_eq!(back, formats, "{name}");
+    }
 }
 
 /// Needs `soffice` and the environment variables GRIDCRAFT_ODS_SCRATCH (a folder for the files) and

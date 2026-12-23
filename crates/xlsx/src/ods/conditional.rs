@@ -112,7 +112,7 @@ fn read_format(el: &El, out: &mut Vec<CondFormat>, room: &mut Room, sheets: &She
 fn target_ranges(text: &str) -> (Vec<RangeRef>, u64) {
     let mut out = Vec::new();
     let mut left = 0;
-    for token in text.split_ascii_whitespace() {
+    for token in unquoted_pieces(text, |c| c.is_ascii_whitespace()).filter(|t| !t.is_empty()) {
         match range(token) {
             Some(range) if out.len() < MAX_RANGES => out.push(range),
             _ => left += 1,
@@ -123,9 +123,35 @@ fn target_ranges(text: &str) -> (Vec<RangeRef>, u64) {
 
 /// One range token. The corners may come in either order; the sheet part is not read.
 fn range(token: &str) -> Option<RangeRef> {
-    let (from, to) = token.split_once(':').unwrap_or((token, token));
+    let mut corners = unquoted_pieces(token, |c| c == ':');
+    let from = corners.next()?;
+    let to = corners.next().unwrap_or(from);
+    if corners.next().is_some() {
+        return None;
+    }
     let (a, b) = (cell(from)?, cell(to)?);
     Some(RangeRef::new(CellRef::new(a.row.min(b.row), a.col.min(b.col)), CellRef::new(a.row.max(b.row), a.col.max(b.col))))
+}
+
+/// The pieces of `text` between the characters `is_sep` that lie outside single quotes. LibreOffice
+/// quotes a sheet name that holds a space or a colon (`'My Data'.A1:'My Data'.A3`); a quote inside a
+/// name is doubled, and each quote toggles the state, so a doubled one toggles it back.
+fn unquoted_pieces(text: &str, is_sep: fn(char) -> bool) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let mut quoted = false;
+        for (i, c) in text.char_indices() {
+            if c == '\'' {
+                quoted = !quoted;
+            } else if !quoted && is_sep(c) {
+                rest = Some(&text[i + c.len_utf8()..]);
+                return Some(&text[..i]);
+            }
+        }
+        rest = None;
+        Some(text)
+    })
 }
 
 /// A cell of a range token (`Sheet.$B$2`), when it is inside the grid.
