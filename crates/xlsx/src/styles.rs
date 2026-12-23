@@ -576,7 +576,9 @@ fn gradient_fill_xml(g: &GradientFill) -> String {
 }
 
 fn fill_xml(f: &Fill, dxf: bool) -> String {
-    if let Some(g) = f.gradient.as_deref().filter(|g| g.stops.len() >= 2) {
+    // Print draws a gradient only under a solid fill, so the file takes the same rule: under any
+    // other pattern it writes the pattern, which is what the program shows.
+    if let Some(g) = f.gradient.as_deref().filter(|g| g.stops.len() >= 2 && f.pattern == PatternType::Solid) {
         return gradient_fill_xml(g);
     }
     if f.pattern == PatternType::None {
@@ -1107,5 +1109,19 @@ mod gradient_tests {
         assert!(!xml.contains("gradientFill"), "{xml}");
         assert!(xml.contains(r#"<fgColor rgb="FF00FF00"/>"#), "{xml}");
         assert_eq!(read(&xml).xfs[1].fill, Fill::solid(Color::Rgb(0x00FF00)));
+    }
+
+    /// Print draws a gradient only under a solid fill, so a gradient under any other pattern is
+    /// written as that pattern: the file shows what the program showed.
+    #[test]
+    fn a_gradient_under_a_pattern_is_written_as_the_pattern_it_is_drawn_with() {
+        let mut wb = Workbook::new();
+        let gradient = GradientFill::new(GradientKind::linear(0.0), vec![stop(0.0, Color::Rgb(0xFF0000)), stop(1.0, Color::Rgb(0x0000FF))]);
+        let fill = Fill { pattern: PatternType::Gray50, fg: Color::Rgb(0), bg: Color::Rgb(0xFFFFFF), gradient: Some(std::sync::Arc::new(gradient)) };
+        wb.styles.intern(Style { fill: fill.clone(), ..Style::default() });
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        assert!(!xml.contains("gradientFill"), "{xml}");
+        assert!(xml.contains(r#"<patternFill patternType="mediumGray">"#), "{xml}");
+        assert_eq!(read(&xml).xfs[1].fill, Fill { gradient: None, ..fill });
     }
 }
