@@ -361,11 +361,12 @@ fn meta_xml(wb: &Workbook) -> String {
 /// The warnings for what the file does not hold, one line each.
 fn warnings(losses: &Losses) -> Vec<String> {
     let mut out = Vec::new();
-    // What is written in another form says which one in its name, and is not said to be missing.
+    // What is written in another form says which one in its name, and is not said to be missing. Some
+    // names are lists themselves, so a semicolon parts them.
     let (changed, missing): (Vec<&str>, Vec<&str>) = losses.features.iter().copied().partition(|name| name.contains("written"));
     for (names, what) in [(missing, "not written to the file"), (changed, "written to the file in another form")] {
         if !names.is_empty() {
-            out.push(format!("{what}: {}", names.join(", ")));
+            out.push(format!("{what}: {}", names.join("; ")));
         }
     }
     if !losses.formats.is_empty() {

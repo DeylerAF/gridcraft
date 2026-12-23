@@ -197,6 +197,7 @@ fn convert(scratch: &Path, xlsx: &[u8]) -> Option<Vec<u8>> {
     fs::read(out.join("roundtrip.ods")).ok()
 }
 
+#[allow(clippy::cognitive_complexity)]
 #[test]
 fn libreoffice_round_trip_keeps_the_workbook_it_was_written_from() {
     let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(PathBuf::from) else {

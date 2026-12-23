@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, Value};
 use gridcraft_model::{
-    Chart, ChartKind, Color, LineInfo, Plotted, Series, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind,
+    Chart, ChartKind, Color, Plotted, Series, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind,
     SparklineLook, Workbook,
 };
 
@@ -37,8 +37,8 @@ fn book() -> Workbook {
 
 fn hide(wb: &mut Workbook, rows: &[u32], cols: &[u32]) {
     let sh = wb.sheet_mut(0).unwrap();
-    rows.iter().for_each(|row| sh.rows.entry(*row).or_insert_with(LineInfo::default).hidden = true);
-    cols.iter().for_each(|col| sh.cols.entry(*col).or_insert_with(LineInfo::default).hidden = true);
+    rows.iter().for_each(|row| sh.rows.entry(*row).or_default().hidden = true);
+    cols.iter().for_each(|col| sh.cols.entry(*col).or_default().hidden = true);
 }
 
 fn columns(labels: &str) -> Chart {

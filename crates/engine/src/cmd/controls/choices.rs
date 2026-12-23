@@ -103,12 +103,15 @@ fn inside(f: (f64, f64, f64, f64), x: f64, y: f64) -> bool {
     x >= f.0 && x <= f.2 && y >= f.1 && y <= f.3
 }
 
+/// A group box: its index into `sh.controls`, its area, and its frame as (left, top, right, bottom).
+type Frame = (usize, f64, (f64, f64, f64, f64));
+
 /// The option buttons of each group, as indexes into `sh.controls`, each group in creation order.
 /// Option buttons outside every group box form one group of their own.
 pub fn option_groups(sh: &Sheet) -> Vec<Vec<usize>> {
     // Group boxes with their frames, smallest first: the first frame that holds a button is its
     // innermost one. Each frame is measured once, as measuring walks the sheet's custom sizes.
-    let mut frames: Vec<(usize, f64, (f64, f64, f64, f64))> = sh
+    let mut frames: Vec<Frame> = sh
         .controls
         .iter()
         .enumerate()
