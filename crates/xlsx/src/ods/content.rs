@@ -199,7 +199,7 @@ impl<'a> Reader<'a> {
             Keep::Column => self.column(&el),
             Keep::Shapes => {
                 if let Some(state) = self.sheet.as_mut() {
-                    objects::sheet_objects(&el, &mut state.objects, &mut self.objects.unread);
+                    objects::sheet_objects(&el, &mut state.objects, &mut self.objects.unread, &self.styles);
                 }
                 Ok(())
             }
@@ -273,7 +273,7 @@ impl<'a> Reader<'a> {
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
         let end = first.saturating_add(repeat);
-        objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread)?;
+        objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread, &self.styles)?;
         let pieces = {
             let mut cx = RowCx {
                 map: self.sheets,

@@ -521,7 +521,6 @@ fn pt(px: f32) -> String {
 pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
         (!sheet.cell_pictures.is_empty(), "pictures in cells"),
-        (!sheet.shapes.is_empty(), "shapes"),
         (!sheet.sparklines.is_empty(), "sparklines"),
         (!sheet.pivots.is_empty(), "PivotTables"),
         (!sheet.slicers.is_empty(), "slicers"),

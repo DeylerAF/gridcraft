@@ -11,6 +11,7 @@ mod content;
 mod formula;
 mod numfmt;
 mod objects;
+mod shape;
 mod styles;
 mod text;
 
@@ -101,13 +102,15 @@ fn namespaces() -> String {
 /// `content.xml`: the fonts and automatic styles the sheets use, then the sheets themselves.
 fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
     let fonts: String = ctx.autos.fonts.iter().map(|f| font_face(f)).collect();
+    // The arrow-head marker of a line lives with the automatic styles of the document.
+    let autos = ctx.autos.xml() + &objects::marker_xml(&ctx.parts);
     format!(
         "{XML_DECL}<office:document-content{ns} office:version=\"1.3\"><office:scripts/>\
          <office:font-face-decls>{fonts}</office:font-face-decls>\
          <office:automatic-styles>{autos}</office:automatic-styles>\
          <office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>",
         ns = namespaces(),
-        autos = ctx.autos.xml(),
+        autos = autos,
     )
 }
 

@@ -11,6 +11,7 @@ use gridcraft_model::{Anchor, Image, Sheet};
 
 use super::Ctx;
 use super::chart;
+use super::shape;
 
 /// The package parts the objects need, which `write_ods_report` adds to the package.
 #[derive(Default)]
@@ -19,6 +20,17 @@ pub(super) struct Parts {
     pub(super) pictures: BTreeMap<String, (String, Arc<Vec<u8>>)>,
     /// The `content.xml` of each chart object, in order: object `n` is the folder `Object n`.
     pub(super) charts: Vec<String>,
+    /// Whether a line has an arrow head, which needs the marker the document defines.
+    pub(super) markers: bool,
+}
+
+/// The marker of an arrow head, which the document's automatic styles define when a line uses it.
+pub(super) fn marker_xml(parts: &Parts) -> String {
+    if parts.markers {
+        format!("<draw:marker draw:name=\"{}\" svg:viewBox=\"0 0 300 300\" svg:d=\"M150 0l150 300h-300z\"/>", shape::ARROW)
+    } else {
+        String::new()
+    }
 }
 
 /// The cells that hold an object. Each needs its element in the file, even when it holds nothing.
@@ -35,6 +47,9 @@ pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
     }
     for chart in sheet.charts.iter().filter(|c| c.anchor.cell == addr) {
         out.push_str(&chart::frame(ctx, chart));
+    }
+    for drawn in sheet.shapes.iter().filter(|s| s.anchor.cell == addr) {
+        out.push_str(&shape::frame(ctx, drawn));
     }
     out
 }

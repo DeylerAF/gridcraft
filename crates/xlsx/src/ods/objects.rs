@@ -9,14 +9,16 @@
 
 mod chart;
 mod picture;
+mod shape;
 
 use std::sync::Arc;
 
 use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS};
-use gridcraft_model::{Anchor, AnchorMode, Image, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, Image, Shape, Workbook};
 
 use super::SheetMap;
+use super::styles::CellStyles;
 use super::xml::count;
 use crate::{IoError, ReadReport};
 
@@ -44,6 +46,8 @@ pub(super) enum Body {
     Picture { href: String, alt: String },
     /// A chart: the package folder of its object (`./Object 1`).
     Chart { href: String },
+    /// A drawn shape, read in full from its element.
+    Shape(Box<shape::Draft>),
 }
 
 /// The objects one read keeps, by sheet index, and the objects it could not read.
@@ -57,7 +61,7 @@ pub(super) struct Read {
 
 /// The objects in the cells of one row, which sits at `at`. Only the row's own cells are read;
 /// the copies a repeated row stands for hold no objects of their own.
-pub(super) fn row_objects(row: &El, at: u32, out: &mut Vec<Pending>, unread: &mut u64) -> Result<(), IoError> {
+pub(super) fn row_objects(row: &El, at: u32, out: &mut Vec<Pending>, unread: &mut u64, styles: &CellStyles) -> Result<(), IoError> {
     let mut col = 0u32;
     for cell in row.elements() {
         if !matches!(cell.name.as_str(), "table:table-cell" | "table:covered-table-cell") {
@@ -65,7 +69,7 @@ pub(super) fn row_objects(row: &El, at: u32, out: &mut Vec<Pending>, unread: &mu
         }
         let repeat = count(cell, "table:number-columns-repeated")?;
         for child in cell.elements().filter(|c| c.name.starts_with("draw:")) {
-            if let Some(pending) = read_object(child, Some(CellRef::new(at, col)), unread) {
+            if let Some(pending) = read_object(child, Some(CellRef::new(at, col)), unread, styles) {
                 out.push(pending);
             }
         }
@@ -75,9 +79,9 @@ pub(super) fn row_objects(row: &El, at: u32, out: &mut Vec<Pending>, unread: &mu
 }
 
 /// The objects of a `table:shapes` element, which sits on the sheet and has no cell of its own.
-pub(super) fn sheet_objects(shapes: &El, out: &mut Vec<Pending>, unread: &mut u64) {
+pub(super) fn sheet_objects(shapes: &El, out: &mut Vec<Pending>, unread: &mut u64, styles: &CellStyles) {
     for child in shapes.elements().filter(|c| c.name.starts_with("draw:")) {
-        if let Some(pending) = read_object(child, None, unread) {
+        if let Some(pending) = read_object(child, None, unread, styles) {
             out.push(pending);
         }
     }
@@ -85,7 +89,17 @@ pub(super) fn sheet_objects(shapes: &El, out: &mut Vec<Pending>, unread: &mut u6
 
 /// One object element as a [`Pending`]. An object with no size, or of a kind the reader does not
 /// read, is `None` and counted in `unread`.
-fn read_object(el: &El, cell: Option<CellRef>, unread: &mut u64) -> Option<Pending> {
+fn read_object(el: &El, cell: Option<CellRef>, unread: &mut u64, styles: &CellStyles) -> Option<Pending> {
+    if let Some(placed) = shape::read(el, styles) {
+        return Some(Pending {
+            cell,
+            x: placed.x,
+            y: placed.y,
+            width: placed.width,
+            height: placed.height,
+            body: Body::Shape(Box::new(placed.draft)),
+        });
+    }
     let size = (px(el, "svg:width"), px(el, "svg:height"));
     let (Some(width), Some(height)) = size else {
         *unread += 1;
@@ -159,6 +173,22 @@ pub(super) fn attach(
                     }
                     None => unread += 1,
                 },
+                Body::Shape(draft) => {
+                    kept += 1;
+                    let draft = *draft;
+                    sheet.shapes.push(Shape {
+                        id,
+                        kind: draft.kind,
+                        anchor,
+                        fill: draft.fill,
+                        line: draft.line,
+                        text: draft.text,
+                        format: draft.format,
+                        rotation: draft.rotation,
+                        geometry: draft.geometry,
+                        math: Default::default(),
+                    });
+                }
                 Body::Chart { href } => match chart::load(package, &href, map) {
                     Some(mut chart) => {
                         kept += 1;

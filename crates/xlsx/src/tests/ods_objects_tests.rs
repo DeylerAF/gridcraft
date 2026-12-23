@@ -526,9 +526,95 @@ fn libreoffice_renders_the_written_pictures_and_charts_to_pdf() {
     let Some(dir) = scratch("pdf") else { return };
     let mut wb = objects_fixture();
     wb.sheets.extend(charts_fixture().sheets);
+    wb.sheets.extend(shapes_fixture().sheets);
     let input = dir.join("objects.ods");
     std::fs::write(&input, write_ods(&wb).expect("written")).expect("the file is saved");
     let pdf = soffice_convert(&dir, &input, "pdf");
     assert!(pdf.starts_with(b"%PDF"), "LibreOffice writes a PDF");
     assert!(pdf.len() > 1000, "the PDF has content: {} bytes", pdf.len());
+}
+
+/// What a shape holds, apart from its id: its kind, colours, text, format, geometry and where it is.
+fn shape_key(s: &Shape) -> String {
+    format!(
+        "{:?} fill={:?} line={:?} text={:?} rot={:.1} geometry={:?} format={:?} cell={}:{} at={:.1},{:.1} size={:.1}x{:.1}",
+        s.kind,
+        s.fill,
+        s.line,
+        s.text,
+        s.rotation,
+        s.geometry,
+        s.format,
+        s.anchor.cell.row,
+        s.anchor.cell.col,
+        s.anchor.dx + 0.0,
+        s.anchor.dy + 0.0,
+        s.anchor.width,
+        s.anchor.height
+    )
+}
+
+fn sorted_shapes(sheet: &Sheet) -> Vec<String> {
+    let mut keys: Vec<String> = sheet.shapes.iter().map(shape_key).collect();
+    keys.sort();
+    keys
+}
+
+#[test]
+fn shapes_are_written_and_read_back_with_their_kinds_formats_and_places() {
+    let wb = shapes_fixture();
+    let bytes = write_ods(&wb).expect("the workbook is written");
+    let (back, report) = read_ods(&bytes).expect("the written file reads back");
+    assert!(report.warnings.is_empty(), "nothing is left out: {:?}", report.warnings);
+    let before = sorted_shapes(&wb.sheets[0]);
+    let after = sorted_shapes(&back.sheets[0]);
+    assert_eq!(before.len(), 8, "the fixture has eight shapes");
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_broken_shape_is_left_out_and_reported() {
+    let body = "<table:table table:name=\"Sheet1\"><table:table-row><table:table-cell>\
+        <draw:custom-shape svg:width=\"1in\" svg:height=\"1in\"><draw:enhanced-geometry draw:type=\"ooxml-\"/></draw:custom-shape>\
+        <draw:rect svg:x=\"0in\" svg:y=\"0in\"/>\
+        <draw:line svg:x1=\"0in\" svg:y1=\"0in\"/>\
+        <draw:custom-shape svg:width=\"1in\" svg:height=\"1in\"><draw:enhanced-geometry draw:type=\"ooxml-rect\"/></draw:custom-shape>\
+        </table:table-cell></table:table-row></table:table>";
+    let bytes = package(body, &[]);
+    let (back, report) = read_ods(&bytes).expect("a broken shape does not stop the read");
+    assert_eq!(back.sheets[0].shapes.len(), 1, "only the valid shape is kept");
+    assert!(report.warnings.iter().any(|w| w.contains("not read")), "the report names them: {:?}", report.warnings);
+}
+
+#[test]
+fn libreoffice_places_the_written_turned_shape_where_it_was_written() {
+    let _guard = crate::tests::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = scratch("shapes") else { return };
+    let wb = shapes_fixture();
+    let input = dir.join("shapes.ods");
+    std::fs::write(&input, write_ods(&wb).expect("written")).expect("the file is saved");
+    let (back, _) = crate::read_xlsx(&soffice_convert(&dir, &input, "xlsx")).expect("the converted file reads");
+    let turned: Vec<&Shape> = back.sheets[0].shapes.iter().filter(|s| s.rotation.abs() > 1.0).collect();
+    assert_eq!(turned.len(), 1, "the turned rectangle is read back turned");
+    let shape = turned[0];
+    assert!((shape.rotation - 30.0).abs() < 0.5, "the turn is kept: {}", shape.rotation);
+    assert_eq!((shape.anchor.cell.row, shape.anchor.cell.col), (8, 1), "it is still at B9");
+    assert!(shape.anchor.dx.abs() < 2.0 && shape.anchor.dy.abs() < 2.0, "its corner is still at the cell: {:?}", shape.anchor);
+}
+
+#[test]
+fn libreoffice_written_shapes_read_back_with_their_kinds_and_places() {
+    let _guard = crate::tests::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = scratch("shapes-from-xlsx") else { return };
+    let xlsx = dir.join("shapes.xlsx");
+    std::fs::write(&xlsx, crate::write_xlsx(&shapes_fixture()).expect("the fixture is written as XLSX")).expect("the file is saved");
+    let (back, _) = read_ods(&soffice_convert(&dir, &xlsx, "ods")).expect("the LibreOffice file reads");
+    let shapes = &back.sheets[0].shapes;
+    assert_eq!(shapes.len(), 8, "every shape is read: {:?}", shapes.iter().map(|s| s.kind).collect::<Vec<_>>());
+    let kinds: Vec<ShapeKind> = shapes.iter().map(|s| s.kind).collect();
+    assert!(kinds.contains(&ShapeKind::Ellipse), "an ellipse is read: {kinds:?}");
+    // LibreOffice writes a text box of an XLSX as a shape with its text, not as a draw:frame, so it reads back as a rectangle.
+    assert!(kinds.contains(&ShapeKind::Rectangle), "rectangles are read: {kinds:?}");
+    assert!(shapes.iter().any(|s| s.geometry.as_ref().is_some_and(|g| g.preset == "star5")), "the star keeps its preset");
+    assert!(shapes.iter().any(|s| s.text == "Two\nlines"), "the text keeps its two lines");
 }
