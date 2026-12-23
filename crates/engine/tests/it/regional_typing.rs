@@ -260,7 +260,7 @@ fn csv_written_in_the_region_reads_back_with_its_numbers() {
     let text = String::from_utf8(bytes.clone()).unwrap();
     assert!(text.contains("1,5;2,25"), "{text:?}");
 
-    let (wb, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead { as_text: false, region: Some(region_of("es-ES")) }).unwrap();
+    let (wb, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead { region: Some(region_of("es-ES")), ..CsvRead::default() }).unwrap();
     let sh = wb.active().unwrap();
     assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(1.5));
     assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(2.25));
@@ -392,7 +392,7 @@ fn a_regional_csv_reopens_each_date_as_the_same_day() {
         let d = s.doc().unwrap();
         csv_regional_bytes(&d.wb, false, region_of("es-ES")).unwrap()
     };
-    let (wb, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead { as_text: false, region: Some(region_of("es-ES")) }).unwrap();
+    let (wb, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead { region: Some(region_of("es-ES")), ..CsvRead::default() }).unwrap();
     let sh = wb.active().unwrap();
     assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 4, 5).unwrap()), "5 April, not 4 May");
     assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 2, 3).unwrap()), "3 February");
@@ -519,4 +519,22 @@ fn a_regional_list_of_dates_is_stored_as_the_days_it_reads() {
     };
     assert_eq!(stored(&s), stored(&en));
     assert!(stored(&s).contains("2026-04-05,2026-04-06"), "{}", stored(&s));
+}
+
+/// Text copied in another program is read as it would be typed: in the session's region when the host says so.
+#[test]
+fn text_of_another_program_is_pasted_in_the_region() {
+    let pasted = |regional: bool| {
+        let mut s = Session::new();
+        s.execute("file.new", json!({})).unwrap();
+        s.execute("app.region", json!({"region": "es-ES"})).unwrap();
+        s.execute("edit.paste", json!({"at": "A1", "text": "1.234,5\t31/05/2026\tuno\n0,25\t1/6/2026\t=SUMA", "regional": regional})).unwrap();
+        let wb = s.doc().unwrap().wb.clone();
+        ["A1", "A2", "B1", "B2", "C1"].map(|cell| wb.sheets[0].value(CellRef::parse(cell).unwrap()))
+    };
+    let [a1, a2, b1, b2, c1] = pasted(true);
+    assert_eq!((a1, a2, c1), (Value::Number(1234.5), Value::Number(0.25), Value::text("uno")));
+    assert_eq!(b2.to_number().unwrap() - b1.to_number().unwrap(), 1.0, "the first of June follows the last of May");
+    let [a1, ..] = pasted(false);
+    assert_ne!(a1, Value::Number(1234.5));
 }
