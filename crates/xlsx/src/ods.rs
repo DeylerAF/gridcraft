@@ -7,6 +7,7 @@ mod content;
 mod encrypted;
 pub(crate) mod formula;
 mod styles;
+mod validation;
 mod views;
 mod write;
 mod xml;

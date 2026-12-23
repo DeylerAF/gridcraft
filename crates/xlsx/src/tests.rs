@@ -37,6 +37,7 @@ mod ods_roundtrip_tests;
 mod ods_sheet_tests;
 mod ods_style_tests;
 mod ods_tests;
+mod ods_validation_tests;
 mod ods_write_tests;
 mod package_check;
 mod page_order;

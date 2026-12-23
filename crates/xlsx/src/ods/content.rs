@@ -13,6 +13,7 @@ use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::formula;
 use super::styles::CellStyles;
+use super::validation;
 use super::views::{TableView, Views};
 use super::xml::{Capture, attr, count};
 use crate::read::SheetNames;
@@ -49,6 +50,8 @@ struct SheetState {
     row: u32,
     /// The next column to size, 0-based.
     col: u32,
+    /// The cells set on each validation, by the validation's name.
+    validated: BTreeMap<String, Vec<CellRef>>,
     /// The default cell style of each column, by its start: its end and the style.
     col_defaults: BTreeMap<u32, (u32, String)>,
 }
@@ -71,6 +74,10 @@ pub(super) struct Reader<'a> {
     row_groups: Vec<bool>,
     /// The view settings of `settings.xml`.
     views: Views,
+    /// The validation definitions of `table:content-validations`, by name.
+    definitions: BTreeMap<String, validation::Definition>,
+    /// The validated cells of each sheet, by the sheet's index, joined once the document is read.
+    validated: Vec<(usize, BTreeMap<String, Vec<CellRef>>)>,
 }
 
 impl<'a> Reader<'a> {
@@ -90,6 +97,8 @@ impl<'a> Reader<'a> {
             sheet: None,
             row_groups: Vec::new(),
             views,
+            definitions: BTreeMap::new(),
+            validated: Vec::new(),
         }
     }
 
@@ -146,7 +155,7 @@ impl<'a> Reader<'a> {
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
-        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new() });
+        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new(), validated: BTreeMap::new() });
         Ok(())
     }
 
@@ -170,6 +179,10 @@ impl<'a> Reader<'a> {
 
     fn close_sheet(&mut self) {
         if let Some(state) = self.sheet.take() {
+            let index = self.wb.sheets.len();
+            if !state.validated.is_empty() {
+                self.validated.push((index, state.validated));
+            }
             self.wb.sheets.push(Arc::new(state.sheet));
         }
     }
@@ -186,7 +199,11 @@ impl<'a> Reader<'a> {
             Keep::Row => self.row(&el),
             Keep::Column => self.column(&el),
             Keep::Named => self.names(&el),
-            Keep::Database | Keep::Validations | Keep::Conditional => {
+            Keep::Validations => {
+                self.definitions = validation::read_block(&el, self.sheets, &mut self.counts.unread_blocks)?;
+                Ok(())
+            }
+            Keep::Database | Keep::Conditional => {
                 self.counts.unread_blocks += 1;
                 Ok(())
             }
@@ -321,6 +338,15 @@ fn store_lines(lines: &mut BTreeMap<u32, LineInfo>, range: std::ops::Range<u32>,
 
 /// Puts one piece of a row at `row` (the row `shift` below the first copy of the row).
 fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &mut Budget) -> Result<(), IoError> {
+    if let Some(name) = &piece.validation {
+        // Past the limit a cell is not kept, and the validation it is under is counted as unread.
+        if budget.validated < validation::MAX_VALIDATED_CELLS {
+            budget.validated += 1;
+            state.validated.entry(name.clone()).or_default().push(CellRef::new(row, piece.col));
+        } else {
+            budget.validated_dropped += 1;
+        }
+    }
     if piece.cols_span > 1 || piece.rows_span > 1 {
         let end_row = row.saturating_add(piece.rows_span - 1);
         let end_col = piece.col.saturating_add(piece.cols_span - 1);
@@ -452,6 +478,13 @@ pub(super) fn final_names(ods: &[String]) -> (Vec<String>, bool) {
 impl Reader<'_> {
     /// The workbook and its report, with one warning for each kind of thing left out.
     pub(super) fn finish(mut self) -> (Workbook, ReadReport) {
+        self.counts.unread_blocks += self.budget.validated_dropped;
+        for (index, cells) in std::mem::take(&mut self.validated) {
+            let sheet_validations = validation::sheet_validations(cells, &self.definitions, &mut self.counts.unread_blocks);
+            if let Some(sheet) = self.wb.sheets.get_mut(index) {
+                Arc::make_mut(sheet).validations = sheet_validations;
+            }
+        }
         let c = &self.counts;
         if c.external > 0 {
             self.report.warn(format!("{} formulas refer to other documents; their saved results were kept.", c.external));

@@ -44,6 +44,10 @@ pub(super) struct Budget {
     pub(super) placed_text: u64,
     /// Rows and columns whose size, visibility or outline level is stored.
     pub(super) lines: u64,
+    /// Cells set on a validation and kept for it, up to the limit.
+    pub(super) validated: u64,
+    /// Cells set on a validation past the limit, which are not kept.
+    pub(super) validated_dropped: u64,
 }
 
 /// The borrows a row's cells need.
@@ -62,6 +66,8 @@ pub(super) struct RowCx<'c> {
 /// One cell of a row, at its column, with its spans. `cell` is `None` for a merged cell with no
 /// content, which still merges.
 pub(super) struct Piece {
+    /// The validation the cell is under (`table:content-validation-name`), by its name.
+    pub(super) validation: Option<String>,
     pub(super) col: u32,
     pub(super) cols_span: u32,
     pub(super) rows_span: u32,
@@ -93,8 +99,9 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         let matrix = matrix_size(el)?;
         let merged = !covered && (cols_span > 1 || rows_span > 1);
         let note = if covered { None } else { annotation(el)? };
+        let validation = if covered { None } else { attr(el, "table:content-validation-name")?.map(str::to_string) };
         let link = if covered { None } else { hyperlink(el, cx) };
-        if template.is_some() || merged || note.is_some() || link.is_some() {
+        if template.is_some() || merged || note.is_some() || link.is_some() || validation.is_some() {
             let per_copy = template.as_ref().map_or(0, stored_text).saturating_add(extra_text(note.as_ref(), link.as_ref()));
             for k in 0..repeat {
                 let at = col.saturating_add(k);
@@ -113,7 +120,16 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
                 let (cols_span, rows_span) = if merged { (cols_span, rows_span) } else { (1, 1) };
                 // A matrix formula is set in its anchor cell only; the copies are not matrices.
                 let matrix = if k == 0 { matrix } else { None };
-                out.push(Piece { col: at, cols_span, rows_span, matrix, cell, note: note.clone(), link: link.clone() });
+                out.push(Piece {
+                    validation: validation.clone(),
+                    col: at,
+                    cols_span,
+                    rows_span,
+                    matrix,
+                    cell,
+                    note: note.clone(),
+                    link: link.clone(),
+                });
             }
         }
         col = col.saturating_add(repeat);
