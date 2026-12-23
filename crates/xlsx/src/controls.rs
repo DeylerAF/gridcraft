@@ -8,15 +8,21 @@
 //! - a legacy VML shape with `x:ClientData`, in the sheet's VML drawing (shared with notes).
 //!
 //! Reading prefers the properties part and falls back to the VML. Values are clamped to the
-//! 0..30000 whole numbers sliders and spin buttons take. Controls of other kinds (check boxes,
-//! list boxes, drop-downs, ActiveX controls) are left to pass-through (`passthrough.rs`), which
-//! keeps them unchanged; a sheet can hold both, in one `<controls>` element and one VML drawing.
+//! 0..30000 whole numbers sliders and spin buttons take. Buttons, scroll bars, spin buttons, check
+//! boxes, option buttons, drop-downs, list boxes, group boxes and labels are modelled. ActiveX
+//! controls and kinds not named here are left to pass-through (`passthrough.rs`), which keeps them
+//! unchanged; a sheet can hold both, in one `<controls>` element and one VML drawing.
+//!
+//! Attributes of the properties part the model has no field for are kept in `FormControl::extra`
+//! and written back, so an untouched control comes back as it was.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, CONTROL_MAX, ControlAction, ControlKind, FormControl, MacroInput, Sheet};
+use gridcraft_model::{
+    Anchor, AnchorMode, CONTROL_MAX, CheckState, ControlAction, ControlKind, DEFAULT_LINES, FormControl, ListSelection, MacroInput, Sheet,
+};
 
 use crate::package::Rel;
 use crate::read::Ctx;
@@ -33,22 +39,157 @@ const NS_XDR: &str = "http://schemas.openxmlformats.org/drawingml/2006/spreadshe
 
 /// The most controls read from one sheet.
 const MAX_CONTROLS: usize = 10_000;
+/// The most positions read from one list's `multiSel`, and the largest position (a row number).
+const MAX_SELECTED: usize = 10_000;
+const MAX_POSITION: u32 = 1_048_576;
+/// Most attributes of a properties part kept in `extra`, and the longest kept value.
+const MAX_EXTRA: usize = 32;
+const MAX_EXTRA_VALUE: usize = 1_024;
+/// Most attributes of a caption's font kept, and the longest kept value.
+const MAX_FONT: usize = 16;
 
+/// The `objectType` of a control properties part (MS-XLSX): `CheckBox`, `Radio`, `Drop`, `List`,
+/// `GBox`, `Label`, and the names of the kinds that were there before.
 fn object_type(k: ControlKind) -> &'static str {
     match k {
         ControlKind::Button => "Button",
         ControlKind::Slider => "Scroll",
         ControlKind::Spin => "Spin",
+        ControlKind::CheckBox => "CheckBox",
+        ControlKind::OptionButton => "Radio",
+        ControlKind::DropDown => "Drop",
+        ControlKind::ListBox => "List",
+        ControlKind::GroupBox => "GBox",
+        ControlKind::Label => "Label",
     }
 }
 
+/// The `ObjectType` of a VML shape's client data: the same as `objectType`, except a check box
+/// is `Checkbox` there.
+fn vml_object_type(k: ControlKind) -> &'static str {
+    match k {
+        ControlKind::CheckBox => "Checkbox",
+        other => object_type(other),
+    }
+}
+
+/// The kind named by an `objectType` or a VML `ObjectType` (any case).
 fn kind_of(t: &str) -> Option<ControlKind> {
     match t.trim().to_ascii_lowercase().as_str() {
         "button" => Some(ControlKind::Button),
         "scroll" => Some(ControlKind::Slider),
         "spin" => Some(ControlKind::Spin),
+        "checkbox" => Some(ControlKind::CheckBox),
+        "radio" => Some(ControlKind::OptionButton),
+        "drop" => Some(ControlKind::DropDown),
+        "list" => Some(ControlKind::ListBox),
+        "gbox" => Some(ControlKind::GroupBox),
+        "label" => Some(ControlKind::Label),
         _ => None,
     }
+}
+
+/// The word `checked` takes in a properties part (`Checked`, `Unchecked`, `Mixed`).
+fn checked_word(s: CheckState) -> &'static str {
+    match s {
+        CheckState::Unchecked => "Unchecked",
+        CheckState::Checked => "Checked",
+        CheckState::Mixed => "Mixed",
+    }
+}
+
+/// A state from `checked` or the VML `Checked` element: the words, or 1 (checked) and 2 (mixed).
+fn state_of(t: &str) -> CheckState {
+    match t.trim().to_ascii_lowercase().as_str() {
+        "checked" | "1" | "true" => CheckState::Checked,
+        "mixed" | "2" => CheckState::Mixed,
+        _ => CheckState::Unchecked,
+    }
+}
+
+/// The selection type a list takes (`selType`, VML `SelType`), any case.
+fn selection_of(t: &str) -> Option<ListSelection> {
+    match t.trim().to_ascii_lowercase().as_str() {
+        "single" => Some(ListSelection::Single),
+        "multi" => Some(ListSelection::Multi),
+        "extend" => Some(ListSelection::Extend),
+        _ => None,
+    }
+}
+
+fn selection_word(s: ListSelection) -> &'static str {
+    match s {
+        ListSelection::Single => "Single",
+        ListSelection::Multi => "Multi",
+        ListSelection::Extend => "Extend",
+    }
+}
+
+/// The positions in a `multiSel` text: numbers or ranges (`1-3`, `2:4`), separated by commas or
+/// spaces. Positions outside 1..=MAX_POSITION, and anything past MAX_SELECTED, are left out.
+fn positions(t: &str) -> Vec<u32> {
+    let mut out: Vec<u32> = Vec::new();
+    for tok in t.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+        if out.len() >= MAX_SELECTED {
+            break;
+        }
+        let (a, b) = tok.split_once(|c: char| c == '-' || c == ':').unwrap_or((tok, tok));
+        let (Ok(a), Ok(b)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>()) else { continue };
+        for p in a.max(1)..=b.min(MAX_POSITION) {
+            if out.len() >= MAX_SELECTED {
+                break;
+            }
+            out.push(p);
+        }
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// The positions as a `multiSel` text: `1, 3, 4`.
+fn positions_text(sel: &[u32]) -> String {
+    sel.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Whether `k` can be an attribute or element name we write back (letters, digits, `_`).
+fn safe_name(k: &str) -> bool {
+    !k.is_empty() && k.len() <= 64 && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The attributes the model reads from a properties part. Any other attribute is kept in `extra`.
+const MODELLED_ATTRS: &[&str] = &[
+    "objectType",
+    "checked",
+    "fmlaLink",
+    "fmlaRange",
+    "sel",
+    "val",
+    "dropLines",
+    "selType",
+    "multiSel",
+    "firstButton",
+    "noThreeD",
+    "min",
+    "max",
+    "inc",
+    "page",
+    "horiz",
+    "dx",
+];
+
+/// Attributes of a properties part the model has no field for, as read (see `FormControl::extra`).
+fn extra_of(attrs: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in attrs {
+        if out.len() >= MAX_EXTRA {
+            break;
+        }
+        if !MODELLED_ATTRS.contains(&k.as_str()) && safe_name(k) {
+            out.insert(k.clone(), v.chars().take(MAX_EXTRA_VALUE).collect());
+        }
+    }
+    out
 }
 
 /// The macro a button runs, as Excel writes it: `[0]!Name` (this workbook).
@@ -153,27 +294,173 @@ pub fn write(out: &mut Out, rels: &mut Rels, sheet: &Sheet, shape_id: impl Fn(us
 
 /// The control properties part.
 fn ctrl_prop(c: &FormControl) -> String {
-    let mut s = format!("{}<formControlPr xmlns=\"{NS_X14}\" objectType=\"{}\"", crate::write::XML_DECL, object_type(c.kind));
-    match c.kind {
-        ControlKind::Button => {
-            s.push_str(" lockText=\"1\"");
-        }
-        ControlKind::Slider | ControlKind::Spin => {
-            s.push_str(" dx=\"22\"");
-            if let Some(l) = &c.link {
-                let _ = write!(s, " fmlaLink=\"{}\"", esc_attr(l));
-            }
-            if c.kind == ControlKind::Slider && c.horizontal {
-                s.push_str(" horiz=\"1\"");
-            }
-            let _ = write!(s, " inc=\"{}\" max=\"{}\" min=\"{}\"", c.step, c.max, c.min);
-            if c.kind == ControlKind::Slider {
-                let _ = write!(s, " page=\"{}\"", c.page);
-            }
-            let _ = write!(s, " val=\"{}\"", c.value);
-        }
+    let mut s = format!("{}<formControlPr xmlns=\"{NS_X14}\"", crate::write::XML_DECL);
+    for (k, v) in prop_attrs(c) {
+        let _ = write!(s, " {k}=\"{}\"", esc_attr(&v));
     }
     s.push_str("/>");
+    s
+}
+
+/// The attributes of a control's properties part: the model's first, in the order Excel writes
+/// them, then the ones kept in `extra` that the model doesn't write.
+fn prop_attrs(c: &FormControl) -> Vec<(String, String)> {
+    let mut a: Vec<(&str, String)> = vec![("objectType", object_type(c.kind).into())];
+    match c.kind {
+        ControlKind::Button => a.push(("lockText", extra_or(c, "lockText", "1"))),
+        ControlKind::Slider | ControlKind::Spin => {
+            a.push(("dx", "22".into()));
+            push_link(&mut a, c);
+            if c.kind == ControlKind::Slider && c.horizontal {
+                a.push(("horiz", "1".into()));
+            }
+            a.push(("inc", c.step.to_string()));
+            a.push(("max", c.max.to_string()));
+            a.push(("min", c.min.to_string()));
+            if c.kind == ControlKind::Slider {
+                a.push(("page", c.page.to_string()));
+            }
+            a.push(("val", c.value.to_string()));
+        }
+        ControlKind::CheckBox => {
+            a.push(("checked", checked_word(c.state).into()));
+            push_link(&mut a, c);
+            a.push(("lockText", extra_or(c, "lockText", "1")));
+        }
+        ControlKind::OptionButton => {
+            a.push(("checked", checked_word(c.state).into()));
+            if c.first_in_group {
+                a.push(("firstButton", "1".into()));
+            }
+            push_link(&mut a, c);
+            a.push(("lockText", extra_or(c, "lockText", "1")));
+        }
+        ControlKind::DropDown => {
+            a.push(("dropLines", c.lines.to_string()));
+            a.push(("dropStyle", extra_or(c, "dropStyle", "combo")));
+            push_source(&mut a, c);
+            push_link(&mut a, c);
+            a.push(("sel", c.value.to_string()));
+            a.push(("val", c.value.to_string()));
+        }
+        ControlKind::ListBox => {
+            push_source(&mut a, c);
+            push_link(&mut a, c);
+            a.push(("selType", selection_word(c.selection).into()));
+            if c.selection == ListSelection::Single {
+                a.push(("sel", c.value.to_string()));
+                a.push(("val", c.value.to_string()));
+            } else {
+                a.push(("multiSel", positions_text(&c.selected)));
+            }
+        }
+        ControlKind::GroupBox | ControlKind::Label => {}
+    }
+    if c.flat {
+        a.push(("noThreeD", "1".into()));
+    }
+    let mut out: Vec<(String, String)> = a.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+    for (k, v) in &c.extra {
+        if safe_name(k) && !out.iter().any(|(n, _)| n == k) {
+            out.push((k.clone(), v.clone()));
+        }
+    }
+    out
+}
+
+/// The value of a kept attribute `key` of a control, or `default` when it kept none.
+fn extra_or(c: &FormControl, key: &str, default: &str) -> String {
+    c.extra.get(key).map_or(default, String::as_str).to_string()
+}
+
+fn push_link(a: &mut Vec<(&str, String)>, c: &FormControl) {
+    if let Some(l) = &c.link {
+        a.push(("fmlaLink", l.clone()));
+    }
+}
+
+fn push_source(a: &mut Vec<(&str, String)>, c: &FormControl) {
+    if let Some(src) = &c.source {
+        a.push(("fmlaRange", src.clone()));
+    }
+}
+
+/// The VML `Checked` value: 0 unchecked, 1 checked, 2 mixed.
+fn checked_vml(s: CheckState) -> u8 {
+    match s {
+        CheckState::Unchecked => 0,
+        CheckState::Checked => 1,
+        CheckState::Mixed => 2,
+    }
+}
+
+/// The attributes of a caption's `<font>` element, safe to write back.
+fn font_attrs(font: &BTreeMap<String, String>) -> String {
+    let mut s = String::new();
+    for (k, v) in font.iter().take(MAX_FONT) {
+        if safe_name(k) {
+            let _ = write!(s, " {k}=\"{}\"", esc_attr(v));
+        }
+    }
+    s
+}
+
+/// The caption's text box of a control with a caption (see `ControlKind::has_text`), else
+/// nothing. A button's caption is centred; the others follow the `textHAlign` they were read with.
+fn caption_box(c: &FormControl) -> String {
+    if !c.kind.has_text() {
+        return String::new();
+    }
+    let h = c.extra.get("textHAlign").map_or("left", String::as_str);
+    let align = if c.kind == ControlKind::Button {
+        "center"
+    } else if h.eq_ignore_ascii_case("center") {
+        "center"
+    } else if h.eq_ignore_ascii_case("right") {
+        "right"
+    } else {
+        "left"
+    };
+    let text = if c.font.is_empty() { esc(&c.text) } else { format!("<font{}>{}</font>", font_attrs(&c.font), esc(&c.text)) };
+    format!("<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:{align}\">{text}</div></v:textbox>")
+}
+
+/// The client data of the kinds GridCraft writes beyond the common part: check boxes, option
+/// buttons, drop-downs, list boxes, group boxes and labels.
+fn vml_kind(c: &FormControl) -> String {
+    let mut s = String::new();
+    if let Some(l) = &c.link {
+        let _ = write!(s, "<x:FmlaLink>{}</x:FmlaLink>", esc(l));
+    }
+    match c.kind {
+        ControlKind::CheckBox | ControlKind::OptionButton => {
+            let _ = write!(s, "<x:Checked>{}</x:Checked>", checked_vml(c.state));
+            if c.kind == ControlKind::OptionButton && c.first_in_group {
+                s.push_str("<x:FirstButton/>");
+            }
+        }
+        ControlKind::DropDown => {
+            if let Some(src) = &c.source {
+                let _ = write!(s, "<x:FmlaRange>{}</x:FmlaRange>", esc(src));
+            }
+            let _ = write!(s, "<x:Sel>{}</x:Sel><x:DropLines>{}</x:DropLines><x:DropStyle>Combo</x:DropStyle>", c.value, c.lines);
+        }
+        ControlKind::ListBox => {
+            if let Some(src) = &c.source {
+                let _ = write!(s, "<x:FmlaRange>{}</x:FmlaRange>", esc(src));
+            }
+            let _ = write!(s, "<x:SelType>{}</x:SelType>", selection_word(c.selection));
+            if c.selection == ListSelection::Single {
+                let _ = write!(s, "<x:Sel>{}</x:Sel>", c.value);
+            } else {
+                let _ = write!(s, "<x:MultiSel>{}</x:MultiSel>", esc(&positions_text(&c.selected)));
+            }
+        }
+        _ => {}
+    }
+    if c.flat {
+        s.push_str("<x:NoThreeD/>");
+    }
     s
 }
 
@@ -185,7 +472,7 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
     let y = sheet.row_top(from.row) + fdy;
     let mut data = format!(
         "<x:ClientData ObjectType=\"{}\">{}{}<x:Anchor>{}, {}, {}, {}, {}, {}, {}, {}</x:Anchor>",
-        object_type(c.kind),
+        vml_object_type(c.kind),
         // These two elements mean the object does *not* move (size) with its cells.
         if c.anchor.mode == AnchorMode::Absolute { "<x:MoveWithCells/>" } else { "" },
         if c.anchor.mode == AnchorMode::MoveAndSize { "" } else { "<x:SizeWithCells/>" },
@@ -205,11 +492,11 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
         data.push_str("<x:Locked>False</x:Locked>");
     }
     data.push_str("<x:AutoFill>False</x:AutoFill>");
+    if let Some(m) = macro_ref(c) {
+        let _ = write!(data, "<x:FmlaMacro>{}</x:FmlaMacro>", esc(&m));
+    }
     match c.kind {
         ControlKind::Button => {
-            if let Some(m) = macro_ref(c) {
-                let _ = write!(data, "<x:FmlaMacro>{}</x:FmlaMacro>", esc(&m));
-            }
             data.push_str("<x:TextHAlign>Center</x:TextHAlign><x:TextVAlign>Center</x:TextVAlign>");
         }
         ControlKind::Slider | ControlKind::Spin => {
@@ -225,13 +512,10 @@ fn vml_shape(sheet: &Sheet, c: &FormControl, id: u64, z: usize) -> String {
             }
             data.push_str("<x:Dx>22</x:Dx>");
         }
+        _ => data.push_str(&vml_kind(c)),
     }
     data.push_str("</x:ClientData>");
-    let text = if c.kind == ControlKind::Button {
-        format!("<v:textbox style=\"mso-direction-alt:auto\" o:singleclick=\"f\"><div style=\"text-align:center\">{}</div></v:textbox>", esc(&c.text))
-    } else {
-        String::new()
-    };
+    let text = caption_box(c);
     format!(
         "<v:shape id=\"_x0000_s{id}\" type=\"#_x0000_t201\" style=\"position:absolute;margin-left:{:.2}pt;margin-top:{:.2}pt;width:{:.2}pt;height:{:.2}pt;z-index:{}\"{} o:insetmode=\"auto\"><o:lock v:ext=\"edit\" rotation=\"t\"/>{text}{data}</v:shape>",
         pt(x),
@@ -263,6 +547,23 @@ struct Props {
     text: String,
     print: Option<bool>,
     locked: Option<bool>,
+    /// `fmlaRange`: the source of a list.
+    source: Option<String>,
+    /// `checked`: a check box's or option button's state.
+    state: Option<CheckState>,
+    /// `sel`: a list's choice (single) or the position a drop-down shows.
+    sel: Option<i64>,
+    /// `multiSel`: the chosen positions of a list with several choices.
+    multi: Option<String>,
+    sel_type: Option<ListSelection>,
+    /// `dropLines`: the rows a drop-down shows.
+    lines: Option<i64>,
+    first: Option<bool>,
+    flat: Option<bool>,
+    /// The caption's `<font>` attributes (VML only).
+    font: BTreeMap<String, String>,
+    /// Attributes of the properties part the model has no field for.
+    extra: BTreeMap<String, String>,
 }
 
 fn props_from_ctrl_prop(e: &El) -> Props {
@@ -276,11 +577,39 @@ fn props_from_ctrl_prop(e: &El) -> Props {
         page: int("page"),
         val: int("val"),
         horiz: e.attr_bool("horiz"),
-        macro_: None,
-        text: String::new(),
-        print: None,
-        locked: None,
+        source: e.attr("fmlaRange").map(str::to_string),
+        state: e.attr("checked").map(state_of),
+        sel: int("sel"),
+        multi: e.attr("multiSel").map(str::to_string),
+        sel_type: e.attr("selType").and_then(selection_of),
+        lines: int("dropLines"),
+        first: e.attr_bool("firstButton"),
+        flat: e.attr_bool("noThreeD"),
+        extra: extra_of(&e.attrs),
+        ..Props::default()
     }
+}
+
+/// The first `<font>` element under `e` (a VML caption's text box holds it in a `<div>`).
+fn first_font(e: &El, depth: usize) -> Option<&El> {
+    if e.name == "font" {
+        return Some(e);
+    }
+    if depth >= 16 {
+        return None;
+    }
+    e.children.iter().find_map(|k| first_font(k, depth + 1))
+}
+
+/// A caption's `<font>` attributes, bounded and safe to write back.
+fn font_of(e: &El) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for (k, v) in &e.attrs {
+        if out.len() < MAX_FONT && safe_name(k) {
+            out.insert(k.clone(), v.chars().take(MAX_EXTRA_VALUE).collect());
+        }
+    }
+    out
 }
 
 fn props_from_vml(shape: &El) -> Option<Props> {
@@ -290,6 +619,7 @@ fn props_from_vml(shape: &El) -> Option<Props> {
     let int = |n: &str| text_of(n).and_then(|t| t.parse::<f64>().ok()).filter(|v| v.is_finite()).map(|v| v.round() as i64);
     let truth = |n: &str| text_of(n).map(|t| !t.eq_ignore_ascii_case("false"));
     let text = shape.child("textbox").map(|t| all_text(t, 0)).unwrap_or_default().trim().to_string();
+    let font = shape.child("textbox").and_then(|t| first_font(t, 0)).map(font_of).unwrap_or_default();
     Some(Props {
         kind: Some(kind),
         link: text_of("FmlaLink").filter(|t| !t.is_empty()),
@@ -303,6 +633,16 @@ fn props_from_vml(shape: &El) -> Option<Props> {
         text,
         print: truth("PrintObject"),
         locked: truth("Locked"),
+        source: text_of("FmlaRange").filter(|t| !t.is_empty()),
+        state: text_of("Checked").map(|t| state_of(&t)),
+        sel: int("Sel"),
+        multi: text_of("MultiSel").filter(|t| !t.is_empty()),
+        sel_type: text_of("SelType").and_then(|t| selection_of(&t)),
+        lines: int("DropLines"),
+        first: data.child("FirstButton").map(|_| true),
+        flat: data.child("NoThreeD").map(|_| true),
+        font,
+        extra: BTreeMap::new(),
     })
 }
 
@@ -342,6 +682,7 @@ fn build(p: Props, kind: ControlKind, anchor: Anchor, name: Option<&str>, id: u3
     c.value = c.snap(clamp(p.val, c.min) as f64);
     // Only sliders have an orientation; `horiz` is left out for a vertical one.
     c.horizontal = kind != ControlKind::Slider || p.horiz.unwrap_or(false);
+    build_choices(&mut c, &p);
     c.link = p.link.map(|l| l.trim().trim_start_matches('=').to_string()).filter(|l| !l.is_empty() && l.chars().count() <= 300);
     c.text = p.text.chars().take(1_024).collect();
     if let Some(n) = name {
@@ -349,12 +690,41 @@ fn build(p: Props, kind: ControlKind, anchor: Anchor, name: Option<&str>, id: u3
     }
     c.print = p.print.unwrap_or(true);
     c.locked = p.locked.unwrap_or(true);
-    if kind == ControlKind::Button
+    if !matches!(kind, ControlKind::GroupBox | ControlKind::Label)
         && let Some(m) = p.macro_.as_deref().and_then(macro_name)
     {
         c.action = Some(ControlAction::Macro { name: m, input: MacroInput::Selection, output: None });
     }
+    c.lines = p.lines.unwrap_or(i64::from(DEFAULT_LINES)).clamp(1, 100) as u32;
+    c.first_in_group = kind == ControlKind::OptionButton && p.first.unwrap_or(false);
+    c.flat = p.flat.unwrap_or(false);
+    c.font = p.font;
+    c.extra = p.extra;
     c
+}
+
+/// The state, source and choices of a check box, option button, drop-down or list box. A
+/// list's value is its position (`sel`, else `val`), clamped to the whole numbers a control holds.
+fn build_choices(c: &mut FormControl, p: &Props) {
+    match c.kind {
+        ControlKind::CheckBox | ControlKind::OptionButton => c.state = p.state.unwrap_or_default(),
+        ControlKind::DropDown | ControlKind::ListBox => {
+            c.source =
+                p.source.as_deref().map(|s| s.trim().trim_start_matches('=').to_string()).filter(|s| !s.is_empty() && s.chars().count() <= 300);
+            c.value = p.sel.or(p.val).unwrap_or(0).clamp(0, i64::from(CONTROL_MAX)) as u32;
+            if c.kind == ControlKind::ListBox {
+                c.selection = p.sel_type.unwrap_or_default();
+            }
+            if c.selection != ListSelection::Single {
+                c.selected = match p.multi.as_deref() {
+                    Some(t) => positions(t),
+                    None if c.value > 0 => vec![c.value],
+                    None => Vec::new(),
+                };
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The `<control>` elements one child of a `<controls>` element holds: the child itself, or those
@@ -487,12 +857,22 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
         let pr = ctl.child("controlPr");
         let mut p = match (file_props, vml_props) {
             (Some(mut f), v) => {
-                // The properties part has no caption; the VML text box does.
+                // The properties part has no caption; the VML text box does, and the VML fills in
+                // what the part lacks.
                 if let Some(v) = v {
                     f.text = v.text;
+                    f.font = v.font;
                     f.print = f.print.or(v.print);
                     f.locked = f.locked.or(v.locked);
                     f.macro_ = v.macro_;
+                    f.state = f.state.or(v.state);
+                    f.source = f.source.or(v.source);
+                    f.sel = f.sel.or(v.sel);
+                    f.multi = f.multi.or(v.multi);
+                    f.sel_type = f.sel_type.or(v.sel_type);
+                    f.lines = f.lines.or(v.lines);
+                    f.first = f.first.or(v.first);
+                    f.flat = f.flat.or(v.flat);
                 }
                 f
             }
@@ -506,7 +886,7 @@ pub fn read(cx: &mut Ctx<'_>, controls: Option<&El>, vml_rid: Option<&str>, rels
             p.print = pr.attr_bool("print").or(p.print);
             p.locked = pr.attr_bool("locked").or(p.locked);
         }
-        // Other kinds (a check box, a list box) stay with pass-through.
+        // Kinds GridCraft doesn't model (an ActiveX control) stay with pass-through.
         let Some(kind) = p.kind else { continue };
         let anchor =
             pr.and_then(|pr| pr.child("anchor")).and_then(|a| anchor_from_markers(a, sheet)).or_else(|| shape.and_then(|s| vml_anchor(s, sheet)));
