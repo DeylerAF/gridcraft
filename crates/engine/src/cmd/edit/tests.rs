@@ -1468,6 +1468,17 @@ fn skip_blanks_cuts_the_destination_rule_only_over_the_populated_cells() {
 }
 
 #[test]
+fn values_and_number_formats_leave_the_destination_rule_when_the_source_has_none() {
+    // The paste brings number formats, not formats: a rule the source does not have stays put.
+    let mut s = cf_book();
+    s.execute("cell.set", json!({"cell": "A1", "input": "5"})).unwrap();
+    expression_rule(&mut s, "B1:B3", "=B1>0");
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "valuesAndNumberFormats", "at": "B1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 B1:B3 B1>0"]);
+}
+
+#[test]
 fn a_data_bar_copied_to_the_next_column_joins_its_rule() {
     let mut s = cf_book();
     s.execute("home.conditionalFormat", json!({"range": "A1:A3", "rule": {"type": "dataBar", "min": {"type": "formula", "value": "MIN(C1:C10)"}}}))

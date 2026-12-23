@@ -416,9 +416,12 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
         }
-        // Formats bring their conditional formats, and "values and number formats" the number
-        // formats only; values, formulas, comments and validation bring none.
-        if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Formats | What::ValuesAndNumberFormats) {
+        // Formats bring their conditional formats, and "values and number formats" bring one only
+        // when the source has one over the cells copied: without it the destination's rules stay as
+        // they are. Values, formulas, comments and validation bring none.
+        let src_has_rules = src_sheet.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.intersection(&src).is_some()));
+        let brings_rules = what != What::ValuesAndNumberFormats || src_has_rules;
+        if !link && !cut_move && brings_rules && matches!(what, What::All | What::AllExceptBorders | What::Formats | What::ValuesAndNumberFormats) {
             let plan = CondCopy {
                 src,
                 anchor: at,
