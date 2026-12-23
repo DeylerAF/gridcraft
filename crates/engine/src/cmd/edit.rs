@@ -203,8 +203,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
         let cur_selection = e.selection.clone();
         label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
+        d.restore_workbook(e.wb, e.selection);
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
@@ -230,8 +229,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_wb = d.wb.clone();
         let cur_selection = d.selection.clone();
         label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
+        d.restore_workbook(e.wb, e.selection);
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);

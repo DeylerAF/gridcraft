@@ -1412,7 +1412,7 @@ fn a_paste_to_another_sheet_copies_the_rule_and_moves_its_formula() {
 
 #[test]
 fn a_transposed_copy_of_a_rule_turns_its_relative_references() {
-    // A2 is one row below A1, so once transposed it is one column right of C1: the copy reads D1.
+    // The copy at D1 is the transposed image of A2, which checks A3, so its formula checks E1.
     let mut s = cf_book();
     expression_rule(&mut s, "A1:A3", "=A2>2");
     s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
@@ -1873,4 +1873,55 @@ fn leaving_a_sheet_keeps_its_selected_range_without_making_the_file_dirty() {
     assert_eq!(s.doc().unwrap().is_dirty(), dirty, "switching sheets is view state");
     s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
     assert_eq!(s.doc().unwrap().selection.ranges, vec![gridcraft_core::RangeRef::parse("B2:C3").unwrap()]);
+}
+
+#[test]
+fn each_sheet_keeps_its_active_cell_when_sheets_are_moved_and_copied() {
+    let mut s = cf_book();
+    s.execute("home.insertSheet", json!({"name": "Mid"})).unwrap();
+    s.execute("home.insertSheet", json!({"name": "Last"})).unwrap();
+    let names = |s: &Session| s.doc().unwrap().wb.sheets.iter().map(|sh| sh.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&s), ["Sheet1", "Mid", "Last"]);
+    s.execute("sheet.activate", json!({"sheet": "Sheet1"})).unwrap();
+    s.execute("selection.set", json!({"range": "C3:E9"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Mid"})).unwrap();
+    s.execute("selection.set", json!({"cell": "D5"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": "Last"})).unwrap();
+    s.execute("selection.set", json!({"cell": "F7"})).unwrap();
+
+    // Each sheet's active cell as the user sees it, after switching to it.
+    let shown = |s: &mut Session, name: &str| {
+        s.execute("sheet.activate", json!({"sheet": name})).unwrap();
+        s.doc().unwrap().selection.active.a1()
+    };
+    // The saved active cell of each sheet in order, read back from the file: `name=cell`.
+    let saved = |s: &mut Session| {
+        let (back, _) = crate::io::open_bytes("x.xlsx", &saved_bytes(s)).unwrap();
+        back.sheets.iter().map(|sh| format!("{}={}", sh.name, sh.view_active.a1())).collect::<Vec<_>>()
+    };
+
+    s.execute("sheet.move", json!({"sheet": 0, "to": 2})).unwrap();
+    assert_eq!(names(&s), ["Mid", "Last", "Sheet1"]);
+    assert_eq!(shown(&mut s, "Mid"), "D5");
+    assert_eq!(shown(&mut s, "Last"), "F7");
+    assert_eq!(shown(&mut s, "Sheet1"), "C3");
+    assert_eq!(saved(&mut s), ["Mid=D5", "Last=F7", "Sheet1=C3"]);
+
+    s.execute("sheet.move", json!({"sheet": "Mid", "to": 0, "copy": true})).unwrap();
+    assert_eq!(names(&s), ["Mid (2)", "Mid", "Last", "Sheet1"]);
+    assert_eq!(shown(&mut s, "Mid (2)"), "D5", "a copy starts on the cell its sheet was on");
+    assert_eq!(shown(&mut s, "Mid"), "D5");
+    assert_eq!(shown(&mut s, "Last"), "F7");
+    assert_eq!(saved(&mut s), ["Mid (2)=D5", "Mid=D5", "Last=F7", "Sheet1=C3"]);
+
+    // Undo takes the copy and then the move back, and each sheet is on its cell again.
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(names(&s), ["Mid", "Last", "Sheet1"]);
+    assert_eq!(shown(&mut s, "Mid"), "D5");
+    assert_eq!(shown(&mut s, "Last"), "F7");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(names(&s), ["Sheet1", "Mid", "Last"]);
+    assert_eq!(shown(&mut s, "Sheet1"), "C3");
+    assert_eq!(shown(&mut s, "Mid"), "D5");
+    assert_eq!(shown(&mut s, "Last"), "F7");
 }
