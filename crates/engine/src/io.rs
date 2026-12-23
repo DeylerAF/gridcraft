@@ -1623,6 +1623,38 @@ pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
     gridcraft_model::b64::decode(s)
 }
 
+/// The resolution, in whole dots an inch across and down, a PNG (`pHYs`) or a JPEG (JFIF) records, when it
+/// records a plausible one.
+pub fn image_density(bytes: &[u8]) -> Option<(f32, f32)> {
+    // whole ones: a PNG has its dots in a metre, so 96 an inch reads as 95.9866
+    let dots = |number: f64| (10.0..=10_000.0).contains(&number).then_some(number.round() as f32);
+    let short = |at: usize| Some(f64::from(u16::from_be_bytes(bytes.get(at..at.checked_add(2)?)?.try_into().ok()?)));
+    let long = |at: usize| Some(u32::from_be_bytes(bytes.get(at..at.checked_add(4)?)?.try_into().ok()?));
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let mut at = 8_usize;
+        for _ in 0..64 {
+            match bytes.get(at.checked_add(4)?..at.checked_add(8)?)? {
+                b"pHYs" => {
+                    let metre = |at: usize| dots(f64::from(long(at)?) * 0.0254);
+                    return Some((metre(at + 8)?, metre(at + 12)?)).filter(|_| bytes.get(at + 16) == Some(&1));
+                }
+                b"IDAT" | b"IEND" => return None,
+                _ => at = at.checked_add(12)?.checked_add(long(at)? as usize)?,
+            }
+        }
+        return None;
+    }
+    if !bytes.starts_with(&[0xFF, 0xD8]) || bytes.get(6..11) != Some(b"JFIF\0") {
+        return None;
+    }
+    let unit = match bytes.get(13)? {
+        1 => 1.0,
+        2 => 2.54,
+        _ => return None,
+    };
+    Some((dots(short(14)? * unit)?, dots(short(16)? * unit)?))
+}
+
 /// Pixel size of a PNG or JPEG from its header.
 pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
     if data.starts_with(&[0x89, b'P', b'N', b'G']) {

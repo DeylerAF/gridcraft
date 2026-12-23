@@ -6336,6 +6336,23 @@ fn image_cell(s: &Session, id: u32) -> Option<CellRef> {
     s.doc().unwrap().wb.active().unwrap().images.iter().find(|i| i.id == id).map(|i| i.anchor.cell)
 }
 
+/// A picture of 192 dots an inch is half as large as one that says nothing.
+#[test]
+fn a_picture_is_inserted_at_its_own_resolution() {
+    let mut s = s();
+    let png = tiny_png();
+    let dense = [&png[..33], &[0, 0, 0, 9, 112, 72, 89, 115, 0, 0, 29, 135, 0, 0, 29, 135, 1, 143, 229, 241, 101], &png[33..]].concat();
+    for (at, (data, side)) in [(png, 2.0), (dense, 1.0)].into_iter().enumerate() {
+        s.execute("insert.picture", json!({"base64": crate::io::base64_encode(&data)})).unwrap();
+        let anchor = &s.active().unwrap().wb.active().unwrap().images[at].anchor;
+        assert_eq!((anchor.width, anchor.height), (side, side));
+    }
+    let mut jpeg = b"\xFF\xD8\xFF\xE0\0\x10JFIF\0\x01\x01\x02\0\x28\0\x50\0\0".to_vec();
+    assert_eq!(crate::io::image_density(&jpeg), Some((102.0, 203.0)), "dots in a centimetre");
+    jpeg[13] = 0;
+    assert_eq!(crate::io::image_density(&jpeg), None);
+}
+
 /// Every undo step holds a copy of the workbook. A picture's bytes and the VBA project are shared
 /// between those copies instead of copied into each: a 20 MB picture used to cost another 20 MB
 /// for every cell typed on its sheet, up to 100 steps (2 GB).

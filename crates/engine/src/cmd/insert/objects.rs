@@ -68,6 +68,9 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
         .map(str::to_string)
         .unwrap_or_else(|| if data.starts_with(&[0x89, b'P', b'N', b'G']) { "image/png".into() } else { "image/jpeg".into() });
     let (w, h) = crate::io::image_size(&data).unwrap_or((320, 240));
+    // at the resolution the picture records, in the pixels of a sheet
+    let (across, down) = crate::io::image_density(&data).unwrap_or((96.0, 96.0));
+    let (w, h) = (w as f32 * 96.0 / across, h as f32 * 96.0 / down);
     let d = s.doc()?;
     // Sheet protection locks drawing objects, as for a text box's text.
     if d.wb.active().is_some_and(|sh| sh.is_protected()) {
@@ -75,15 +78,15 @@ pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let id = d.wb.next_object_id();
     let at = cell_param(s, p, "at")?.unwrap_or(d.selection.active);
-    let scale = (640.0 / w.max(1) as f32).min(1.0);
+    let scale = (640.0 / w.max(1.0)).min(1.0);
     let img = Image {
         id,
         anchor: Anchor {
             cell: at,
             dx: 0.0,
             dy: 0.0,
-            width: f64_param(p, "width").map(|v| v as f32).unwrap_or(w as f32 * scale),
-            height: f64_param(p, "height").map(|v| v as f32).unwrap_or(h as f32 * scale),
+            width: f64_param(p, "width").map(|v| v as f32).unwrap_or(w * scale),
+            height: f64_param(p, "height").map(|v| v as f32).unwrap_or(h * scale),
             // Excel inserts pictures as "Move but don't size with cells" (`editAs="oneCell"`).
             mode: anchor_mode_param(p).unwrap_or(gridcraft_model::AnchorMode::MoveOnly),
         },
