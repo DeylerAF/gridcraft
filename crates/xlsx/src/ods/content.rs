@@ -13,6 +13,7 @@ use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::formula;
 use super::objects;
+use super::print;
 use super::styles::CellStyles;
 use super::validation;
 use super::views::{TableView, Views};
@@ -26,6 +27,8 @@ use std::collections::BTreeMap;
 
 /// Most sheets in one document.
 pub(super) const MAX_SHEETS: usize = 1024;
+/// Page breaks one sheet keeps, over its rows and its columns.
+const MAX_BREAKS: usize = 1024;
 
 /// What a captured subtree is, by the element that opened it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,13 @@ struct SheetState {
     col_defaults: BTreeMap<u32, (u32, String)>,
     /// The objects of the sheet, read from its rows and its `table:shapes`.
     objects: Vec<objects::Pending>,
+    /// The `table:print-ranges` of the table, as the document states them.
+    print_ranges: Option<String>,
+    /// The repeated rows and columns (first and last, 0-based) read from the header containers.
+    title_rows: Vec<(u32, u32)>,
+    title_cols: Vec<(u32, u32)>,
+    /// Whether a page break past the most one sheet keeps was left out.
+    breaks_dropped: bool,
 }
 
 /// The reader's state over the whole document.
@@ -79,6 +89,9 @@ pub(super) struct Reader<'a> {
     row_groups: Vec<bool>,
     /// The view settings of `settings.xml`.
     views: Views,
+    /// The open `table:table-header-rows` and `table:table-header-columns` containers.
+    header_rows_open: u32,
+    header_cols_open: u32,
     /// The validation definitions of `table:content-validations`, by name.
     definitions: BTreeMap<String, validation::Definition>,
     /// The validated cells of each sheet, by the sheet's index, joined once the document is read.
@@ -104,6 +117,8 @@ impl<'a> Reader<'a> {
             sheet: None,
             row_groups: Vec::new(),
             views,
+            header_rows_open: 0,
+            header_cols_open: 0,
             definitions: BTreeMap::new(),
             validated: Vec::new(),
             objects: objects::Read::default(),
@@ -122,6 +137,8 @@ impl<'a> Reader<'a> {
             Some(keep) => self.capture = Some((keep, Capture::new(name, attrs)?)),
             None if name == "table:table" && in_spreadsheet => self.open_sheet(attrs)?,
             None if name == "table:table-row-group" => self.row_groups.push(!attrs.iter().any(|(k, v)| k == "table:display" && v == "false")),
+            None if name == "table:table-header-rows" => self.header_rows_open += 1,
+            None if name == "table:table-header-columns" => self.header_cols_open += 1,
             None => {}
         }
         self.stack.push(name.to_string());
@@ -150,6 +167,9 @@ impl<'a> Reader<'a> {
         let name = self.finals.get(index).cloned().unwrap_or_default();
         let attr_of = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         let mut sheet = Sheet::new(name);
+        let master = print::master_name(self.styles.styles(), attr_of("table:style-name"));
+        print::page_setup(self.styles.styles(), &master, &mut sheet.print, &mut self.report);
+        sheet.print.excluded = attr_of("table:print") == Some("false");
         let props = self.styles.sheet_props(attr_of("table:style-name"));
         sheet.tab_color = props.tab_color.map(Color::Rgb);
         sheet.right_to_left = props.right_to_left;
@@ -164,7 +184,19 @@ impl<'a> Reader<'a> {
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
-        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new(), validated: BTreeMap::new(), objects: Vec::new() });
+        let print_ranges = attr_of("table:print-ranges").map(str::to_string);
+        self.sheet = Some(SheetState {
+            sheet,
+            row: 0,
+            col: 0,
+            col_defaults: BTreeMap::new(),
+            validated: BTreeMap::new(),
+            objects: Vec::new(),
+            print_ranges,
+            title_rows: Vec::new(),
+            title_cols: Vec::new(),
+            breaks_dropped: false,
+        });
         Ok(())
     }
 
@@ -179,6 +211,12 @@ impl<'a> Reader<'a> {
         }
         if name == "table:table-row-group" {
             self.row_groups.pop();
+        }
+        if name == "table:table-header-rows" {
+            self.header_rows_open = self.header_rows_open.saturating_sub(1);
+        }
+        if name == "table:table-header-columns" {
+            self.header_cols_open = self.header_cols_open.saturating_sub(1);
         }
         if name == "table:table" {
             self.close_sheet();
@@ -195,7 +233,29 @@ impl<'a> Reader<'a> {
             if !state.objects.is_empty() {
                 self.objects.sheets.push((index, state.objects));
             }
-            self.wb.sheets.push(Arc::new(state.sheet));
+            let mut sheet = state.sheet;
+            self.print_of(&mut sheet, state.print_ranges, state.title_rows, state.title_cols, state.breaks_dropped);
+            self.wb.sheets.push(Arc::new(sheet));
+        }
+    }
+
+    /// The print ranges, repeated rows and columns and page breaks of a sheet, as the model keeps
+    /// them: the first of each, and a warning for what is left out.
+    fn print_of(&mut self, sheet: &mut Sheet, ranges: Option<String>, rows: Vec<(u32, u32)>, cols: Vec<(u32, u32)>, breaks_dropped: bool) {
+        if let Some(text) = ranges {
+            let list = print::print_ranges(&text);
+            if list.len() > 1 {
+                self.report.warn("A sheet with several print ranges keeps the first one; the others are left out.");
+            }
+            sheet.print.print_area = list.into_iter().next();
+        }
+        if rows.len() > 1 || cols.len() > 1 {
+            self.report.warn("A sheet with several repeated row or column blocks keeps the first of each; the others are left out.");
+        }
+        sheet.print.title_rows = rows.first().copied();
+        sheet.print.title_cols = cols.first().copied();
+        if breaks_dropped {
+            self.report.warn(format!("Page breaks past {MAX_BREAKS} on one sheet are left out."));
         }
     }
 
@@ -245,6 +305,10 @@ impl<'a> Reader<'a> {
                 self.counts.unread_blocks += 1;
                 continue;
             };
+            // The print area and titles are read from the table, not kept as names.
+            if matches!(name, "Excel_BuiltIn_Print_Area" | "Excel_BuiltIn_Print_Titles") {
+                continue;
+            }
             match formula::translate(&source, self.sheets) {
                 Ok(expr) => self.wb.names.push(DefinedName {
                     name: name.to_string(),
@@ -265,9 +329,21 @@ impl<'a> Reader<'a> {
         let size = self.styles.column_width(attr(el, "table:style-name")?);
         let hidden = attr(el, "table:visibility")? == Some("collapse");
         let default_style = attr(el, "table:default-cell-style-name")?.map(str::to_string);
+        let breaks = self.styles.breaks_before("table-column", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.col;
         let end = first.saturating_add(repeat).min(MAX_COLS);
+        if self.header_cols_open > 0 && end > first {
+            state.title_cols.push((first, end - 1));
+        }
+        if breaks {
+            for col in first..end {
+                if !push_break(&mut state.sheet.print.col_breaks, col, MAX_COLS) {
+                    state.breaks_dropped = true;
+                    break;
+                }
+            }
+        }
         if let Some(info) = line_info(size, size.is_some(), hidden, 0, None) {
             store_lines(&mut state.sheet.cols, first..end, &info, &mut self.budget, &mut self.counts);
         }
@@ -290,9 +366,22 @@ impl<'a> Reader<'a> {
         let row_default = attr(el, "table:default-cell-style-name")?;
         let row_style = row_default.map(|name| self.styles.id(Some(name), &mut self.wb.styles)).filter(|id| *id != StyleId::DEFAULT);
         let info = line_info(size, custom, hidden, outline, row_style);
+        let breaks = self.styles.breaks_before("table-row", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
         let end = first.saturating_add(repeat);
+        let last = end.min(MAX_ROWS);
+        if self.header_rows_open > 0 && last > first {
+            state.title_rows.push((first, last - 1));
+        }
+        if breaks {
+            for row in first..last {
+                if !push_break(&mut state.sheet.print.row_breaks, row, MAX_ROWS) {
+                    state.breaks_dropped = true;
+                    break;
+                }
+            }
+        }
         objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread, &self.styles)?;
         let pieces = {
             let mut cx = RowCx {
@@ -669,4 +758,17 @@ fn apply_view(sheet: &mut Sheet, view: &TableView) {
     if let Some(grid) = view.grid {
         sheet.show_gridlines = grid;
     }
+}
+
+/// Records a page break before row or column `at` (0-based): none before the first one, which
+/// would print an empty page. Returns false once the sheet keeps [`MAX_BREAKS`] of them.
+fn push_break(breaks: &mut Vec<u32>, at: u32, limit: u32) -> bool {
+    if at == 0 || at >= limit {
+        return true;
+    }
+    if breaks.len() >= MAX_BREAKS {
+        return false;
+    }
+    breaks.push(at);
+    true
 }

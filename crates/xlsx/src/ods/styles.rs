@@ -33,6 +33,19 @@ impl CellStyles {
         CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
     }
 
+    /// The document's styles as craft-odf reads them, for the page layouts and master pages.
+    pub(super) fn styles(&self) -> &Styles {
+        &self.styles
+    }
+
+    /// Whether the table row or column style `name` (of `family`, `table-row` or `table-column`)
+    /// starts a new page (`fo:break-before="page"`).
+    pub(super) fn breaks_before(&self, family: &str, name: Option<&str>) -> bool {
+        let Some(name) = name else { return false };
+        let props = self.styles.resolve(family, Some(name));
+        ["style:table-row-properties", "style:table-column-properties"].iter().any(|group| props.get(group, "fo:break-before") == Some("page"))
+    }
+
     /// The font of a run of a text cell in the text style `name` (a `text:span`'s), over `base`, the
     /// cell's font: only the properties the style states change. A style that names a parent (a
     /// character style of styles.xml, say) also takes what its parents state, the nearest first.
