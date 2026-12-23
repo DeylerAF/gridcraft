@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, Image, Sheet};
+use gridcraft_model::{Anchor, Image, ObjKind, ShapeKind, Sheet};
 
 use super::Ctx;
 use super::chart;
@@ -41,17 +41,36 @@ pub(super) fn anchors(sheet: &Sheet) -> Vec<CellRef> {
 
 /// The frames of the objects anchored in cell `addr`, in the order the sheet holds them.
 pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
+    let here = sheet.images.iter().any(|i| i.anchor.cell == addr)
+        || sheet.charts.iter().any(|c| c.anchor.cell == addr)
+        || sheet.shapes.iter().any(|s| s.anchor.cell == addr);
+    if !here {
+        return String::new();
+    }
+    // Each object keeps its place in the sheet's order, back to front, as its `draw:z-index`.
+    let stacked = sheet.stacked();
+    let z = |kind: ObjKind, id: u32| stacked.iter().position(|(o, _)| o.kind == kind && o.id == id).unwrap_or(0);
     let mut out = String::new();
     for image in sheet.images.iter().filter(|i| i.anchor.cell == addr) {
-        out.push_str(&picture(ctx, image));
+        out.push_str(&with_z_index(picture(ctx, image), z(ObjKind::Image, image.id)));
     }
     for chart in sheet.charts.iter().filter(|c| c.anchor.cell == addr) {
-        out.push_str(&chart::frame(ctx, chart));
+        out.push_str(&with_z_index(chart::frame(ctx, chart), z(ObjKind::Chart, chart.id)));
     }
     for drawn in sheet.shapes.iter().filter(|s| s.anchor.cell == addr) {
-        out.push_str(&shape::frame(ctx, drawn));
+        let kind = if drawn.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };
+        out.push_str(&with_z_index(shape::frame(ctx, drawn), z(kind, drawn.id)));
     }
     out
+}
+
+/// `frame`, one `draw:` element, with its `draw:z-index`: the attribute goes right after the element's name.
+/// A frame that is left out (an empty string) is kept empty.
+fn with_z_index(frame: String, z: usize) -> String {
+    match frame.find([' ', '>', '/']) {
+        Some(end) => format!("{} draw:z-index=\"{z}\"{}", &frame[..end], &frame[end..]),
+        None => frame,
+    }
 }
 
 /// The `draw:frame` of a picture. Its bytes are a package part named by their content, so a

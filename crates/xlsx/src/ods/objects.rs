@@ -38,6 +38,8 @@ pub(super) struct Pending {
     pub(super) width: f64,
     pub(super) height: f64,
     pub(super) body: Body,
+    /// The object's `draw:z-index`, when the file gives one.
+    pub(super) z: Option<u32>,
 }
 
 /// What an object is, and where its content is in the package.
@@ -90,9 +92,11 @@ pub(super) fn sheet_objects(shapes: &El, out: &mut Vec<Pending>, unread: &mut u6
 /// One object element as a [`Pending`]. An object with no size, or of a kind the reader does not
 /// read, is `None` and counted in `unread`.
 fn read_object(el: &El, cell: Option<CellRef>, unread: &mut u64, styles: &CellStyles) -> Option<Pending> {
+    let z = el.attr("draw:z-index").and_then(|z| z.parse::<u32>().ok());
     if let Some(placed) = shape::read(el, styles) {
         return Some(Pending {
             cell,
+            z,
             x: placed.x,
             y: placed.y,
             width: placed.width,
@@ -115,7 +119,7 @@ fn read_object(el: &El, cell: Option<CellRef>, unread: &mut u64, styles: &CellSt
         *unread += 1;
         return None;
     };
-    Some(Pending { cell, x, y, width, height, body })
+    Some(Pending { cell, z, x, y, width, height, body })
 }
 
 /// An attribute of length `name` in pixels, or `None` when it is absent, is not a length, or is
@@ -143,6 +147,8 @@ pub(super) fn attach(
         let Some(slot) = wb.sheets.get_mut(index) else { continue };
         let sheet = Arc::make_mut(slot);
         let mut next_id = 1u32;
+        // (z-index, id) of each object kept: an object with none sorts above all the others.
+        let mut order: Vec<(u32, u32)> = Vec::new();
         for object in objects {
             if kept >= MAX_OBJECTS {
                 unread += 1;
@@ -150,6 +156,7 @@ pub(super) fn attach(
             }
             let id = next_id;
             next_id += 1;
+            let z = object.z.unwrap_or(u32::MAX);
             let (cell, dx, dy) = match object.cell {
                 Some(cell) => (cell, object.x, object.y),
                 None => {
@@ -171,6 +178,7 @@ pub(super) fn attach(
                     Some((mime, data)) => {
                         kept += 1;
                         sheet.images.push(Image { id, anchor, data, mime, alt });
+                        order.push((z, id));
                     }
                     None => unread += 1,
                 },
@@ -189,6 +197,7 @@ pub(super) fn attach(
                         geometry: draft.geometry,
                         math: Default::default(),
                     });
+                    order.push((z, id));
                 }
                 Body::Chart { href } => match chart::load(package, &href, map) {
                     Some(mut chart) => {
@@ -196,10 +205,16 @@ pub(super) fn attach(
                         chart.id = id;
                         chart.anchor = anchor;
                         sheet.charts.push(chart);
+                        order.push((z, id));
                     }
                     None => unread += 1,
                 },
             }
+        }
+        // The file's order, back to front by `draw:z-index`; without one, the order the objects were read in.
+        if order.iter().any(|(z, _)| *z != u32::MAX) {
+            order.sort_unstable();
+            sheet.set_stacking(order.into_iter().map(|(_, id)| id).collect());
         }
     }
     if unread > 0 {

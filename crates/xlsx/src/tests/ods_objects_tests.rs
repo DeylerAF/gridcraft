@@ -711,3 +711,25 @@ fn frames_that_show_one_picture_share_its_bytes() {
     assert_eq!(images.len(), 3, "each frame is a picture");
     assert!(images.iter().all(|i| std::sync::Arc::ptr_eq(&i.data, &images[0].data)), "the frames share one copy of the bytes");
 }
+
+/// The stacking order of the objects is written as `draw:z-index`, back to front, and read back in that order: a
+/// shape set behind another is still behind it after a save, although the file lists the shapes the other way.
+#[test]
+fn the_stacking_order_of_objects_is_written_and_read_back() {
+    let mut s = Sheet::new("Sheet1");
+    s.set_stacking(vec![2, 1]);
+    s.shapes.push(shape(1, ShapeKind::Rectangle, "A1", Color::rgb(0xF2, 0xC1, 0x2E), "front"));
+    s.shapes.push(shape(2, ShapeKind::Rectangle, "A1", Color::rgb(0x2E, 0x86, 0xC1), "back"));
+    let texts = |sheet: &Sheet| -> Vec<String> {
+        sheet
+            .stacked()
+            .into_iter()
+            .filter(|(o, _)| o.kind == gridcraft_model::ObjKind::Shape)
+            .map(|(_, at)| sheet.shapes[at].text.to_string())
+            .collect()
+    };
+    assert_eq!(texts(&s), ["back", "front"]);
+    let bytes = write_ods(&workbook(vec![s])).expect("written");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    assert_eq!(texts(back.sheets[0].as_ref()), ["back", "front"], "the order the file gives is the order the save had");
+}
