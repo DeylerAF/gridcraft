@@ -4669,10 +4669,52 @@ fn saving_an_opened_ods_over_itself_names_what_it_drops() {
     let losses = crate::cmd::file::save_losses(&s, "file.save", &json!({}));
     assert!(losses.messages().iter().any(|m| m.contains("were not read")), "the save names what opening left out: {:?}", losses.messages());
     let saved = s.execute("file.save", json!({})).unwrap();
-    let warnings = saved["warnings"].as_array().expect("the save result warns");
-    assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("Saving as .ods loses"))), "{warnings:?}");
+    let warnings = ods_warnings_of(&saved);
+    assert!(warnings.iter().any(|w| w.contains("were not read")), "{warnings:?}");
+    assert!(!warnings.iter().any(|w| w.contains("Saving as .ods loses")), "no combined line: {warnings:?}");
     let again = crate::cmd::file::save_losses(&s, "file.save", &json!({}));
     assert!(!again.messages().iter().any(|m| m.contains("were not read")), "the file holds what the document holds now");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The string warnings of a save or encode result.
+#[cfg(not(target_arch = "wasm32"))]
+fn ods_warnings_of(result: &serde_json::Value) -> Vec<String> {
+    result["warnings"].as_array().map(|w| w.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Every loss of an .ods save is named once: no warning is repeated in the list.
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_named_once(warnings: &[String]) {
+    let mut distinct = warnings.to_vec();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct.len(), warnings.len(), "a loss is named twice: {warnings:?}");
+}
+
+/// Save As to .ods from an ODS template (`.ots`, read as an import) names what its reader left out, and
+/// Encode Workbook as .ods names it too; each loss once.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn saving_an_ods_template_or_an_encoded_ods_names_what_opening_left_out_once() {
+    let nonce = unique_nonce();
+    let dir = std::env::temp_dir().join(format!("gridcraft-ods-template-{}-{nonce}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let template = dir.join("template.ots");
+    std::fs::write(&template, ods_fixture()).unwrap();
+    let mut s = s();
+    s.execute("file.open", json!({"path": template})).unwrap();
+    s.take_ui_requests();
+    // Encoding first: an .ods save writes the file, so the document then holds what the file holds.
+    let encoded = s.execute("file.saveBytes", json!({"format": "ods"})).unwrap();
+    let encoded = ods_warnings_of(&encoded);
+    assert!(encoded.iter().any(|w| w.contains("were not read")), "an encoded .ods names them: {encoded:?}");
+    assert_named_once(&encoded);
+    let saved_as = dir.join("copy.ods");
+    let saved = s.execute("file.saveAs", json!({"path": saved_as})).unwrap();
+    let warnings = ods_warnings_of(&saved);
+    assert!(warnings.iter().any(|w| w.contains("were not read")), "the template's reader losses are named: {warnings:?}");
+    assert_named_once(&warnings);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

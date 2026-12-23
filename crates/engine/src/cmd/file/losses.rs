@@ -50,9 +50,9 @@ impl SaveLosses {
     /// What to tell the user, one message for each kind of loss.
     pub fn messages(&self) -> Vec<String> {
         let mut messages = Vec::new();
-        if !self.ods.is_empty() {
-            messages.push(format!("Saving as .ods loses content GridCraft did not keep or the format cannot hold: {}", self.ods.join(" ")));
-        }
+        // Each loss is its own message, so the list names it once: the save result carries the writer's
+        // warnings too, and `with_warnings` does not repeat a message it already has.
+        messages.extend(self.ods.iter().cloned());
         if !self.excluded.is_empty() {
             let list = sheet_list(&self.excluded);
             let alternative = if self.native_alternative {
@@ -98,22 +98,24 @@ pub fn save_losses(s: &Session, id: &str, p: &Json) -> SaveLosses {
     let own = d.path.as_deref().filter(|_| id != "file.saveAs");
     let Some(path) = str_param(p, "path").or(own) else { return SaveLosses::default() };
     let kind = super::save_kind(d, path);
+    // The workbook as the save writes it: relative links rebased for the new folder (JSON and ODS).
+    let rebased = match kind {
+        Some(FileKind::Json | FileKind::Ods) => crate::io::source_dir(path).and_then(|dir| gridcraft_xlsx::rebase_links(&d.wb, &dir)),
+        _ => None,
+    };
+    let wb = rebased.as_ref().unwrap_or(&d.wb);
     if kind == Some(FileKind::Ods) {
-        return ods_losses(d);
+        return ods_losses(d, wb);
     }
-    if kind == Some(FileKind::Json)
-        && let Some(rebased) = crate::io::source_dir(path).and_then(|dir| gridcraft_xlsx::rebase_links(&d.wb, &dir))
-    {
-        return format_losses(&rebased, kind);
-    }
-    format_losses(&d.wb, kind)
+    format_losses(wb, kind)
 }
 
-/// What saving the document as .ods loses: what opening its file left out (`ods_read_losses`, which
-/// the document no longer holds once an .ods save wrote it), and what the ODS writer cannot hold.
-fn ods_losses(d: &crate::DocState) -> SaveLosses {
+/// What saving the document as .ods loses: what opening its file left out (`ods_read_losses`: the reader's
+/// warnings of an ODS source, kept until an .ods save writes the file), and what the ODS writer cannot hold
+/// of `wb`, the workbook as the save writes it.
+fn ods_losses(d: &crate::DocState, wb: &gridcraft_model::Workbook) -> SaveLosses {
     let mut ods = d.ods_read_losses.clone();
-    for warning in crate::io::ods_warnings(&d.wb).unwrap_or_default() {
+    for warning in crate::io::ods_warnings(wb).unwrap_or_default() {
         if !ods.contains(&warning) {
             ods.push(warning);
         }
@@ -164,7 +166,11 @@ pub(super) fn reported(s: &mut Session, id: &str, p: &Json, save: fn(&mut Sessio
 /// [`reported`] for `file.saveBytes`, whose format is named instead of a path.
 pub(super) fn reported_bytes(s: &mut Session, p: &Json, save: fn(&mut Session, &Json) -> Result<Json>) -> Result<Json> {
     let name = format!("Book.{}", str_param(p, "format").unwrap_or("xlsx"));
-    let losses = format_losses(&s.doc()?.wb, FileKind::from_path(&name));
+    let kind = FileKind::from_path(&name);
+    let losses = {
+        let d = s.doc()?;
+        if kind == Some(FileKind::Ods) { ods_losses(d, &d.wb) } else { format_losses(&d.wb, kind) }
+    };
     with_warnings(save(s, p)?, losses)
 }
 
