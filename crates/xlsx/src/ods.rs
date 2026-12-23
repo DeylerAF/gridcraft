@@ -7,6 +7,7 @@ mod content;
 pub(crate) mod formula;
 mod styles;
 mod views;
+mod write;
 mod xml;
 
 use std::io::{Cursor, Read};
@@ -16,6 +17,8 @@ use gridcraft_model::Workbook;
 
 use crate::package::MAX_ENTRIES;
 use crate::{IoError, ReadReport};
+
+pub use write::{write_ods, write_ods_report};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 /// Rows and columns whose size, visibility or outline level one read keeps, over all sheets.
