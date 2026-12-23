@@ -27,6 +27,8 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
     }
     // The selection as made (untrimmed), for Insert Copied Cells.
     let mut selected = ranges.first().copied().unwrap_or_default();
+    // Text for other programs can be written the way the person reads it (`regional`).
+    let region = super::typing_region(s, p);
     let d = s.doc()?;
     let Some(sh) = d.wb.sheet(sheet) else { return Err(EngineError::NoDocument) };
     let (wb, range, areas) = if ranges.len() > 1 {
@@ -56,7 +58,11 @@ fn copy_impl(s: &mut Session, p: &Json, cut: bool) -> Result<Json> {
         }
         packed
     };
-    let text = crate::display::range_text(&wb, sheet, range);
+    // The stored clipboard text is the text returned, so the internal paste still recognises its own copy.
+    let text = match region {
+        Some(r) => crate::display::range_text_in(&wb, sheet, range, r),
+        None => crate::display::range_text(&wb, sheet, range),
+    };
     // The HTML rendering is for the host clipboard (UI); it can reach 4 MB, so agents and
     // scripts get it only when they ask for it.
     let html = if p.get("html").and_then(Json::as_bool) == Some(true) { crate::io::range_html(&wb, sheet, range, &text) } else { None };
