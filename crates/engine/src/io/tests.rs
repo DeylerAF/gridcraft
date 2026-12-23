@@ -1959,6 +1959,24 @@ fn an_ods_save_returns_the_warnings_of_what_the_file_cannot_hold() {
 }
 
 #[test]
+fn an_ods_save_keeps_the_spaces_at_the_edges_of_a_text() {
+    use gridcraft_core::Value;
+    use gridcraft_model::{Cell, StyleId};
+    let texts = [" one", "one ", " ", "  two  ", "a\n  b"];
+    let mut book = Workbook::new();
+    let sheet = book.sheet_mut(0).unwrap();
+    for (row, text) in texts.iter().enumerate() {
+        sheet.cells.set(CellRef::new(row as u32, 0), Cell { value: Value::text(*text), formula: None, style: StyleId::DEFAULT, py: None });
+    }
+    let (bytes, warnings) = save_bytes_report(&book, "book.ods").unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (opened, _) = open_bytes("book.ods", &bytes).unwrap();
+    for (row, text) in texts.iter().enumerate() {
+        assert_eq!(opened.sheet(0).unwrap().value(CellRef::new(row as u32, 0)), Value::text(*text), "row {row}");
+    }
+}
+
+#[test]
 fn encode_workbook_as_ods_reopens_with_its_values() {
     use gridcraft_core::Value;
     let mut session = crate::Session::new();
