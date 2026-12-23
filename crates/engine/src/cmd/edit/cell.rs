@@ -135,6 +135,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
     // Both spellings take a string, number or boolean, as typed (#697).
     let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
     let array = bool_param(p, "array").unwrap_or(false);
+    let runs = crate::rich::given_runs(p).map_err(|e| bad("cell.set", e))?;
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -214,10 +215,14 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             return Ok(Json::Null);
         }
         let cell = input_to_cell(&input, sheet, at, &mut cx.wb)?;
-        // A plain text typed over a rich text keeps the formats of the characters it shares.
+        // A plain text typed over a rich text keeps the formats of the characters it shares; a program
+        // that edited the text with its formats gives them all.
         let old = cx.wb.sheet(sheet).and_then(|sh| sh.cell(at)).cloned();
         let cell = cell.map(|mut c| {
-            crate::rich::carry_over(old.as_ref(), &mut c);
+            match runs {
+                Some(runs) => crate::rich::take_runs(runs, &cx.wb.styles.get(c.style).font, &mut c),
+                None => crate::rich::carry_over(old.as_ref(), &mut c),
+            }
             c
         });
         let sh = cx.sheet_mut(sheet)?;

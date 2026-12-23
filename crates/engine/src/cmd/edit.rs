@@ -41,7 +41,15 @@ use selection::{select_all, select_col, select_region, select_row, selection_mov
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("cell.set", "Enter Cell", [], None, "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool}", has_doc, cell_set),
+        cmd!(
+            "cell.set",
+            "Enter Cell",
+            [],
+            None,
+            "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, runs?: [{text, font?}] (the formats of the parts of a text: each a piece of it, with its whole font when it is not the cell's own; taken when they join to the text)}",
+            has_doc,
+            cell_set
+        ),
         cmd!(
             "cell.formatText",
             "Format Part of a Text",

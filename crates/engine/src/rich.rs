@@ -57,6 +57,37 @@ pub(crate) fn carry_over(old: Option<&Cell>, new: &mut Cell) {
     new.rich = RichText::from_runs(out);
 }
 
+/// The largest font size Excel keeps, in points.
+const MAX_SIZE: f32 = 409.0;
+
+/// The `runs` a program gives `cell.set` along with a text it edited with its formats: each a piece of
+/// the text and, when it is not the cell's own, its whole font. `None` when there are none.
+pub(crate) fn given_runs(p: &serde_json::Value) -> std::result::Result<Option<Vec<RichRun>>, String> {
+    match p.get("runs") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(runs) => serde_json::from_value(runs.clone()).map(Some).map_err(|e| format!("`runs`: {e}")),
+    }
+}
+
+/// Gives `cell` the runs it was entered with, in place of the ones it carried over. They are taken only
+/// while they join to the text the cell holds: a number, a formula or a text that was cut or read as
+/// something else has none. A font equal to `base`, the cell's own, is no font of a run.
+pub(crate) fn take_runs(runs: Vec<RichRun>, base: &Font, cell: &mut Cell) {
+    cell.rich = None;
+    let (Value::Text(text), None, None) = (&cell.value, &cell.formula, &cell.py) else {
+        return;
+    };
+    let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
+    if joined != text.as_ref() {
+        return;
+    }
+    let own = |mut font: Font| {
+        font.size = if font.size.is_finite() { font.size.clamp(1.0, MAX_SIZE) } else { base.size };
+        (font != *base).then_some(font)
+    };
+    cell.rich = RichText::from_runs(runs.into_iter().map(|r| RichRun { text: r.text, font: r.font.and_then(own) }).collect());
+}
+
 /// The runs of the cell at `c`, when they are still a true rich text of its text (a formula or a
 /// number has none): what a copy or a move takes along.
 pub(crate) fn kept_at(sh: &gridcraft_model::Sheet, c: gridcraft_core::CellRef) -> Option<std::sync::Arc<RichText>> {

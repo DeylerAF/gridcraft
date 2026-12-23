@@ -35,6 +35,37 @@ fn a_plain_edit_keeps_the_formats_of_the_characters_it_shares() {
 }
 
 #[test]
+fn a_text_edited_with_its_formats_is_entered_with_them() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("one ", false), ("two", true), (" three", false)]);
+    let bold = Font { bold: true, ..Font::default() };
+    let run = |text: &str, font: Option<&Font>| RichRun { text: text.to_string(), font: font.cloned() };
+    let named = |runs: &[(&str, bool)]| Some(runs.iter().map(|(text, bold)| (text.to_string(), *bold)).collect::<Vec<_>>());
+    // Both ends of the text change: the middle keeps its format, which the two texts alone do not tell.
+    let runs = [run("1 ", None), run("two", Some(&bold)), run(" 3", Some(&Font::default()))];
+    s.execute("cell.set", json!({"cell": "A1", "input": "1 two 3", "runs": runs})).unwrap();
+    assert_eq!(bold_runs(&s, "A1"), named(&[("1 ", false), ("two", true), (" 3", false)]));
+    // A font equal to the cell's own is not kept as one of the run, and it is all one step.
+    assert_eq!(runs_on(&s, 0, "A1").expect("runs")[2].1, None);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(bold_runs(&s, "A1"), named(&[("one ", false), ("two", true), (" three", false)]));
+    // Runs that are not the ones of the text, or that come with a number, are not taken.
+    s.execute("cell.set", json!({"cell": "A1", "input": "other", "runs": runs})).unwrap();
+    assert_eq!((v(&s, "A1"), bold_runs(&s, "A1")), (Value::text("other"), None));
+    s.execute("cell.set", json!({"cell": "B1", "input": "12", "runs": [run("12", Some(&bold))]})).unwrap();
+    assert_eq!((v(&s, "B1"), bold_runs(&s, "B1")), (Value::Number(12.0), None));
+    // The apostrophe that makes a text of a number is not in the text, nor in the runs.
+    s.execute("cell.set", json!({"cell": "B2", "input": "'12", "runs": [run("1", None), run("2", Some(&bold))]})).unwrap();
+    assert_eq!(bold_runs(&s, "B2"), named(&[("1", false), ("2", true)]));
+    // A size no letter has is brought back to one it can have; runs of another shape are refused.
+    let huge = Font { size: 1e9, ..Font::default() };
+    s.execute("cell.set", json!({"cell": "B3", "input": "x", "runs": [run("x", Some(&huge))]})).unwrap();
+    assert_eq!(runs_on(&s, 0, "B3").expect("runs")[0].1.as_ref().map(|f| f.size), Some(409.0));
+    assert!(s.execute("cell.set", json!({"cell": "B3", "input": "y", "runs": [{"font": 3}]})).is_err());
+    assert_eq!(v(&s, "B3"), Value::text("x"));
+}
+
+#[test]
 fn typing_a_number_or_a_formula_over_a_rich_cell_drops_its_runs() {
     let mut s = s();
     put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
