@@ -2,7 +2,7 @@
 //! `table:content-validations`, the cells each one is set on, and the hostile cases (a very large
 //! block, a validation over the whole sheet, base cells outside the grid, undefined names).
 
-use gridcraft_core::CellRef;
+use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{CfOperator, ErrorStyle, Validation, ValidationKind};
 
 use super::make_zip;
@@ -192,7 +192,6 @@ fn one_range(kind: ValidationKind, op: CfOperator, f1: &str, range: gridcraft_co
 
 #[test]
 fn a_validation_survives_a_round_trip_through_the_writer() {
-    use gridcraft_core::RangeRef;
     let mut list = one_range(ValidationKind::List, CfOperator::Between, "\"yes,no\"", RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1)));
     list.error_message = "Only yes or no".into();
     list.error_style = ErrorStyle::Information;
@@ -229,7 +228,6 @@ fn a_validation_survives_a_round_trip_through_the_writer() {
 
 #[test]
 fn a_list_range_survives_a_round_trip_as_its_source() {
-    use gridcraft_core::RangeRef;
     let range = one_range(ValidationKind::List, CfOperator::Between, "=$A$1:$A$3", RangeRef::new(CellRef::new(1, 2), CellRef::new(2, 2)));
     let wb = workbook(vec![range], &[]);
     let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();
@@ -240,7 +238,6 @@ fn a_list_range_survives_a_round_trip_as_its_source() {
 
 #[test]
 fn a_validation_past_the_blank_cell_limit_keeps_its_content_cells_and_says_so() {
-    use gridcraft_core::RangeRef;
     // A rule over a whole column with one cell far below the blank limit: the blanks above it are
     // written up to the limit, and the content cell is named as well.
     let rule = one_range(ValidationKind::Whole, CfOperator::Greater, "0", RangeRef::new(CellRef::new(0, 0), CellRef::new(1_048_575, 0)));
@@ -257,7 +254,6 @@ fn a_validation_past_the_blank_cell_limit_keeps_its_content_cells_and_says_so() 
 
 #[test]
 fn a_validation_with_no_spelling_is_left_out_and_reported() {
-    use gridcraft_core::RangeRef;
     let bad = one_range(ValidationKind::Custom, CfOperator::Between, "SUM(", RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
     let wb = workbook(vec![bad], &[(0, 0, 1.0)]);
     let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
@@ -268,7 +264,6 @@ fn a_validation_with_no_spelling_is_left_out_and_reported() {
 
 #[test]
 fn a_validation_whose_base_cell_another_one_covers_is_left_out_and_reported() {
-    use gridcraft_core::RangeRef;
     // The list covers A1:B2, so B2, the base of the custom rule, is not free for it.
     let list = one_range(ValidationKind::List, CfOperator::Between, "\"yes,no\"", RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1)));
     let custom = one_range(ValidationKind::Custom, CfOperator::Between, "ISNUMBER(A1)", RangeRef::new(CellRef::new(1, 1), CellRef::new(3, 1)));
@@ -278,4 +273,74 @@ fn a_validation_whose_base_cell_another_one_covers_is_left_out_and_reported() {
     let (back, _) = read_ods(&bytes).unwrap();
     assert_eq!(back.sheets[0].validations.len(), 1, "only the list is written");
     assert_eq!(back.sheets[0].validations[0].kind, ValidationKind::List);
+}
+
+/// Converts `input` with LibreOffice into the folder `out` as XLSX and returns the new file.
+fn to_xlsx(input: &std::path::Path, out: &std::path::Path) -> Option<std::path::PathBuf> {
+    let profile = std::env::var_os("GRIDCRAFT_ODS_PROFILE").map(std::path::PathBuf::from)?;
+    std::fs::create_dir_all(out).ok()?;
+    let status = std::process::Command::new("soffice")
+        .arg(format!("-env:UserInstallation=file://{}", profile.display()))
+        .args(["--headless", "--convert-to", "xlsx", "--outdir"])
+        .arg(out)
+        .arg(input)
+        .status()
+        .ok()?;
+    if !status.success() {
+        return None;
+    }
+    input.file_stem().map(|stem| out.join(stem).with_extension("xlsx"))
+}
+
+/// Needs `soffice` and the environment variables GRIDCRAFT_ODS_SCRATCH (a folder for the files) and
+/// GRIDCRAFT_ODS_PROFILE (LibreOffice's profile). Without them the test says so and passes.
+#[test]
+fn libreoffice_reads_the_validations_of_a_written_ods_as_xlsx() {
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to run the LibreOffice validation test");
+        return;
+    };
+    if std::env::var_os("GRIDCRAFT_ODS_PROFILE").is_none() || std::process::Command::new("soffice").arg("--version").output().is_err() {
+        eprintln!("skipped: soffice or GRIDCRAFT_ODS_PROFILE is missing");
+        return;
+    }
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let list = Validation {
+        ranges: vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1))],
+        kind: ValidationKind::List,
+        f1: "\"yes,no\"".into(),
+        ..Validation::default()
+    };
+    let whole = Validation {
+        ranges: vec![RangeRef::new(CellRef::new(1, 3), CellRef::new(3, 3))],
+        kind: ValidationKind::Whole,
+        op: CfOperator::Greater,
+        f1: "0".into(),
+        ..Validation::default()
+    };
+    let custom = Validation {
+        ranges: vec![RangeRef::new(CellRef::new(1, 5), CellRef::new(3, 5))],
+        kind: ValidationKind::Custom,
+        f1: "ISNUMBER(A1)".into(),
+        ..Validation::default()
+    };
+    let wb = workbook(vec![list, whole, custom], &[(0, 0, 1.0)]);
+    let out = scratch.join("validations");
+    std::fs::create_dir_all(&out).expect("the scratch folder is created");
+    let ods = out.join("validations.ods");
+    std::fs::write(&ods, write_ods(&wb).expect("the workbook is written")).expect("the file is written");
+    let Some(xlsx) = to_xlsx(&ods, &out.join("converted")) else {
+        panic!("LibreOffice could not convert the written file to xlsx");
+    };
+    let (back, _) = crate::read_xlsx(&std::fs::read(&xlsx).expect("the xlsx is read")).expect("the xlsx reads");
+    let found = &back.sheets[0].validations;
+    for want in &wb.sheets[0].validations {
+        let got = found.iter().find(|v| v.kind == want.kind && v.ranges == want.ranges);
+        let got = got.unwrap_or_else(|| panic!("LibreOffice lost the {:?} validation on {:?}; it read {found:?}", want.kind, want.ranges));
+        assert_eq!(got.f1, want.f1, "the formula of the {:?} validation after LibreOffice", want.kind);
+        // The operator means something for a number rule only; a list or a formula keeps the default.
+        if want.kind == ValidationKind::Whole {
+            assert_eq!(got.op, want.op, "the operator of the whole-number validation after LibreOffice");
+        }
+    }
 }
