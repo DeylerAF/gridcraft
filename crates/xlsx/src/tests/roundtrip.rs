@@ -2140,6 +2140,28 @@ fn minor_scheme_survives_on_every_font() {
     assert_eq!(scheme(false, true), Some(None), "{fonts:?}");
 }
 
+/// A font in the theme's body face that the file does not link to the theme (no `<scheme>`) keeps no link
+/// on a save, the Normal font included: the file stated no link, so the save must not invent one.
+#[test]
+fn a_normal_font_without_the_scheme_link_gains_none_on_a_save() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/></font></fonts>
+        <fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+        <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+        <cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>
+        <cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let file = super::minimal("<sheetData/>", &[("xl/styles.xml", styles)], rels, "");
+    let (wb, _) = read_xlsx(&file).unwrap();
+    assert!(!wb.styles.get(StyleId::DEFAULT).font.minor, "read as no link");
+    let saved = write_xlsx(&wb).unwrap();
+    let mut pkg = Package::open(&saved).unwrap();
+    let st = pkg.read_xml("xl/styles.xml").unwrap().unwrap();
+    let normal = st.child("fonts").unwrap().kids("font").next().unwrap();
+    assert!(normal.child("scheme").is_none(), "a link the file did not state was written");
+    let (back, _) = read_xlsx(&saved).unwrap();
+    assert!(!back.styles.get(StyleId::DEFAULT).font.minor);
+}
+
 fn one_font_workbook(font: &str) -> Vec<u8> {
     let styles = format!(
         r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="1"><font>{font}</font></fonts><fills count="1"><fill><patternFill patternType="none"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#
