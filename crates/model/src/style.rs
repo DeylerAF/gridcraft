@@ -1157,14 +1157,14 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_with_an_automatic_colour_has_no_rgb_and_no_colour_when_all_are_automatic() {
+    fn an_automatic_stop_is_white_and_a_gradient_of_only_automatic_stops_is_white_too() {
         let th = Theme::default();
         let half =
             GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.0, Color::Auto), GradientStop::new(1.0, Color::rgb(0, 0, 255))]);
-        assert_eq!(half.resolved_stops(&th), vec![(1.0, [0, 0, 255])]);
-        assert_eq!(half.color_at(&th, 0.0, 0.0, 10.0, 10.0), Some([0, 0, 255]));
+        assert_eq!(half.resolved_stops(&th), vec![(0.0, [255, 255, 255]), (1.0, [0, 0, 255])]);
+        assert_eq!(half.color_at(&th, 0.0, 0.0, 10.0, 10.0), Some([255, 255, 255]));
         let none = GradientFill::new(GradientKind::linear(0.0), vec![GradientStop::new(0.0, Color::Auto)]);
-        assert_eq!(none.color_at(&th, 0.0, 0.0, 10.0, 10.0), None);
+        assert_eq!(none.color_at(&th, 0.0, 0.0, 10.0, 10.0), Some([255, 255, 255]));
     }
 
     #[test]
