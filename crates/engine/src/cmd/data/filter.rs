@@ -1,4 +1,4 @@
-use super::filter_dates::{self, Period, date_serial, group_contains};
+use super::filter_dates::{self, Period, date_serial};
 use super::sort::sort_key;
 use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
@@ -581,48 +581,67 @@ impl ValueKeys {
     }
 }
 
-/// The date-tree items of one criterion, indexed for the rows. An item holds a row's date when the
-/// row's year, month or day is the item's, as [`group_contains`] reads them, so a set per level answers
-/// in constant time whatever the number of items. Items that name an hour or a minute, or a day with no
-/// month, are checked one by one.
+/// The values of a date from its year down to its second, in that order: `None` for a level an item does
+/// not name (every level of a moment is named).
+type DateLevels = [Option<i64>; 6];
+
+/// The date-tree items of one criterion, indexed for the rows. An item holds a row's date when the row's
+/// year, and each level beneath it that the item names, are the item's, as [`filter_dates::group_contains`] reads them.
+/// The items are kept in one set per combination of named levels, keyed by their values at those levels,
+/// so a row is looked up once per combination: the cost depends on the number of combinations (at most
+/// 32, one per mask of the five levels beneath the year), not on the number of items.
 #[derive(Default)]
 struct DateItems {
-    years: std::collections::HashSet<i32>,
-    months: std::collections::HashSet<(i32, u32)>,
-    days: std::collections::HashSet<(i32, u32, u32)>,
-    finer: Vec<DateGroup>,
+    by_levels: HashMap<u8, std::collections::HashSet<[i64; 6]>>,
 }
 
 impl DateItems {
     fn new(groups: &[DateGroup]) -> Self {
-        let mut items = Self::default();
+        let mut by_levels: HashMap<u8, std::collections::HashSet<[i64; 6]>> = HashMap::new();
         for g in groups {
-            let year = i32::from(g.year);
-            let timed = g.hour.is_some() || g.minute.is_some() || g.second.is_some();
-            match (g.month, g.day) {
-                _ if timed => items.finer.push(*g),
-                (None, None) => {
-                    items.years.insert(year);
-                }
-                (Some(m), None) => {
-                    items.months.insert((year, u32::from(m)));
-                }
-                (Some(m), Some(d)) => {
-                    items.days.insert((year, u32::from(m), u32::from(d)));
-                }
-                (None, Some(_)) => items.finer.push(*g),
-            }
+            let levels = group_levels(g);
+            let named = named_levels(&levels);
+            by_levels.entry(named).or_default().insert(level_key(&levels, named));
         }
-        items
+        Self { by_levels }
     }
 
     /// Whether the moment `t` falls in one of the items.
     fn contains(&self, t: &gridcraft_core::date::DateTime) -> bool {
-        self.years.contains(&t.year)
-            || self.months.contains(&(t.year, t.month))
-            || self.days.contains(&(t.year, t.month, t.day))
-            || self.finer.iter().any(|g| group_contains(g, t))
+        let levels = moment_levels(t);
+        self.by_levels.iter().any(|(&named, keys)| keys.contains(&level_key(&levels, named)))
     }
+}
+
+/// The levels of an item, as an item names them.
+fn group_levels(g: &DateGroup) -> DateLevels {
+    [Some(i64::from(g.year)), g.month.map(i64::from), g.day.map(i64::from), g.hour.map(i64::from), g.minute.map(i64::from), g.second.map(i64::from)]
+}
+
+/// The levels of a moment: every one of them is named.
+fn moment_levels(t: &gridcraft_core::date::DateTime) -> DateLevels {
+    [
+        Some(i64::from(t.year)),
+        Some(i64::from(t.month)),
+        Some(i64::from(t.day)),
+        Some(i64::from(t.hour)),
+        Some(i64::from(t.minute)),
+        Some(i64::from(t.second)),
+    ]
+}
+
+/// The levels an item names, as the bits of a mask: bit 0 is the year, bit 5 the second.
+fn named_levels(levels: &DateLevels) -> u8 {
+    levels.iter().enumerate().filter(|(_, level)| level.is_some()).fold(0, |mask, (i, _)| mask | (1 << i))
+}
+
+/// The values of the levels that `mask` names, and 0 beneath the others, so that an item and a moment
+/// agree on the key of the item's levels exactly when the item holds the moment.
+fn level_key(levels: &DateLevels, mask: u8) -> [i64; 6] {
+    std::array::from_fn(|i| {
+        let named = mask & (1 << i) != 0;
+        levels.get(i).copied().flatten().filter(|_| named).unwrap_or(0)
+    })
 }
 
 /// Precomputed per-criterion statistics, blank flags, and value keys for evaluating rows.
@@ -1723,6 +1742,7 @@ pub fn filter_values(wb: &Workbook, sheet: usize, col: u32) -> Vec<(String, bool
 
 #[cfg(test)]
 mod unicode_filter_tests {
+    use super::super::filter_dates::group_contains;
     use super::*;
 
     fn is_hidden(s: &Session, row: u32) -> bool {
@@ -2039,5 +2059,34 @@ mod unicode_filter_tests {
             }
         }
         assert!(hits > 0, "the span holds dates the items name");
+    }
+
+    /// Items that name an hour, a minute or a day with no month are answered from the index like the others:
+    /// a thousand of them agree with the item list at every probed moment, and the index holds one set for
+    /// each combination of named levels, not one entry per item.
+    #[test]
+    fn timed_date_items_are_answered_from_the_index_by_their_levels() {
+        let groups: Vec<DateGroup> = (0..1_000u32)
+            .map(|i| DateGroup {
+                year: 2000 + (i % 40) as u16,
+                month: (i % 3 != 0).then_some((i % 12 + 1) as u8),
+                day: (i % 4 != 1).then_some((i % 28 + 1) as u8),
+                hour: (i % 5 != 2).then_some((i % 24) as u8),
+                minute: (i % 7 == 3).then_some((i % 60) as u8),
+                second: None,
+            })
+            .collect();
+        let items = DateItems::new(&groups);
+        assert!(items.by_levels.len() <= 32, "{} sets", items.by_levels.len());
+        let mut hits = 0;
+        for day in 36_526..36_546 {
+            for minute in (0..1_440).step_by(13) {
+                let t = datetime_from_serial(DateSystem::D1900, f64::from(day) + f64::from(minute) / 1_440.0).unwrap();
+                let listed = groups.iter().any(|g| group_contains(g, &t));
+                assert_eq!(items.contains(&t), listed, "{}-{}-{} {}:{}", t.year, t.month, t.day, t.hour, t.minute);
+                hits += usize::from(listed);
+            }
+        }
+        assert!(hits > 0, "the probes hit timed items");
     }
 }
