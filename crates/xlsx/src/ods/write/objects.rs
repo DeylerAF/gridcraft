@@ -10,12 +10,15 @@ use gridcraft_core::CellRef;
 use gridcraft_model::{Anchor, Image, Sheet};
 
 use super::Ctx;
+use super::chart;
 
 /// The package parts the objects need, which `write_ods_report` adds to the package.
 #[derive(Default)]
 pub(super) struct Parts {
     /// Pictures by their package path: the media type and the bytes.
     pub(super) pictures: BTreeMap<String, (String, Arc<Vec<u8>>)>,
+    /// The `content.xml` of each chart object, in order: object `n` is the folder `Object n`.
+    pub(super) charts: Vec<String>,
 }
 
 /// The cells that hold an object. Each needs its element in the file, even when it holds nothing.
@@ -29,6 +32,9 @@ pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
     let mut out = String::new();
     for image in sheet.images.iter().filter(|i| i.anchor.cell == addr) {
         out.push_str(&picture(ctx, image));
+    }
+    for chart in sheet.charts.iter().filter(|c| c.anchor.cell == addr) {
+        out.push_str(&chart::frame(ctx, chart));
     }
     out
 }

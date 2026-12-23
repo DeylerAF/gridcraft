@@ -6,6 +6,7 @@
 //! zoom, gridlines) and `meta.xml` (the document properties). What the file cannot hold is left
 //! out, and [`write_ods_report`] names it in the warnings it returns.
 
+mod chart;
 mod content;
 mod formula;
 mod numfmt;
@@ -24,6 +25,8 @@ use crate::IoError;
 
 /// The media type of a spreadsheet package, which is also its first entry.
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
+/// The media type of a chart object's folder.
+const CHART_MIME: &str = "application/vnd.oasis.opendocument.chart";
 const XML_DECL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 
 /// What one write needs: the workbook, the display text of each cell, and what it has built.
@@ -75,8 +78,19 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     for (path, (media, data)) in &ctx.parts.pictures {
         pkg.stored(path, media, data.as_slice());
     }
+    for (index, content) in ctx.parts.charts.iter().enumerate() {
+        let folder = format!("Object {}", index + 1);
+        pkg.folder(&format!("{folder}/"), CHART_MIME);
+        pkg.file(&format!("{folder}/content.xml"), "text/xml", content.as_bytes());
+        pkg.file(&format!("{folder}/styles.xml"), "text/xml", chart_styles_xml().as_bytes());
+    }
     let bytes = pkg.finish().map_err(map_odf)?;
     Ok((bytes, warnings(&ctx.losses)))
+}
+
+/// `styles.xml` of a chart object: an empty style set, which the object needs to load.
+fn chart_styles_xml() -> String {
+    format!("{XML_DECL}<office:document-styles{ns} office:version=\"1.3\"><office:styles/></office:document-styles>", ns = namespaces())
 }
 
 /// The namespace declarations every part carries, from the reader's table of prefixes.

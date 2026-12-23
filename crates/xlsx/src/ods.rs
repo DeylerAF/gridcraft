@@ -103,7 +103,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     content::read(&content, &mut reader)?;
     let objects = std::mem::take(&mut reader.objects);
     let (mut wb, mut report) = reader.finish();
-    objects::attach(&mut package, &mut wb, objects, &mut report)?;
+    objects::attach(&mut package, &mut wb, &map, objects, &mut report)?;
     if settings_failed {
         report.warn("settings.xml could not be read; the views of the sheets were left out.");
     }

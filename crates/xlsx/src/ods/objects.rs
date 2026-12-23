@@ -7,6 +7,7 @@
 //! the cell's top-left corner. An object on the sheet itself (`table:shapes`) has its `svg:x` and
 //! `svg:y` from the sheet's top-left corner, and is placed in the cell that holds that point.
 
+mod chart;
 mod picture;
 
 use std::sync::Arc;
@@ -15,6 +16,7 @@ use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS};
 use gridcraft_model::{Anchor, AnchorMode, Image, Workbook};
 
+use super::SheetMap;
 use super::xml::count;
 use crate::{IoError, ReadReport};
 
@@ -40,6 +42,8 @@ pub(super) struct Pending {
 pub(super) enum Body {
     /// A picture: the package's path (or `./` path) of its bytes, and its description.
     Picture { href: String, alt: String },
+    /// A chart: the package folder of its object (`./Object 1`).
+    Chart { href: String },
 }
 
 /// The objects one read keeps, by sheet index, and the objects it could not read.
@@ -90,7 +94,7 @@ fn read_object(el: &El, cell: Option<CellRef>, unread: &mut u64) -> Option<Pendi
     let x = px(el, "svg:x").unwrap_or(0.0);
     let y = px(el, "svg:y").unwrap_or(0.0);
     let body = match el.name.as_str() {
-        "draw:frame" => picture::body(el),
+        "draw:frame" => chart::body(el).or_else(|| picture::body(el)),
         _ => None,
     };
     let Some(body) = body.filter(|_| width > 0.0 && height > 0.0) else {
@@ -111,7 +115,13 @@ fn px(el: &El, name: &str) -> Option<f64> {
 /// Puts the objects of each sheet into the workbook. A picture is read from the package; a
 /// picture that is missing, or not a format the workbook keeps, is counted in `unread`. The
 /// report names what was left out.
-pub(super) fn attach(package: &mut craft_odf::Package<'_>, wb: &mut Workbook, read: Read, report: &mut ReadReport) -> Result<(), IoError> {
+pub(super) fn attach(
+    package: &mut craft_odf::Package<'_>,
+    wb: &mut Workbook,
+    map: &SheetMap,
+    read: Read,
+    report: &mut ReadReport,
+) -> Result<(), IoError> {
     let mut unread = read.unread;
     let mut kept = 0usize;
     for (index, objects) in read.sheets {
@@ -146,6 +156,15 @@ pub(super) fn attach(package: &mut craft_odf::Package<'_>, wb: &mut Workbook, re
                     Some((mime, data)) => {
                         kept += 1;
                         sheet.images.push(Image { id, anchor, data: Arc::new(data), mime, alt });
+                    }
+                    None => unread += 1,
+                },
+                Body::Chart { href } => match chart::load(package, &href, map) {
+                    Some(mut chart) => {
+                        kept += 1;
+                        chart.id = id;
+                        chart.anchor = anchor;
+                        sheet.charts.push(chart);
                     }
                     None => unread += 1,
                 },

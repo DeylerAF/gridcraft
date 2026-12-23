@@ -520,7 +520,6 @@ fn pt(px: f32) -> String {
 /// The losses a sheet's content carries that the file cannot hold yet, by name.
 pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
-        (!sheet.charts.is_empty(), "charts"),
         (!sheet.cell_pictures.is_empty(), "pictures in cells"),
         (!sheet.shapes.is_empty(), "shapes"),
         (!sheet.sparklines.is_empty(), "sparklines"),

@@ -193,14 +193,14 @@ pub(crate) fn charts_fixture() -> Workbook {
         s.charts.push(chart(id, kind, &cell, Some(title), data));
         id += 1;
     }
-    let mut bubble = chart(id, ChartKind::Bubble, "A54", Some("Bubbles"), vec![series("Size", "Charts!$B$2:$B$4", "Charts!$C$2:$C$4")]);
+    let mut bubble = chart(id, ChartKind::Bubble, "A70", Some("Bubbles"), vec![series("Size", "Charts!$B$2:$B$4", "Charts!$C$2:$C$4")]);
     bubble.series[0].bubble_sizes = Some("Charts!$D$2:$D$4".into());
     s.charts.push(bubble);
-    let mut combo = chart(id + 1, ChartKind::Combo, "F54", Some("Columns and a line"), vec![plan("Plan"), actual("Actual")]);
+    let mut combo = chart(id + 1, ChartKind::Combo, "F70", Some("Columns and a line"), vec![plan("Plan"), actual("Actual")]);
     combo.series[0].kind = Some(ChartKind::ColumnClustered);
     combo.series[1].kind = Some(ChartKind::Line);
     s.charts.push(combo);
-    let mut labelled = chart(id + 2, ChartKind::ColumnClustered, "K54", None, vec![Series { name: Some("Forecast".into()), ..plan("x") }]);
+    let mut labelled = chart(id + 2, ChartKind::ColumnClustered, "K70", None, vec![Series { name: Some("Forecast".into()), ..plan("x") }]);
     labelled.data_labels = true;
     labelled.legend = LegendPos::Top;
     labelled.x_title = Some("Region".into());
@@ -409,4 +409,126 @@ fn libreoffice_opens_the_written_pictures_at_their_cells() {
     let mut cells: Vec<CellRef> = back.sheets[0].images.iter().map(|i| i.anchor.cell).collect();
     cells.sort_by_key(|c| (c.row, c.col));
     assert_eq!(cells, vec![at("F2"), at("H5"), at("A10")], "LibreOffice puts each picture in its cell");
+}
+
+/// What a chart holds that a file must keep: its kind and the kind of each series, its title, legend,
+/// labels, axis titles, and each series' name, references, sizes and colour.
+fn chart_shape(c: &Chart) -> String {
+    let series: Vec<_> =
+        c.series.iter().map(|s| (s.name.clone(), s.categories.clone(), s.values.clone(), s.bubble_sizes.clone(), s.secondary, s.color)).collect();
+    format!(
+        "{:?} {:?} title={:?} legend={:?} labels={} x={:?} y={:?} grid={} series={:?}",
+        c.kind,
+        c.series_kinds(),
+        c.title,
+        c.legend,
+        c.data_labels,
+        c.x_title,
+        c.y_title,
+        c.gridlines,
+        series
+    )
+}
+
+#[test]
+fn charts_are_written_and_read_back_with_their_kinds_series_and_titles() {
+    let wb = charts_fixture();
+    let bytes = write_ods(&wb).expect("the workbook is written");
+    let (back, report) = read_ods(&bytes).expect("the written file reads back");
+    assert!(report.warnings.is_empty(), "nothing is left out: {:?}", report.warnings);
+    let before = &wb.sheets[0].charts;
+    let after = &back.sheets[0].charts;
+    assert_eq!(after.len(), before.len(), "every chart is read back");
+    for original in before {
+        let read = after.iter().find(|c| c.anchor.cell == original.anchor.cell).expect("the chart is at its cell");
+        assert_eq!(chart_shape(read), chart_shape(original), "the chart at {:?}", original.anchor.cell);
+        assert!((read.anchor.width - original.anchor.width).abs() < 0.05, "the width is kept");
+        assert!((read.anchor.height - original.anchor.height).abs() < 0.05, "the height is kept");
+    }
+}
+
+#[test]
+fn a_chart_with_no_content_or_an_unknown_class_is_left_out_and_reported() {
+    let frame = |folder: &str| format!("<draw:frame svg:width=\"2in\" svg:height=\"1in\"><draw:object xlink:href=\"./{folder}\"/></draw:frame>");
+    let body = format!(
+        "<table:table table:name=\"Sheet1\"><table:table-row>\
+         <table:table-cell>{missing}</table:table-cell>\
+         <table:table-cell>{unknown}</table:table-cell>\
+         <table:table-cell>{garbage}</table:table-cell>\
+         </table:table-row></table:table>",
+        missing = frame("Object 9"),
+        unknown = frame("Object 1"),
+        garbage = frame("Object 2"),
+    );
+    let unknown = b"<?xml version=\"1.0\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><office:body><office:chart><chart:chart chart:class=\"chart:stock\"/></office:chart></office:body></office:document-content>";
+    let bytes = package(&body, &[("Object 1/content.xml", unknown.to_vec()), ("Object 2/content.xml", b"not XML at all".to_vec())]);
+    let (back, report) = read_ods(&bytes).expect("a broken chart does not stop the read");
+    assert!(back.sheets[0].charts.is_empty(), "no chart is read from them");
+    assert!(report.warnings.iter().any(|w| w.contains("not read")), "the report names them: {:?}", report.warnings);
+}
+
+/// Runs LibreOffice on `input` to `ext` in `dir`, and returns the converted file's bytes.
+fn soffice_convert(dir: &std::path::Path, input: &std::path::Path, ext: &str) -> Vec<u8> {
+    let out = dir.join("out");
+    let status = std::process::Command::new("soffice")
+        .arg(format!("-env:UserInstallation=file://{}", dir.join("profile").display()))
+        .args(["--headless", "--convert-to", ext, "--outdir"])
+        .arg(&out)
+        .arg(input)
+        .status()
+        .expect("soffice runs");
+    assert!(status.success(), "LibreOffice converts the file to {ext}");
+    let name = input.file_stem().expect("a file name").to_string_lossy().to_string();
+    std::fs::read(out.join(format!("{name}.{ext}"))).expect("the converted file")
+}
+
+#[test]
+fn libreoffice_reads_the_written_charts_with_their_titles_and_ranges() {
+    let _guard = crate::tests::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = scratch("charts") else { return };
+    let input = dir.join("charts.ods");
+    std::fs::write(&input, write_ods(&charts_fixture()).expect("written")).expect("the file is saved");
+    let (back, _) = crate::read_xlsx(&soffice_convert(&dir, &input, "xlsx")).expect("the converted file reads");
+    let charts = &back.sheets[0].charts;
+    let mut titles: Vec<String> = charts.iter().filter_map(|c| c.title.clone()).filter(|t| !t.is_empty()).collect();
+    titles.sort();
+    let mut expected: Vec<String> = charts_fixture().sheets[0].charts.iter().filter_map(|c| c.title.clone()).collect();
+    expected.sort();
+    assert_eq!(titles, expected, "LibreOffice keeps every title");
+    let values = charts.iter().flat_map(|c| c.series.iter().map(|s| s.values.clone())).collect::<Vec<_>>();
+    assert!(values.iter().any(|v| v == "Charts!$B$2:$B$4"), "LibreOffice keeps the plan range: {values:?}");
+    assert!(values.iter().any(|v| v == "Charts!$C$2:$C$4"), "LibreOffice keeps the actual range: {values:?}");
+}
+
+#[test]
+fn libreoffice_written_charts_read_back_with_their_kinds_and_ranges() {
+    let _guard = crate::tests::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = scratch("charts-from-xlsx") else { return };
+    let wb = charts_fixture();
+    let xlsx = dir.join("charts.xlsx");
+    std::fs::write(&xlsx, crate::write_xlsx(&wb).expect("the fixture is written as XLSX")).expect("the file is saved");
+    let (back, _) = read_ods(&soffice_convert(&dir, &xlsx, "ods")).expect("the LibreOffice file reads");
+    let charts = &back.sheets[0].charts;
+    let kinds: Vec<ChartKind> = charts.iter().map(|c| c.kind).collect();
+    assert!(kinds.contains(&ChartKind::Doughnut), "a ring is read as a doughnut: {kinds:?}");
+    assert!(kinds.contains(&ChartKind::Radar), "a radar is read: {kinds:?}");
+    assert!(kinds.contains(&ChartKind::Bubble), "a bubble is read: {kinds:?}");
+    assert!(kinds.iter().any(|k| matches!(k, ChartKind::BarClustered)), "horizontal bars are read: {kinds:?}");
+    let values: Vec<String> = charts.iter().flat_map(|c| c.series.iter().map(|s| s.values.clone())).collect();
+    assert!(values.iter().any(|v| v == "Charts!$B$2:$B$4"), "the plan range is read: {values:?}");
+    let legend: Vec<_> = charts.iter().map(|c| c.legend).collect();
+    assert!(legend.contains(&LegendPos::Top), "the top legend is read: {legend:?}");
+}
+
+#[test]
+fn libreoffice_renders_the_written_pictures_and_charts_to_pdf() {
+    let _guard = crate::tests::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(dir) = scratch("pdf") else { return };
+    let mut wb = objects_fixture();
+    wb.sheets.extend(charts_fixture().sheets);
+    let input = dir.join("objects.ods");
+    std::fs::write(&input, write_ods(&wb).expect("written")).expect("the file is saved");
+    let pdf = soffice_convert(&dir, &input, "pdf");
+    assert!(pdf.starts_with(b"%PDF"), "LibreOffice writes a PDF");
+    assert!(pdf.len() > 1000, "the PDF has content: {} bytes", pdf.len());
 }
