@@ -8,7 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Orientation, PageOrder, PrintSettings, Sheet, Workbook};
+use gridcraft_model::{NotePrintMode, Orientation, PageOrder, PrintSettings, Sheet, Workbook};
 
 use super::make_zip;
 use super::ods_write_tests::{soffice, through_libreoffice};
@@ -427,6 +427,25 @@ fn libreoffice_reads_the_margins_of_empty_and_texted_parts_as_the_writer_gives_t
             assert!((g - w).abs() < 1e-3, "{name}: margin {i} is {g}, not {w}");
         }
     }
+}
+
+#[test]
+fn fit_to_centring_and_the_first_page_footer_read_back() {
+    // The options the round trip above leaves out: a fit to pages, vertical centring, a footer of
+    // the first page and the annotations printed where they are shown.
+    let want = PrintSettings {
+        fit_to: Some((1, 0)),
+        center_v: true,
+        first_footer: "&CFirst page".into(),
+        different_first: true,
+        note_print_mode: Some(NotePrintMode::AsDisplayed),
+        ..PrintSettings::default()
+    };
+    let (bytes, warnings) = write_ods_report(&sheet_with(want.clone()), &|_, _| String::new()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, report) = read_ods(&bytes).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_same_print(&back.sheets[0].print, &want);
 }
 
 #[test]

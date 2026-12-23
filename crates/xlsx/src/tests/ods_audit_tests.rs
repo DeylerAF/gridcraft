@@ -2,8 +2,9 @@
 //! structs has exactly one decision here:
 //!
 //! - `Kept(test)`: the field comes back through a write and a read. The named test must exist.
-//! - `Named(phrase)`: the file cannot hold the field, and the writer names it in its warnings. The
-//!   phrase must appear in the writer's source.
+//! - `Named(phrase)`: the file cannot hold the field's value, and the writer names it in its warnings.
+//!   A runtime trigger in `triggers` sets the field, and `every_named_decision_is_named_when_its_field_is_set`
+//!   checks that the warning carries the phrase.
 //! - `Session(reason)`: the field is session state or a derived value, not document content.
 //! - `Open(reason)`: no decision yet; the reason says what is missing. Each is a loss to repair or to
 //!   verify.
@@ -22,6 +23,13 @@ enum Decision {
 
 use Decision::{Kept, Named, Open, Session};
 
+use std::sync::Arc;
+
+use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_model::{CalcMode, Sheet, SheetProtection, Workbook};
+
+use crate::write_ods_report;
+
 /// A field list of the struct `$ty`, written as a destructuring pattern so that every field must be
 /// named. The pattern has no `..`: a new field makes this macro fail to compile.
 macro_rules! fields_of {
@@ -34,17 +42,12 @@ macro_rules! fields_of {
     }};
 }
 
-/// The writer's source, where the warnings are written.
-const WRITER: &str = concat!(
-    include_str!("../ods/write/mod.rs"),
-    include_str!("../ods/write/content.rs"),
-    include_str!("../ods/write/styles.rs"),
-    include_str!("../ods/protection.rs"),
-    include_str!("../ods/calc.rs"),
-);
-
 /// The tests that name the `Kept` decisions.
-const TESTS: &str = concat!(include_str!("ods_settings_tests.rs"), include_str!("ods_protection_tests.rs"),);
+const TESTS: &str = concat!(
+    include_str!("ods_settings_tests.rs"),
+    include_str!("ods_protection_tests.rs"),
+    include_str!("ods_print_tests.rs"),
+);
 
 const NOT_YET: &str = "not yet checked by this audit";
 
@@ -258,12 +261,44 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Fill", "fg", Open(NOT_YET)),
     ("Fill", "bg", Open(NOT_YET)),
     ("Fill", "gradient", Open(NOT_YET)),
+    // PrintSettings: the page setup of each sheet. The writer keeps the page layout and names the rest.
+    ("PrintSettings", "orientation", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "paper", Kept("paper_names_come_back_in_either_orientation")),
+    ("PrintSettings", "margins", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "print_area", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "title_rows", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "title_cols", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "scale", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "fit_to", Kept("fit_to_centring_and_the_first_page_footer_read_back")),
+    ("PrintSettings", "gridlines", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "headings", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "draft", Named("draft printing")),
+    ("PrintSettings", "center_h", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "center_v", Kept("fit_to_centring_and_the_first_page_footer_read_back")),
+    ("PrintSettings", "error_print_mode", Named("error display when printing")),
+    ("PrintSettings", "header", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "footer", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "row_breaks", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "col_breaks", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "black_and_white", Named("black-and-white printing")),
+    ("PrintSettings", "different_first", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "different_odd_even", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "first_header", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "first_footer", Kept("fit_to_centring_and_the_first_page_footer_read_back")),
+    ("PrintSettings", "even_header", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "even_footer", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "hf_scale_with_doc", Named("headers and footers that do not scale with the document")),
+    ("PrintSettings", "hf_align_with_margins", Named("headers and footers not aligned with the margins")),
+    ("PrintSettings", "page_order", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "excluded", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "first_page_number", Kept("print_settings_survive_a_write_and_a_read_and_a_second_round")),
+    ("PrintSettings", "note_print_mode", Named("notes printed at the end of the sheet")),
 ];
 
 /// The fields of each audited struct, from the compiler's point of view.
 fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
     use gridcraft_model::style::{Alignment, BorderLine, Borders, Fill, Font, Protection, Style};
-    use gridcraft_model::{CalcSettings, Cell, Comment, DefinedName, DocProps, Hyperlink, LineInfo, Sheet, SheetProtection, Workbook, WorkbookView};
+    use gridcraft_model::{CalcSettings, Cell, Comment, DefinedName, DocProps, Hyperlink, LineInfo, PrintSettings, Sheet, SheetProtection, Workbook, WorkbookView};
     vec![
         fields_of!(Workbook {
             sheets,
@@ -375,6 +410,39 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
             edit_objects,
             edit_scenarios,
         }),
+        fields_of!(PrintSettings {
+            orientation,
+            paper,
+            margins,
+            print_area,
+            title_rows,
+            title_cols,
+            scale,
+            fit_to,
+            gridlines,
+            headings,
+            draft,
+            center_h,
+            center_v,
+            error_print_mode,
+            header,
+            footer,
+            row_breaks,
+            col_breaks,
+            black_and_white,
+            different_first,
+            different_odd_even,
+            first_header,
+            first_footer,
+            even_header,
+            even_footer,
+            hf_scale_with_doc,
+            hf_align_with_margins,
+            page_order,
+            excluded,
+            first_page_number,
+            note_print_mode,
+        }),
         fields_of!(CalcSettings { mode, iterative, max_iterations, max_change, precision_as_displayed, r1c1, indirect_reference_syntax }),
         fields_of!(DocProps { title, subject, author, company, keywords, description, custom_properties }),
         fields_of!(WorkbookView { show_sheet_tabs, show_horizontal_scroll, show_vertical_scroll, tab_ratio }),
@@ -406,7 +474,8 @@ fn every_decision_is_backed_by_its_test_or_its_warning_or_its_reason() {
     for (ty, field, decision) in DECISIONS {
         match decision {
             Kept(test) => assert!(TESTS.contains(&format!("fn {test}(")), "{ty}.{field} says it is kept by the test `{test}`, which does not exist"),
-            Named(phrase) => assert!(WRITER.contains(phrase), "{ty}.{field} says the writer names `{phrase}`, which is not in the writer's source"),
+            // Checked by running the writer: see `every_named_decision_is_named_when_its_field_is_set`.
+            Named(_) => {}
             Session(reason) | Open(reason) => assert!(!reason.is_empty(), "{ty}.{field} has no reason"),
         }
     }
@@ -424,3 +493,134 @@ fn the_audit_names_every_field_it_checks() {
 
 /// The number of fields still `Open`. See `the_audit_names_every_field_it_checks`.
 const OPEN_DECISIONS: usize = 113;
+
+/// Sets one field so that the writer must name it: one trigger per `Named` decision.
+type Trigger = fn(&mut Workbook);
+
+fn first_sheet(wb: &mut Workbook) -> &mut Sheet {
+    wb.sheet_mut(0).expect("the workbook has a sheet")
+}
+
+/// A second sheet, which is not the active one, so a value set on it differs from the file's one value.
+fn other_sheet(wb: &mut Workbook) -> &mut Sheet {
+    if wb.sheets.len() < 2 {
+        wb.sheets.push(Arc::new(Sheet::new("Second")));
+    }
+    wb.sheet_mut(1).expect("the workbook has a second sheet")
+}
+
+fn protection(wb: &mut Workbook) -> &mut SheetProtection {
+    first_sheet(wb).protection.get_or_insert_with(SheetProtection::default)
+}
+
+/// The trigger of every field the writer names: `(type, field, trigger)`.
+fn triggers() -> Vec<(&'static str, &'static str, Trigger)> {
+    use gridcraft_model::{
+        Anchor, Color, CustomProperties, ErrorPrintMode, FormControl, Hyperlink, IndirectReferenceSyntax, KeptKind, KeptObject, NotePrintMode, PasswordHash,
+        PivotTable, ShowObjects, Slicer, Sparkline, SparklineKind, SheetViewMode, CellPicture,
+    };
+    let table: &[(&str, &str, Trigger)] = &[
+        ("Workbook", "show_objects", |wb| wb.show_objects = ShowObjects::None),
+        ("Workbook", "structure_password", |wb| wb.structure_password = Some(PasswordHash::new_sha256_digest("secret"))),
+        ("Sheet", "cell_pictures", |wb| {
+            first_sheet(wb).cell_pictures.insert(CellRef::new(0, 0), Arc::new(CellPicture { data: vec![1], mime: "image/png".into(), alt: String::new() }));
+        }),
+        ("Sheet", "show_headings", |wb| other_sheet(wb).show_headings = false),
+        ("Sheet", "show_formulas", |wb| first_sheet(wb).show_formulas = true),
+        ("Sheet", "show_zeros", |wb| other_sheet(wb).show_zeros = false),
+        ("Sheet", "show_outline_symbols", |wb| other_sheet(wb).show_outline_symbols = false),
+        ("Sheet", "summary_below", |wb| first_sheet(wb).summary_below = false),
+        ("Sheet", "summary_right", |wb| first_sheet(wb).summary_right = false),
+        ("Sheet", "show_page_breaks", |wb| other_sheet(wb).show_page_breaks = true),
+        ("Sheet", "kept_objects", |wb| {
+            first_sheet(wb).kept_objects.push(KeptObject {
+                id: 1,
+                anchor: Anchor::default(),
+                kind: KeptKind::Group,
+                name: String::new(),
+                alt: String::new(),
+                drawing: Vec::new(),
+            });
+        }),
+        ("Sheet", "sparklines", |wb| {
+            first_sheet(wb).sparklines.push(Sparkline {
+                cell: CellRef::new(1, 9),
+                source: "B2:B3".into(),
+                kind: SparklineKind::Line,
+                color: Color::Auto,
+                markers: false,
+                group: None,
+            });
+        }),
+        ("Sheet", "slicers", |wb| {
+            first_sheet(wb).slicers.push(Slicer {
+                id: 1,
+                table: String::new(),
+                pivot: None,
+                column: "Region".into(),
+                caption: "Region".into(),
+                anchor: Anchor::default(),
+                selected: None,
+                columns: 1,
+            });
+        }),
+        ("Sheet", "controls", |wb| first_sheet(wb).controls.push(FormControl { id: 1, ..Default::default() })),
+        ("Sheet", "pivots", |wb| first_sheet(wb).pivots.push(PivotTable::default())),
+        ("Sheet", "view_range", |wb| first_sheet(wb).view_range = RangeRef::parse("A1:B2")),
+        ("Sheet", "view", |wb| first_sheet(wb).view = SheetViewMode::PageBreakPreview),
+        ("Sheet", "view_zooms", |wb| first_sheet(wb).view_zooms.page_layout = Some(90)),
+        ("Hyperlink", "tooltip", |wb| {
+            first_sheet(wb).hyperlinks.insert(
+                CellRef::new(0, 0),
+                Hyperlink { target: "https://example.com/".into(), tooltip: Some("Tip".into()), external: true, auto_pasted: false },
+            );
+        }),
+        ("SheetProtection", "password", |wb| protection(wb).password = Some(PasswordHash::new_sha256_digest("secret"))),
+        ("SheetProtection", "legacy_password_hash", |wb| protection(wb).legacy_password_hash = Some(0x1234)),
+        ("SheetProtection", "format_cells", |wb| protection(wb).format_cells = true),
+        ("SheetProtection", "format_columns", |wb| protection(wb).format_columns = true),
+        ("SheetProtection", "format_rows", |wb| protection(wb).format_rows = true),
+        ("SheetProtection", "insert_hyperlinks", |wb| protection(wb).insert_hyperlinks = true),
+        ("SheetProtection", "sort", |wb| protection(wb).sort = true),
+        ("SheetProtection", "edit_objects", |wb| protection(wb).edit_objects = true),
+        ("SheetProtection", "edit_scenarios", |wb| protection(wb).edit_scenarios = true),
+        ("CalcSettings", "mode", |wb| wb.calc.mode = CalcMode::AutomaticExceptTables),
+        ("CalcSettings", "r1c1", |wb| wb.calc.r1c1 = true),
+        ("CalcSettings", "indirect_reference_syntax", |wb| wb.calc.indirect_reference_syntax = Some(IndirectReferenceSyntax::CalcA1)),
+        ("DocProps", "custom_properties", |wb| wb.props.custom_properties = Some(CustomProperties::XlsxOnly)),
+        ("WorkbookView", "show_horizontal_scroll", |wb| wb.view.show_horizontal_scroll = false),
+        ("WorkbookView", "show_vertical_scroll", |wb| wb.view.show_vertical_scroll = false),
+        ("WorkbookView", "tab_ratio", |wb| wb.view.tab_ratio = 300),
+        ("PrintSettings", "draft", |wb| first_sheet(wb).print.draft = true),
+        ("PrintSettings", "error_print_mode", |wb| first_sheet(wb).print.error_print_mode = Some(ErrorPrintMode::Blank)),
+        ("PrintSettings", "black_and_white", |wb| first_sheet(wb).print.black_and_white = Some(true)),
+        ("PrintSettings", "hf_scale_with_doc", |wb| first_sheet(wb).print.hf_scale_with_doc = false),
+        ("PrintSettings", "hf_align_with_margins", |wb| first_sheet(wb).print.hf_align_with_margins = false),
+        ("PrintSettings", "note_print_mode", |wb| first_sheet(wb).print.note_print_mode = Some(NotePrintMode::AtEnd)),
+    ];
+    table.to_vec()
+}
+
+#[test]
+fn every_named_decision_is_named_when_its_field_is_set() {
+    let triggers = triggers();
+    for (ty, field, decision) in DECISIONS {
+        let Named(phrase) = decision else { continue };
+        let Some((_, _, trigger)) = triggers.iter().find(|(t, f, _)| t == ty && f == field) else {
+            panic!("{ty}.{field} is Named but has no trigger in `triggers`");
+        };
+        let mut wb = Workbook::new();
+        trigger(&mut wb);
+        let (_, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+        let text = warnings.join("\n");
+        assert!(text.contains(phrase), "{ty}.{field} is set but the writer does not name `{phrase}`: {text}");
+    }
+}
+
+#[test]
+fn every_trigger_belongs_to_a_named_decision() {
+    for (ty, field, _) in triggers() {
+        let named = DECISIONS.iter().any(|(t, f, d)| *t == ty && *f == field && matches!(d, Named(_)));
+        assert!(named, "{ty}.{field} has a trigger but no Named decision");
+    }
+}
