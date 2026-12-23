@@ -1090,7 +1090,7 @@ fn arabic_fallback_sets_latin_extended_a_in_the_extended_font() {
         }
     }
     let mut subset = arabic::Subset::default();
-    let body = subset.text(Font::Helvetica, text, 12.0, TextDirection::Auto).unwrap();
+    let body = subset.text(Font::Helvetica, text, 12.0, TextDirection::Auto, 0.0, false).unwrap();
     let ext = format!("/F{} ", EXT_FONT + Font::Helvetica.index() + 1);
     assert_eq!(body.contains(&ext), subset.uses_ext[Font::Helvetica.index()], "the page declares the extended font it uses");
     assert!(!body.contains("(?)") && !body.contains("?)"), "no letter falls back to ?: {body}");

@@ -1112,7 +1112,9 @@ impl Page {
         if self.saved.len() >= MAX_SAVE_DEPTH {
             return;
         }
-        let body = match self.arabic.text(font, text, size, direction) {
+        let (bold, italic) = font_emphasis(font);
+        let skew = if italic { SYNTHETIC_SKEW } else { 0.0 };
+        let body = match self.arabic.text(font, text, size, direction, skew, bold) {
             Ok(body) => body,
             Err(error) => {
                 self.error.get_or_insert(error);
@@ -1130,9 +1132,9 @@ impl Page {
         s.push(' ');
         push_rgb(&mut s, color, true);
         // Synthetic bold of a registered face strokes the shaped glyphs too, as standard text does. The
-        // text rendering mode is a text state parameter, so it is set here, outside the text object.
-        if font_emphasis(font).0 {
-            let _ = write!(s, "\n{} w\n2 Tr", n((size * SYNTHETIC_BOLD_LINE).max(0.2)));
+        // line width is set here; the render mode is set in the body, run by run.
+        if bold {
+            let _ = write!(s, "\n{} w", n((size * SYNTHETIC_BOLD_LINE).max(0.2)));
         }
         let _ = write!(s, "\n{body}\nQ");
         self.text_op(&s);

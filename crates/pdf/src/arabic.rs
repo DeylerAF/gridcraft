@@ -67,6 +67,14 @@ fn italic(font: Font) -> bool {
     )
 }
 
+/// Sets the render mode of shaped text to stroke (synthetic bold) or fill, where it changes.
+fn set_render_mode(out: &mut String, stroked: &mut bool, stroke: bool) {
+    if *stroked != stroke {
+        let _ = writeln!(out, "{} Tr", if stroke { 2 } else { 0 });
+        *stroked = stroke;
+    }
+}
+
 struct Face {
     bytes: Cow<'static, [u8]>,
     data: ShaperData,
@@ -483,14 +491,23 @@ impl Subset {
         Ok(index)
     }
 
-    pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection) -> Result<String, Error> {
+    /// The body of shaped `text`. It is drawn in the transform of a synthetic italic of `skew` (zero
+    /// for none) and, with `stroke`, in the render mode of synthetic bold. The Latin letters are drawn
+    /// in their own oblique or bold, so they take the skew back out and are not stroked; the CID font
+    /// has neither and takes both, as standard text does.
+    pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection, skew: f32, stroke: bool) -> Result<String, Error> {
         let font = font.standard();
         let layout = layout(font, text, direction)?;
         let mut out = format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true));
+        // The skew of a letter's text matrix cancels the one of the transform: with `c = -skew` the
+        // letter's shape is the one it has in its own oblique, for any rotation of the transform.
+        let letter_skew = if skew == 0.0 { 0.0 } else { -skew };
+        let mut stroked = false;
         for item in layout.items {
             match item {
                 Item::Glyph { id, x, y, source } => {
                     let index = self.insert(font, id, source)?;
+                    set_render_mode(&mut out, &mut stroked, stroke);
                     let _ = writeln!(
                         out,
                         "/A{} {} Tf 1 0 0 1 {} {} Tm <{:02X}> Tj",
@@ -502,23 +519,35 @@ impl Subset {
                     );
                 }
                 Item::Latin { text, x } => {
-                    let _ = writeln!(out, "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj", font.index() + 1, n(size), n(x * size / 1000.0), pdf_string(&text));
+                    set_render_mode(&mut out, &mut stroked, false);
+                    let _ = writeln!(
+                        out,
+                        "/F{} {} Tf 1 0 {} 1 {} 0 Tm {} Tj",
+                        font.index() + 1,
+                        n(size),
+                        n(letter_skew),
+                        n(x * size / 1000.0),
+                        pdf_string(&text)
+                    );
                 }
                 Item::Ext { text, x } => {
                     if let Some(used) = self.uses_ext.get_mut(font.index()) {
                         *used = true;
                     }
+                    set_render_mode(&mut out, &mut stroked, false);
                     let _ = writeln!(
                         out,
-                        "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj",
+                        "/F{} {} Tf 1 0 {} 1 {} 0 Tm {} Tj",
                         EXT_FONT + font.index() + 1,
                         n(size),
+                        n(letter_skew),
                         n(x * size / 1000.0),
                         pdf_ext_string(&text)
                     );
                 }
                 Item::Cid { text, x } => {
                     self.uses_cid = true;
+                    set_render_mode(&mut out, &mut stroked, stroke);
                     let _ = writeln!(out, "/F{} {} Tf 1 0 0 1 {} 0 Tm {} Tj", CID_FONT + 1, n(size), n(x * size / 1000.0), pdf_utf16_string(&text));
                 }
             }

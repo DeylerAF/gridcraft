@@ -581,3 +581,53 @@ fn a_cjk_fallback_keeps_the_synthetic_italic_because_its_font_has_no_oblique() {
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(runs[1].1[2] > 0.2, "the CJK character is skewed by the synthetic italic: {:?}", runs[1].1);
 }
+
+/// The skew (third entry) of the last `cm` line of a content stream, the transform of shaped text.
+fn cm_skew(text: &str) -> f32 {
+    let cm = text.lines().rfind(|line| line.ends_with(" cm")).expect("shaped text is placed with cm");
+    cm.split_whitespace().nth(2).and_then(|v| v.parse().ok()).expect("the matrix has a skew entry")
+}
+
+/// The text matrix of a line that sets its font, position and string at once, as shaped text does:
+/// the six numbers before `Tm`.
+fn inline_matrix(line: &str) -> Option<[f32; 6]> {
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let at = tokens.iter().position(|t| *t == "Tm")?;
+    let values: Vec<f32> = tokens.get(at.checked_sub(6)?..at)?.iter().filter_map(|v| v.parse().ok()).collect();
+    values.try_into().ok()
+}
+
+#[test]
+fn latin_letters_in_shaped_arabic_under_synthetic_italic_are_slanted_once() {
+    let italic = emphasized(register(font_bytes(&[('x', 500)])), false, true);
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, italic, BLACK, "\u{645}ab");
+    let text = text_of(doc);
+    // The shaped text sits in a space skewed by the synthetic italic. The letters are drawn in their
+    // own oblique, so their text matrix must take that skew back out.
+    let letters = text.lines().find(|l| l.ends_with("(ab) Tj")).expect("the Latin letters are drawn");
+    let matrix = inline_matrix(letters).expect("the letters have a text matrix");
+    let shear = matrix[2] + cm_skew(&text);
+    assert!(shear.abs() < 0.001, "the letters are not skewed a second time: {shear} ({letters})");
+}
+
+#[test]
+fn latin_letters_in_shaped_arabic_under_synthetic_bold_are_not_stroked() {
+    let bold = emphasized(register(font_bytes(&[('x', 500)])), true, false);
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, bold, BLACK, "\u{645}ab");
+    let text = text_of(doc);
+    // The render mode in effect at each drawn line: the last `Tr` before it.
+    let mut mode = 0.0;
+    let mut drawn = Vec::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_suffix(" Tr") {
+            mode = v.parse().unwrap_or(f32::NAN);
+        } else if line.ends_with(" Tj") {
+            drawn.push((mode, line.to_string()));
+        }
+    }
+    let letters = drawn.iter().find(|(_, l)| l.ends_with("(ab) Tj")).expect("the Latin letters are drawn");
+    assert_eq!(letters.0, 0.0, "the letters are drawn in the standard bold, not stroked on top of it: {drawn:?}");
+    assert!(drawn.iter().any(|(m, _)| *m == 2.0), "the Arabic glyphs keep the synthetic bold: {drawn:?}");
+}
