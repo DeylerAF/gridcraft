@@ -309,3 +309,22 @@ fn equal_rich_strings_share_one_entry_of_the_string_table() -> Result<(), Box<dy
     assert_eq!(sst.matches("<si>").count(), 1, "{sst}");
     Ok(())
 }
+
+#[test]
+fn a_run_keeps_the_scheme_link_only_in_the_body_face() -> Result<(), Box<dyn std::error::Error>> {
+    // The body face (Calibri, the default) links to the theme's minor font. A run renamed to another
+    // face keeps the `minor` flag its font was made with, but must not write the link, as a cell's
+    // font does not.
+    let mut wb = Workbook::new();
+    let mut cell = Cell::value(Value::text("ab"));
+    let renamed = Font { name: "Arial".into(), ..Font::default() };
+    cell.rich =
+        RichText::from_runs(vec![RichRun { text: "a".into(), font: Some(Font::default()) }, RichRun { text: "b".into(), font: Some(renamed) }]);
+    wb.sheet_mut(0).ok_or("no sheet")?.cells.set(at("A1"), cell);
+    let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
+    let props: Vec<&str> = sst.split("<rPr>").skip(1).map(|p| p.split("</rPr>").next().unwrap_or_default()).collect();
+    let [body, other] = props.as_slice() else { return Err(format!("two run fonts expected: {sst}").into()) };
+    assert!(body.contains(r#"<rFont val="Calibri"/>"#) && body.contains(r#"<scheme val="minor"/>"#), "{body}");
+    assert!(other.contains(r#"<rFont val="Arial"/>"#) && !other.contains("scheme"), "{other}");
+    Ok(())
+}

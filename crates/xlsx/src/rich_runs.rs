@@ -52,7 +52,8 @@ fn joined_to(runs: Vec<RichRun>, text: &str) -> Option<Arc<RichText>> {
 /// The `<r>` runs of a rich text, for the body of a shared string item. `None` when the runs would
 /// not read back as the same text: each run must read as its own text (the reader's reading), and
 /// the runs as one joined text too, so a reader that decodes the whole item reads the same text.
-pub(crate) fn runs_xml(rich: &RichText) -> Option<String> {
+/// `minor_font` is the workbook's body font, which a run's scheme link needs (see [`run_props_xml`]).
+pub(crate) fn runs_xml(rich: &RichText, minor_font: &str) -> Option<String> {
     let text: Vec<char> = rich.runs.iter().flat_map(|r| r.text.chars()).collect();
     let mut out = String::new();
     let mut raw = String::new();
@@ -67,7 +68,7 @@ pub(crate) fn runs_xml(rich: &RichText) -> Option<String> {
         raw.push_str(&encoded);
         out.push_str("<r>");
         if let Some(font) = &run.font {
-            out.push_str(&run_props_xml(font));
+            out.push_str(&run_props_xml(font, minor_font));
         }
         out.push_str("<t xml:space=\"preserve\">");
         out.push_str(&esc(&encoded));

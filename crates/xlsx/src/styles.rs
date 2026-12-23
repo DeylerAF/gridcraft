@@ -494,10 +494,11 @@ pub fn color_attrs(c: &Color) -> String {
 }
 
 /// A run's own font (`rPr`) as a shared string item writes it: the children in Excel's order, the
-/// name as `rFont`.
-pub(crate) fn run_props_xml(f: &Font) -> String {
+/// name as `rFont`. The scheme link is written only in the workbook's body face (`minor_font`),
+/// as a cell's font is: a run renamed to another face keeps its `minor` flag but not the link.
+pub(crate) fn run_props_xml(f: &Font, minor_font: &str) -> String {
     let mut s = String::new();
-    font_el(f, None, f.minor, true).write_xml(&mut s);
+    font_el(f, None, f.minor && f.name == minor_font, true).write_xml(&mut s);
     s
 }
 

@@ -89,6 +89,8 @@ impl Rels {
 /// Shared string table being built.
 #[derive(Default)]
 pub struct Sst {
+    /// The workbook's body font: a run keeps the scheme link only in that face, as a cell font does.
+    minor_font: String,
     /// Each entry's text and, for a rich text entry, its runs.
     list: Vec<(String, Option<Arc<RichText>>)>,
     map: HashMap<String, u32>,
@@ -104,7 +106,7 @@ impl Sst {
         self.count += 1;
         let rich = rich.filter(|r| r.runs.iter().flat_map(|run| run.text.chars()).eq(s.chars()));
         // Runs that would not read back as the text are not kept: the string is written plain.
-        if let Some(runs) = rich.and_then(|rich| crate::rich_runs::runs_xml(rich)) {
+        if let Some(runs) = rich.and_then(|rich| crate::rich_runs::runs_xml(rich, &self.minor_font)) {
             if let Some(&i) = self.rich_map.get(&runs) {
                 return i;
             }
@@ -337,7 +339,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
         dxfs: vec![],
         num_fmts: Default::default(),
         x14_cf_rules: 0,
-        sst: Sst::default(),
+        sst: Sst { minor_font: wb.theme.minor_font.clone(), ..Sst::default() },
         images: 0,
         media: HashMap::new(),
         charts: 0,
@@ -425,7 +427,7 @@ pub fn write_xlsx_named_with(wb: &Workbook, kind: XlsxKind, book_name: Option<&s
     let mut sst = format!("{XML_DECL}<sst xmlns=\"{NS_MAIN}\" count=\"{}\" uniqueCount=\"{}\">", out.sst.count, out.sst.list.len());
     for (t, rich) in &out.sst.list {
         let phonetic = phonetics.get(t.as_str()).copied();
-        let body = match rich.as_deref().and_then(crate::rich_runs::runs_xml) {
+        let body = match rich.as_deref().and_then(|r| crate::rich_runs::runs_xml(r, &out.sst.minor_font)) {
             Some(runs) => crate::xml::si_body_with(t, runs, phonetic),
             None => crate::xml::si_body(t, phonetic),
         };
