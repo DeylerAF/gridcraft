@@ -66,7 +66,7 @@ fn range(name: &str, sheet: &Sheet, cells: RangeRef, flags: Flags, filter: Optio
 }
 
 /// A sheet name as a cell address names it: bare when it is plain, in quotes otherwise.
-fn sheet_ref(name: &str) -> String {
+pub(super) fn sheet_ref(name: &str) -> String {
     if name.chars().all(|c| c.is_alphanumeric() || c == '_') { name.to_string() } else { format!("'{}'", name.replace('\'', "''")) }
 }
 

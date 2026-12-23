@@ -44,7 +44,7 @@ use crate::write::{NS_MAIN, NS_REL, Out, Rels, XML_DECL, abs_range};
 use crate::xml::{El, esc_attr};
 
 mod read;
-mod write;
+pub(crate) mod write;
 
 pub use read::{CachesIn, ExternalPivot, KeptSource, read_pivots};
 pub(crate) use write::SlicerCache;

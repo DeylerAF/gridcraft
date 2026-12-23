@@ -565,7 +565,6 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
         (!sheet.cell_pictures.is_empty(), "pictures in cells"),
         (!sheet.sparklines.is_empty(), "sparklines"),
-        (!sheet.pivots.is_empty(), "PivotTables"),
         (!sheet.slicers.is_empty(), "slicers"),
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
