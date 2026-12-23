@@ -1,5 +1,6 @@
 //! Localized aliases accepted at user-entry boundaries; file syntax stays English.
 
+use crate::lexer::Tok;
 use crate::{Expr, ParseError, parser};
 use gridcraft_core::CellError;
 
@@ -11,6 +12,35 @@ pub enum FormulaLocale {
     En,
     Es,
     Pl,
+    /// The separators of a region (decimal mark, argument separator, array separators) with
+    /// English function names: see [`localize`] and [`canonical`].
+    Region(RegionSyntax),
+}
+
+/// The separators of a region's formulas. Function names and TRUE/FALSE stay English.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RegionSyntax {
+    decimal: char,
+    list: char,
+    array_column: char,
+    /// Also reads the en-US argument separator `,` wherever it cannot be a decimal mark.
+    english_separators: bool,
+}
+
+impl RegionSyntax {
+    /// The syntax of formulas typed in `region`: the decimal mark, the argument separator (`;`
+    /// where the decimal mark is a comma and in the Swiss regions, `,` elsewhere), and in array
+    /// constants a backslash between columns when the argument separator is `;` (rows are `;`).
+    pub fn for_region(region: &gridcraft_core::Region) -> Self {
+        let list = region.list_separator;
+        Self { decimal: region.decimal, list, array_column: if list == ',' { ',' } else { '\\' }, english_separators: false }
+    }
+
+    /// The same syntax, also reading the en-US argument separator `,` where it can't be a decimal
+    /// mark. `1,5` is always the decimal number in a region with a decimal comma.
+    pub fn with_english_separators(self) -> Self {
+        Self { english_separators: true, ..self }
+    }
 }
 
 const SPANISH: &[(&str, &str)] = &[
@@ -41,6 +71,7 @@ impl FormulaLocale {
             Self::En => &[],
             Self::Es => SPANISH,
             Self::Pl => pl::FUNCTIONS,
+            Self::Region(_) => &[],
         }
     }
     /// Localized error values, shown and accepted (Spanish keeps the English spellings).
@@ -140,16 +171,33 @@ impl FormulaLocale {
             Self::En => ("TRUE", "FALSE"),
             Self::Es => ("VERDADERO", "FALSO"),
             Self::Pl => ("PRAWDA", "FAŁSZ"),
+            Self::Region(_) => ("TRUE", "FALSE"),
         }
     }
     pub fn list_separator(self) -> char {
-        if self == Self::En { ',' } else { ';' }
+        match self {
+            Self::En => ',',
+            Self::Es | Self::Pl => ';',
+            Self::Region(r) => r.list,
+        }
     }
     pub fn decimal_separator(self) -> char {
-        if self == Self::En { '.' } else { ',' }
+        match self {
+            Self::En => '.',
+            Self::Es | Self::Pl => ',',
+            Self::Region(r) => r.decimal,
+        }
     }
     pub fn array_column_separator(self) -> char {
-        if self == Self::En { ',' } else { '\\' }
+        match self {
+            Self::En => ',',
+            Self::Es | Self::Pl => '\\',
+            Self::Region(r) => r.array_column,
+        }
+    }
+    /// True where the en-US argument separator is also read (see [`RegionSyntax::with_english_separators`]).
+    pub(crate) fn english_separators(self) -> bool {
+        matches!(self, Self::Region(r) if r.english_separators)
     }
     pub fn function_name(self, canonical: &str) -> &str {
         self.aliases().iter().find(|(en, _)| en.eq_ignore_ascii_case(canonical)).map(|(_, local)| *local).unwrap_or(canonical)
@@ -227,6 +275,65 @@ pub fn print_input(expr: &Expr, locale: FormulaLocale, known_name: impl Fn(&str)
             _ => out.push_str(text),
         }
     }
+    Ok(out)
+}
+
+/// Writes a canonical formula (without its `=`, as the printer gives it) in `region`'s syntax: the
+/// decimal mark of numbers, the argument separator and the array separators. Everything else is
+/// copied as it is, from the source: function names (English in every region), text, sheet names,
+/// structured references and external names. Each replaced separator is one byte, so the result
+/// has the same length and the same token positions as the input.
+pub fn localize(canonical: &str, region: &gridcraft_core::Region) -> Result<String, ParseError> {
+    let syntax = RegionSyntax::for_region(region);
+    let tokens = crate::lexer::tokenize_locale(canonical, FormulaLocale::En).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
+    let mut out = String::with_capacity(canonical.len());
+    let mut array_depth = 0usize;
+    for token in tokens {
+        let text = canonical.get(token.start..token.end).unwrap_or("");
+        match token.tok {
+            Tok::LBrace => {
+                array_depth += 1;
+                out.push_str(text);
+            }
+            Tok::RBrace => {
+                array_depth = array_depth.saturating_sub(1);
+                out.push_str(text);
+            }
+            Tok::Number(_) => out.push_str(&text.replace('.', &syntax.decimal.to_string())),
+            Tok::Comma => out.push(if array_depth > 0 { syntax.array_column } else { syntax.list }),
+            _ => out.push_str(text),
+        }
+    }
+    Ok(out)
+}
+
+/// Reads a formula (without its `=`) typed in `region`'s syntax and returns its canonical text,
+/// which [`crate::parse`] reads. `localize` writes what this reads, and the en-US argument separator
+/// is read too where it can't be a decimal mark (`SUM(A1,B1)` in a region with a decimal comma);
+/// `1,5` is the decimal number there, and a point after a number is an error (`1.500` is 1500).
+/// A missing `)` is accepted and left open for the caller to close, as the engine does. The result has the same length as the input, so an error's
+/// position is a position in the text as typed. Strings, sheet names, structured references and
+/// external names are copied unchanged, and a text that doesn't parse gives the parser's error.
+pub fn canonical(localized: &str, region: &gridcraft_core::Region) -> Result<String, ParseError> {
+    let syntax = RegionSyntax::for_region(region).with_english_separators();
+    let tokens = crate::lexer::tokenize_locale(localized, FormulaLocale::Region(syntax)).map_err(|e| ParseError { msg: e.msg, pos: e.pos })?;
+    let mut out = String::with_capacity(localized.len());
+    for token in tokens {
+        let text = localized.get(token.start..token.end).unwrap_or("");
+        match token.tok {
+            Tok::Number(_) => out.push_str(&text.replace(syntax.decimal, ".")),
+            Tok::Comma => out.push(','),
+            // Where the decimal mark is a comma, a point is a group separator (`1.500` is 1500), so
+            // a point after a number is refused rather than read as a decimal point.
+            Tok::Word(_) if syntax.decimal == ',' && text.starts_with('.') => {
+                return Err(ParseError { msg: "a point isn't the decimal mark in this region; use a comma".into(), pos: token.start });
+            }
+            _ => out.push_str(text),
+        }
+    }
+    // The parser's own check, closing parentheses as the engine does; its errors point into `out`,
+    // which is as long as the input.
+    crate::parse_closing_parens(&out, crate::parse)?;
     Ok(out)
 }
 

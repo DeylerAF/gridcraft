@@ -200,7 +200,9 @@ fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: u
         emit(src, chars, out, Tok::Word(word), start, j);
         return Ok(j);
     }
-    if ch(j) == Some(locale.decimal_separator()) {
+    // Where English separators are also read, a comma is a decimal mark only before a digit, so
+    // `SUM(1,)` keeps its comma as an argument separator.
+    if ch(j) == Some(locale.decimal_separator()) && (!locale.english_separators() || ch(j + 1).is_some_and(|c| c.is_ascii_digit())) {
         j += 1;
         while ch(j).is_some_and(|c| c.is_ascii_digit()) {
             j += 1;
@@ -396,7 +398,10 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 push(&mut out, Tok::RBrace, i + 1);
                 i += 1;
             }
-            c if (array_depth == 0 && c == locale.list_separator()) || (array_depth > 0 && c == locale.array_column_separator()) => {
+            c if (array_depth == 0 && c == locale.list_separator())
+                || (array_depth > 0 && c == locale.array_column_separator())
+                || (locale.english_separators() && c == ',') =>
+            {
                 push(&mut out, Tok::Comma, i + 1);
                 i += 1;
             }
