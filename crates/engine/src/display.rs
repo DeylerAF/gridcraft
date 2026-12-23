@@ -112,7 +112,8 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
 /// What the editor starts from for `c` in `region`: [`edit_text`] written the way the person reads
 /// and types numbers there. A decimal comma, a date in the region's order, a percentage with its
 /// sign (150% is typed as 150%, where a bare 1.5 would be 0.015) and a formula in the region's
-/// syntax. Committing the text unchanged with `regional: true` gives the same cell.
+/// syntax. Committing the text unchanged with `regional: true` gives the same cell for a number of
+/// up to 15 significant digits: the text is the one the en-US editor starts from, which keeps 15.
 pub fn edit_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -> String {
     let raw = sheet.input_text(c);
     let Some(cell) = sheet.cell(c) else { return raw };

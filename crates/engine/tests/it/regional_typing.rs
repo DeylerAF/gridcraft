@@ -178,6 +178,10 @@ fn committing_the_edit_text_gives_the_same_cell_in_every_region() {
         ("number", "1.5"),
         ("negative", "-1234.5678"),
         ("long decimal", "0.333333333333333"),
+        // The editor shows 15 significant digits, so the claim holds up to that many.
+        ("fifteen digits", "123456789.012345"),
+        ("fifteen digits, negative", "-99999999999999.9"),
+        ("fifteen digits, small", "0.000123456789012"),
         ("big", "1234567.891"),
         ("small", "0.000123"),
         ("percent", "7%"),
