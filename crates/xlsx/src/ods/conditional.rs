@@ -232,13 +232,13 @@ fn split_args(args: &str) -> Option<(&str, &str)> {
 fn text_rule(value: &str, style: &Style) -> Option<CfRule> {
     let style = Box::new(style.clone());
     let rule = if let Some(text) = call(value, "contains-text") {
-        CfRule::ContainsText { text: quoted(text)?.to_string(), style }
+        CfRule::ContainsText { text: quoted(text)?, style }
     } else if let Some(text) = call(value, "not-contains-text") {
-        CfRule::NotContainsText { text: quoted(text)?.to_string(), style }
+        CfRule::NotContainsText { text: quoted(text)?, style }
     } else if let Some(text) = call(value, "begins-with") {
-        CfRule::BeginsWith { text: quoted(text)?.to_string(), style }
+        CfRule::BeginsWith { text: quoted(text)?, style }
     } else if let Some(text) = call(value, "ends-with") {
-        CfRule::EndsWith { text: quoted(text)?.to_string(), style }
+        CfRule::EndsWith { text: quoted(text)?, style }
     } else {
         match value {
             "is-error" => CfRule::Errors { style },
@@ -255,10 +255,11 @@ fn text_rule(value: &str, style: &Style) -> Option<CfRule> {
     Some(rule)
 }
 
-/// The text between the first and the last quote. LibreOffice writes quotes inside the text as they
-/// are, so nothing is unescaped.
-fn quoted(text: &str) -> Option<&str> {
-    text.strip_prefix('"')?.strip_suffix('"')
+/// The text literal between the first and the last quote, with each doubled quote inside it read as one,
+/// as OpenFormula spells a quote in a string. A single quote inside is kept as it is, which is how
+/// LibreOffice writes some of its own rules.
+fn quoted(text: &str) -> Option<String> {
+    Some(text.strip_prefix('"')?.strip_suffix('"')?.replace("\"\"", "\""))
 }
 
 /// The top and bottom rules, by count or by percent.

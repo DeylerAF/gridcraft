@@ -272,10 +272,10 @@ fn condition_value(ctx: &mut Ctx, rule: &CfRule) -> Option<String> {
             return None;
         }
         CfRule::Expression { formula: f, .. } => format!("formula-is({})", formula(ctx, f)?),
-        CfRule::ContainsText { text, .. } => format!("contains-text(\"{text}\")"),
-        CfRule::NotContainsText { text, .. } => format!("not-contains-text(\"{text}\")"),
-        CfRule::BeginsWith { text, .. } => format!("begins-with(\"{text}\")"),
-        CfRule::EndsWith { text, .. } => format!("ends-with(\"{text}\")"),
+        CfRule::ContainsText { text, .. } => format!("contains-text({})", text_literal(text)),
+        CfRule::NotContainsText { text, .. } => format!("not-contains-text({})", text_literal(text)),
+        CfRule::BeginsWith { text, .. } => format!("begins-with({})", text_literal(text)),
+        CfRule::EndsWith { text, .. } => format!("ends-with({})", text_literal(text)),
         CfRule::Errors { .. } => "is-error".into(),
         CfRule::NoErrors { .. } => "is-no-error".into(),
         CfRule::Duplicate { .. } => "duplicate".into(),
@@ -305,6 +305,11 @@ fn condition_value(ctx: &mut Ctx, rule: &CfRule) -> Option<String> {
         CfRule::TimePeriod { .. } | CfRule::ColorScale { .. } | CfRule::DataBar { .. } | CfRule::IconSet { .. } => return None,
     };
     Some(value)
+}
+
+/// A text as an OpenFormula string literal: in quotes, each quote inside it doubled.
+fn text_literal(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
 }
 
 /// The operator of a single-value comparison, in the spelling of LibreOffice's values.

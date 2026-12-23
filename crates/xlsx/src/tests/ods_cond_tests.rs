@@ -544,3 +544,67 @@ fn libreoffice_reads_the_theme_colours_of_a_written_ods_as_their_rgb() {
     let got: Vec<Vec<Color>> = wb.sheets[0].cond_formats.iter().map(colours_of).collect();
     assert_eq!(got, want, "LibreOffice's reading of each format");
 }
+
+/// The `content.xml` of an ODS file, as text.
+fn content_xml(bytes: &[u8]) -> String {
+    let mut package = craft_odf::Package::open(bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8")
+}
+
+#[test]
+fn a_quote_in_a_text_rule_is_written_doubled_and_reads_back_as_one() {
+    let formats = numbered(vec![
+        format(&["A1:A3"], CfRule::ContainsText { text: "a\"b".into(), style: Box::new(red()) }, false),
+        format(&["B1:B3"], CfRule::NotContainsText { text: "\"".into(), style: Box::new(red()) }, false),
+        format(&["C1:C3"], CfRule::BeginsWith { text: "\"x".into(), style: Box::new(red()) }, false),
+        format(&["D1:D3"], CfRule::EndsWith { text: "y\"".into(), style: Box::new(red()) }, false),
+    ]);
+    let (bytes, warnings) = write_ods_report(&workbook(formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    // OpenFormula spells a quote inside a text literal as two quotes, so LibreOffice reads the rule as written.
+    let content = content_xml(&bytes);
+    assert!(content.contains("contains-text(&quot;a&quot;&quot;b&quot;)"), "{content}");
+    assert!(content.contains("not-contains-text(&quot;&quot;&quot;&quot;)"), "{content}");
+    let (back, _) = read(&bytes);
+    assert_eq!(back, formats);
+}
+
+#[test]
+fn a_doubled_quote_in_a_text_value_reads_as_one_quote() {
+    // The doubled spelling, and LibreOffice's own single-quote spelling of the same text.
+    let sheet = r##"<calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="contains-text(&quot;a&quot;&quot;b&quot;)" calcext:base-cell-address="Kinds.A1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.B1:Kinds.B3"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="contains-text(&quot;c&quot;d&quot;)" calcext:base-cell-address="Kinds.B1"/></calcext:conditional-format></calcext:conditional-formats>"##;
+    let (formats, warnings) = read(&package(sheet, LIBREOFFICE_STYLES));
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    let texts: Vec<&str> = formats
+        .iter()
+        .map(|f| match &f.rule {
+            CfRule::ContainsText { text, .. } => text.as_str(),
+            other => panic!("a contains-text rule: {other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["a\"b", "c\"d"]);
+}
+
+/// LibreOffice reads a quote inside a text rule of a written file as the quote the model holds.
+#[test]
+fn libreoffice_reads_a_quote_in_a_text_rule_of_a_written_ods_as_the_quote() {
+    let formats = numbered(vec![
+        format(&["A1:A3"], CfRule::ContainsText { text: "a\"b".into(), style: Box::new(red()) }, false),
+        format(&["B1:B3"], CfRule::BeginsWith { text: "\"x".into(), style: Box::new(red()) }, false),
+    ]);
+    let (bytes, _) = write_ods_report(&workbook(formats), &|_, _| String::new()).expect("a writable workbook");
+    let Some(xlsx) = libreoffice_xlsx("text-quotes", &bytes) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH and GRIDCRAFT_ODS_PROFILE, with soffice on the PATH");
+        return;
+    };
+    let (wb, _) = read_xlsx(&xlsx).expect("LibreOffice's XLSX reads");
+    let texts: Vec<String> = wb.sheets[0]
+        .cond_formats
+        .iter()
+        .map(|f| match &f.rule {
+            CfRule::ContainsText { text, .. } | CfRule::BeginsWith { text, .. } => text.clone(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, ["a\"b", "\"x"], "LibreOffice's reading of each text rule");
+}
