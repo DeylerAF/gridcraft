@@ -14,6 +14,7 @@ mod formula;
 mod numfmt;
 mod objects;
 mod pivot;
+pub(super) mod print;
 mod shape;
 mod sparkline;
 mod styles;
@@ -25,8 +26,9 @@ use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{DEFAULT_FONT, DEFAULT_FONT_SIZE, Sheet, Workbook};
+use gridcraft_model::{CalcMode, DEFAULT_FONT, DEFAULT_FONT_SIZE, Sheet, ShowObjects, Workbook};
 
+use super::calc;
 use super::map_odf;
 use crate::IoError;
 
@@ -61,6 +63,8 @@ pub(super) struct Ctx<'a> {
     cond_room: crate::ods::conditional::Room,
     /// The index of the sheet being written, which its formulas stand in.
     sheet: usize,
+    /// The master pages of the workbook, and the page layouts and header and footer styles they use.
+    pages: print::Pages,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -79,6 +83,8 @@ pub(super) struct Losses {
     fills: u64,
     /// What cell text could not keep as it was (see `text::TextLosses`).
     text: text::TextLosses,
+    /// Page margins the file holds only approximately, as notes for the warnings (see `print::gap`).
+    gaps: BTreeSet<&'static str>,
 }
 
 /// The workbook as the bytes of an `.ods` file, showing each cell's plain value as its text.
@@ -89,11 +95,13 @@ pub fn write_ods(wb: &Workbook) -> Result<Vec<u8>, IoError> {
 /// The workbook as the bytes of an `.ods` file, with the text of each cell taken from `text`
 /// (the program's display), and the warnings naming what the file does not hold.
 pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String) -> Result<(Vec<u8>, Vec<String>), IoError> {
+    let mut losses = Losses::default();
+    let pages = print::Pages::of(wb, &mut losses);
     let mut ctx = Ctx {
         wb,
         text,
         autos: styles::Autos::default(),
-        losses: Losses::default(),
+        losses,
         validations_written: BTreeSet::new(),
         cell_validation: BTreeMap::new(),
         parts: objects::Parts::default(),
@@ -102,9 +110,12 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         numbers: styles::Numbers::default(),
         cond_room: crate::ods::conditional::Room::default(),
         sheet: 0,
+        pages,
     };
-    // The validations come before the sheets and the workbook's names after them, as ODS orders them.
-    let mut body = validation::block(&mut ctx, wb);
+    // The calculation settings come first, then the validations, then the sheets and the workbook's
+    // names, as ODS orders them.
+    let mut body = calc::block(wb);
+    body.push_str(&validation::block(&mut ctx, wb));
     for (index, sheet) in wb.sheets.iter().enumerate() {
         content::sheet_losses(sheet, &mut ctx.losses);
         body.push_str(&content::table(&mut ctx, index, sheet));
@@ -112,11 +123,13 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
     body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
     body.push_str(&database::ranges(&mut ctx, wb));
     body.push_str(&pivot::block(&mut ctx, wb));
+    workbook_losses(wb, &mut ctx.losses);
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     // The named cell styles come before the content, which declares the fonts they use.
     let named = styles::named_cell_styles(&mut ctx);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
-    pkg.file("styles.xml", "text/xml", styles_xml(&format!("{}{named}{}", ctx.numbers.xml(), ctx.cond_styles.xml()), &ctx.autos.fonts).as_bytes());
+    let common = format!("{}{named}{}", ctx.numbers.xml(), ctx.cond_styles.xml());
+    pkg.file("styles.xml", "text/xml", styles_xml(&common, &ctx.autos.fonts, &ctx.pages).as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta_xml(wb).as_bytes());
     for (path, (media, data)) in &ctx.parts.pictures {
@@ -147,21 +160,23 @@ fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
     let fonts: String = ctx.autos.fonts.iter().map(|f| font_face(f)).collect();
     // The arrow-head marker of a line lives with the automatic styles of the document.
     let autos = ctx.autos.xml() + &objects::marker_xml(&ctx.parts);
+    // LibreOffice states the structure protection on the spreadsheet element.
+    let protected = if ctx.wb.protected_structure { " table:structure-protected=\"true\"" } else { "" };
     format!(
         "{XML_DECL}<office:document-content{ns} office:version=\"1.3\"><office:scripts/>\
          <office:font-face-decls>{fonts}</office:font-face-decls>\
          <office:automatic-styles>{autos}</office:automatic-styles>\
-         <office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>",
+         <office:body><office:spreadsheet{protected}>{body}</office:spreadsheet></office:body></office:document-content>",
         ns = namespaces(),
         autos = autos,
     )
 }
 
 /// `styles.xml`: the default cell style (the one the cells without a style of their own take), the
-/// named cell styles, the page layout, and the master page the sheets name. It declares the default
-/// font and every font the styles use.
-fn styles_xml(named: &str, fonts: &BTreeSet<String>) -> String {
-    let mut faces: BTreeSet<&str> = fonts.iter().map(String::as_str).collect();
+/// named cell styles, the page layouts and master pages of the sheets, and the text styles of their
+/// headers and footers. It declares the default font and every font the styles use.
+fn styles_xml(named: &str, fonts: &BTreeSet<String>, pages: &print::Pages) -> String {
+    let mut faces: BTreeSet<&str> = fonts.iter().chain(&pages.autos.fonts).map(String::as_str).collect();
     faces.insert(DEFAULT_FONT);
     let face: String = faces.into_iter().map(font_face).collect();
     format!(
@@ -171,14 +186,15 @@ fn styles_xml(named: &str, fonts: &BTreeSet<String>) -> String {
          <style:default-style style:family=\"table-cell\"><style:text-properties style:font-name=\"{font}\" fo:font-size=\"{size}pt\"/></style:default-style>\
          <style:style style:name=\"Default\" style:family=\"table-cell\"/>\
          {named}</office:styles>\
-         <office:automatic-styles>\
-         <style:page-layout style:name=\"pm1\"><style:page-layout-properties fo:page-width=\"21cm\" fo:page-height=\"29.7cm\" style:print-orientation=\"portrait\" fo:margin-top=\"2cm\" fo:margin-bottom=\"2cm\" fo:margin-left=\"2cm\" fo:margin-right=\"2cm\"/></style:page-layout>\
-         </office:automatic-styles>\
-         <office:master-styles><style:master-page style:name=\"Default\" style:page-layout-name=\"pm1\"/></office:master-styles>\
+         <office:automatic-styles>{layouts}{autos}</office:automatic-styles>\
+         <office:master-styles>{masters}</office:master-styles>\
          </office:document-styles>",
         ns = namespaces(),
         font = esc_attr(DEFAULT_FONT),
         size = DEFAULT_FONT_SIZE,
+        layouts = pages.layouts_xml(),
+        autos = pages.autos.xml(),
+        masters = pages.masters_xml(),
     )
 }
 
@@ -215,6 +231,7 @@ fn settings_xml(wb: &Workbook) -> String {
         ));
     }
     let active = wb.sheets.get(wb.active_sheet()).map_or(String::new(), |s| esc(&s.name));
+    let global = global_items(wb);
     format!(
         "{XML_DECL}<office:document-settings{ns} office:version=\"1.3\"><office:settings>\
          <config:config-item-set config:name=\"ooo:view-settings\">\
@@ -222,9 +239,78 @@ fn settings_xml(wb: &Workbook) -> String {
          <config:config-item config:name=\"ActiveTable\" config:type=\"string\">{active}</config:config-item>\
          <config:config-item-map-named config:name=\"Tables\">{tables}</config:config-item-map-named>\
          </config:config-item-map-entry></config:config-item-map-indexed>\
-         </config:config-item-set></office:settings></office:document-settings>",
+         </config:config-item-set>\
+         <config:config-item-set config:name=\"ooo:configuration-settings\">{global}</config:config-item-set>\
+         </office:settings></office:document-settings>",
         ns = namespaces(),
     )
+}
+
+/// The document-wide items of `ooo:configuration-settings`. The file has one value of each for the
+/// whole document, so they are the active sheet's, which is how LibreOffice keeps them.
+fn global_items(wb: &Workbook) -> String {
+    let sheet = wb.sheets.get(wb.active_sheet());
+    let headings = sheet.is_none_or(|s| s.show_headings);
+    let zeros = sheet.is_none_or(|s| s.show_zeros);
+    let outline = sheet.is_none_or(|s| s.show_outline_symbols);
+    let breaks = sheet.is_none_or(|s| s.show_page_breaks);
+    let auto = wb.calc.mode != CalcMode::Manual;
+    let items = [
+        ("HasColumnRowHeaders", headings),
+        ("ShowZeroValues", zeros),
+        ("IsOutlineSymbolsSet", outline),
+        ("ShowPageBreaks", breaks),
+        ("HasSheetTabs", wb.view.show_sheet_tabs),
+        ("AutoCalculate", auto),
+    ];
+    items
+        .iter()
+        .map(|(name, value)| format!("<config:config-item config:name=\"{name}\" config:type=\"boolean\">{value}</config:config-item>"))
+        .collect()
+}
+
+/// What the workbook's parts cannot hold, named as losses. The document-wide view options come from
+/// the active sheet, so a sheet that sets one of them differently loses its own value.
+fn workbook_losses(wb: &Workbook, losses: &mut Losses) {
+    let active = wb.sheets.get(wb.active_sheet());
+    let differs = active.is_some_and(|a| {
+        wb.sheets.iter().any(|s| {
+            s.show_headings != a.show_headings
+                || s.show_zeros != a.show_zeros
+                || s.show_outline_symbols != a.show_outline_symbols
+                || s.show_page_breaks != a.show_page_breaks
+        })
+    });
+    if differs {
+        losses
+            .features
+            .insert("headings, zero values, outline symbols and page breaks set differently on each sheet (the file keeps one value for all sheets)");
+    }
+    if wb.sheets.iter().any(|s| !s.summary_below || !s.summary_right) {
+        losses.features.insert("the place of the outline summary rows and columns");
+    }
+    if wb.sheets.iter().any(|s| s.show_formulas) {
+        losses.features.insert("show formulas");
+    }
+    if !matches!(wb.show_objects, ShowObjects::All) {
+        losses.features.insert("whether objects are shown");
+    }
+    if wb.calc.r1c1 {
+        losses.features.insert("the R1C1 reference style");
+    }
+    if wb.calc.indirect_reference_syntax.is_some() {
+        losses.features.insert("the reference syntax of INDIRECT");
+    }
+    if wb.calc.mode == CalcMode::AutomaticExceptTables {
+        losses.features.insert("automatic calculation except data tables");
+    }
+    // The protection itself is written; only its password has no place in the file.
+    if wb.structure_password.is_some() {
+        losses.features.insert("the password of the workbook's structure protection");
+    }
+    if wb.props.custom_properties.is_some() {
+        losses.features.insert("custom document properties");
+    }
 }
 
 /// The split modes and positions of a sheet: a freeze is mode 2 in both directions, with its
@@ -265,15 +351,22 @@ fn meta_xml(wb: &Workbook) -> String {
             items.push_str(&format!("<{tag}>{}</{tag}>", esc(value)));
         }
     }
+    // The company is personal information too, so it goes with the author when that is removed.
+    if !p.company.is_empty() && !wb.remove_personal_info {
+        items.push_str(&format!("<meta:user-defined meta:name=\"Company\">{}</meta:user-defined>", esc(&p.company)));
+    }
     format!("{XML_DECL}<office:document-meta{ns} office:version=\"1.3\"><office:meta>{items}</office:meta></office:document-meta>", ns = namespaces())
 }
 
 /// The warnings for what the file does not hold, one line each.
 fn warnings(losses: &Losses) -> Vec<String> {
     let mut out = Vec::new();
-    if !losses.features.is_empty() {
-        let names: Vec<&str> = losses.features.iter().copied().collect();
-        out.push(format!("not written to the file: {}", names.join(", ")));
+    // What is written in another form says which one in its name, and is not said to be missing.
+    let (changed, missing): (Vec<&str>, Vec<&str>) = losses.features.iter().copied().partition(|name| name.contains("written"));
+    for (names, what) in [(missing, "not written to the file"), (changed, "written to the file in another form")] {
+        if !names.is_empty() {
+            out.push(format!("{what}: {}", names.join(", ")));
+        }
     }
     if !losses.formats.is_empty() {
         out.push(format!(
@@ -296,6 +389,10 @@ fn warnings(losses: &Losses) -> Vec<String> {
             names.push_str(&format!(" and {more} more"));
         }
         out.push(format!("formulas call functions that LibreOffice does not know, and it shows #NAME? for them: {names}"));
+    }
+    if !losses.gaps.is_empty() {
+        let notes: Vec<&str> = losses.gaps.iter().copied().collect();
+        out.push(format!("page margins the file cannot hold exactly: {}", notes.join("; ")));
     }
     if losses.text.dropped > 0 {
         out.push(format!("{} character(s) that XML cannot hold were left out of the text", losses.text.dropped));

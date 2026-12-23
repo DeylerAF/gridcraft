@@ -209,8 +209,8 @@ fn grid() -> Vec<Vec<&'static str>> {
     ]
 }
 
-/// A package of sheets (each a name and its text rows), with the database ranges `ranges` inside
-/// its calculation settings, as LibreOffice writes them.
+/// A package of sheets (each a name and its text rows), with the database ranges `ranges` after them,
+/// where LibreOffice writes them.
 fn document(sheets: &[(&str, Vec<Vec<&str>>)], ranges: &str) -> Vec<u8> {
     let mut body = String::new();
     for (name, rows) in sheets {
@@ -229,7 +229,7 @@ fn document(sheets: &[(&str, Vec<Vec<&str>>)], ranges: &str) -> Vec<u8> {
         body.push_str("</table:table>");
     }
     let content = format!(
-        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:spreadsheet><table:calculation-settings>{ranges}</table:calculation-settings>{body}</office:spreadsheet></office:body></office:document-content>"##
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:spreadsheet><table:calculation-settings/>{body}{ranges}</office:spreadsheet></office:body></office:document-content>"##
     );
     make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes())])
 }

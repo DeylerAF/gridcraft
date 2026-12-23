@@ -111,7 +111,7 @@ fn scratch() -> Option<PathBuf> {
 }
 
 /// Converts `input` with LibreOffice to `ext` in the scratch folder and returns the new file.
-fn soffice(scratch: &Path, ext: &str, input: &Path) -> Option<PathBuf> {
+pub(super) fn soffice(scratch: &Path, ext: &str, input: &Path) -> Option<PathBuf> {
     let out = scratch.join("out");
     fs::create_dir_all(&out).ok()?;
     let profile = std::env::var_os("GRIDCRAFT_ODS_PROFILE").map(PathBuf::from).unwrap_or_else(|| scratch.join("profile"));
@@ -340,7 +340,7 @@ fn dialect_fixture() -> Workbook {
 
 /// Writes `wb` into the scratch folder as `name.ods`, has LibreOffice convert it to XLSX and reads
 /// the result back.
-fn through_libreoffice(scratch: &Path, name: &str, wb: &Workbook) -> Workbook {
+pub(super) fn through_libreoffice(scratch: &Path, name: &str, wb: &Workbook) -> Workbook {
     let written = scratch.join(format!("{name}.ods"));
     fs::write(&written, write_ods(wb).expect("written")).expect("the scratch file is written");
     let xlsx = soffice(scratch, "xlsx", &written).expect("soffice converts the written file to xlsx");
@@ -354,12 +354,15 @@ fn settings_the_file_cannot_hold_are_named_in_the_warnings() {
     {
         let sheet = wb.sheet_mut(0).unwrap();
         sheet.print.orientation = Orientation::Landscape;
+        sheet.print.draft = true;
         sheet.show_formulas = true;
     }
     let (_, warnings) = write_ods_report(&wb, &|_, _| String::new()).unwrap();
     let text = warnings.join("\n");
-    assert!(text.contains("print settings"), "{text}");
-    assert!(text.contains("sheet view options"), "{text}");
+    // Landscape is written now; draft printing has no place in the file and is named.
+    assert!(!text.contains("print settings"), "{text}");
+    assert!(text.contains("draft printing"), "{text}");
+    assert!(text.contains("show formulas"), "{text}");
     // A workbook with the default settings reports nothing.
     let (_, none) = write_ods_report(&Workbook::new(), &|_, _| String::new()).unwrap();
     assert!(none.is_empty(), "{none:?}");

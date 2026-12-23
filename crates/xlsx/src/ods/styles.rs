@@ -29,6 +29,9 @@ const CELL_PROPS: &str = "style:table-cell-properties";
 /// The cell styles of the document, each mapped once on first use and interned in the table.
 pub(super) struct CellStyles {
     styles: Styles,
+    /// The styles of `styles.xml` alone. A master page and the text styles of its header and footer
+    /// belong to that part, so the page setup reads them from here (see [`CellStyles::page_styles`]).
+    page: Styles,
     cache: HashMap<String, StyleId>,
     /// The common `table-cell` styles of `styles.xml` that can be named cell styles, as (key, name):
     /// the key is the display name when the style has one, the name is the style's own.
@@ -45,11 +48,32 @@ impl CellStyles {
     pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
         CellStyles {
             styles: Styles::read(styles_xml, Some(content)),
+            page: Styles::read(styles_xml, styles_xml),
             cache: HashMap::new(),
             named: named_candidates(styles_xml),
             used: HashSet::new(),
             conditional: RefCell::new(HashSet::new()),
         }
+    }
+
+    /// The document's styles as craft-odf reads them with the content: the cell, table and page styles.
+    pub(super) fn styles(&self) -> &Styles {
+        &self.styles
+    }
+
+    /// The styles of `styles.xml` for a master page and its header and footer, which name their text
+    /// styles among the automatic styles of that part (craft-odf reads them when the part is passed
+    /// as both parts; the content's own automatic styles do not belong to a master page).
+    pub(super) fn page_styles(&self) -> &Styles {
+        &self.page
+    }
+
+    /// Whether the table row or column style `name` (of `family`, `table-row` or `table-column`)
+    /// starts a new page (`fo:break-before="page"`).
+    pub(super) fn breaks_before(&self, family: &str, name: Option<&str>) -> bool {
+        let Some(name) = name else { return false };
+        let props = self.styles.resolve(family, Some(name));
+        ["style:table-row-properties", "style:table-column-properties"].iter().any(|group| props.get(group, "fo:break-before") == Some("page"))
     }
 
     /// The named cell styles of the document, for `Workbook.cell_styles`: each common `table-cell`
@@ -455,6 +479,11 @@ fn protection(props: &impl Props, base: Protection) -> Protection {
     // `hidden-and-protected` for a hidden formula. LibreOffice writes it in the style namespace.
     match props.get(CELL_PROPS, "style:cell-protect").or_else(|| props.get(CELL_PROPS, "fo:cell-protect")) {
         None => base,
-        Some(p) => Protection { locked: p != "none", hidden: p.contains("hidden") },
+        // `formula-hidden` is an unlocked cell whose formula is hidden (LibreOffice's form of it).
+        Some("none") => Protection { locked: false, hidden: false },
+        Some("formula-hidden") => Protection { locked: false, hidden: true },
+        Some("hidden-and-protected") => Protection { locked: true, hidden: true },
+        Some("protected") => Protection { locked: true, hidden: false },
+        Some(_) => base,
     }
 }

@@ -193,6 +193,9 @@ fn annotation(el: &El) -> Result<Option<Comment>, IoError> {
         }
     }
     let author = ann.elements().find(|e| e.name == "dc:creator").map(|e| e.deep_text()).unwrap_or_default();
+    // The date of the note's last change, as the file writes it (an ISO date and time).
+    let dates =
+        ann.elements().find(|e| e.name == "dc:date").map(|e| e.deep_text().trim().to_string()).filter(|d| !d.is_empty()).into_iter().collect();
     Ok(Some(Comment {
         uid: Default::default(),
         author,
@@ -202,7 +205,7 @@ fn annotation(el: &El) -> Result<Option<Comment>, IoError> {
         threaded: false,
         resolved: false,
         visible: attr(ann, "office:display")? == Some("true"),
-        dates: vec![],
+        dates,
         note_box: None,
         preserved_note_text: None,
     }))

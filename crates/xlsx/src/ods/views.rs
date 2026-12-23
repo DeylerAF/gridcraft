@@ -1,9 +1,11 @@
 //! The view settings of an ODS file (`settings.xml`): the active sheet and, for each sheet, its
-//! frozen or split panes, zoom and gridlines. A setting a file does not state keeps the default.
+//! frozen or split panes, zoom and gridlines, and the document-wide options (headings, zero values,
+//! sheet tabs, scroll bars, automatic calculation). A setting a file does not state keeps the default.
 
 use std::collections::BTreeMap;
 
 use craft_xml::El;
+use gridcraft_model::{CalcMode, WorkbookView};
 
 /// One split of a sheet's window. `mode` is 0 for none, 1 for a split (`position` in twips) and 2
 /// for a freeze (`position` a count of rows or columns).
@@ -26,14 +28,49 @@ pub(super) struct TableView {
     pub(super) scroll: Option<(i64, i64)>,
 }
 
-/// The view settings of the document: the sheet that was active, and the view of each sheet by
-/// its name in the document.
+/// The document-wide view options of `ooo:configuration-settings`. LibreOffice keeps these for the
+/// whole document, taken from its active sheet, so each one applies to every sheet of the file. A
+/// value the file does not state is `None`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Global {
+    /// `HasColumnRowHeaders`: the row and column headings.
+    pub(super) headings: Option<bool>,
+    /// `ShowZeroValues`.
+    pub(super) zero_values: Option<bool>,
+    /// `IsOutlineSymbolsSet`.
+    pub(super) outline_symbols: Option<bool>,
+    /// `ShowPageBreaks`.
+    pub(super) page_breaks: Option<bool>,
+    /// `HasSheetTabs`.
+    pub(super) sheet_tabs: Option<bool>,
+    /// `AutoCalculate`: `false` is manual calculation.
+    pub(super) auto_calculate: Option<bool>,
+}
+
+impl Global {
+    /// The workbook's window options: the sheet tabs, with the defaults for the rest. LibreOffice
+    /// keeps no scroll bar setting in the file, so those keep their defaults too.
+    pub(super) fn workbook_view(&self) -> WorkbookView {
+        let mut view = WorkbookView::default();
+        view.show_sheet_tabs = self.sheet_tabs.unwrap_or(view.show_sheet_tabs);
+        view
+    }
+
+    /// The calculation mode the file states, when it states one.
+    pub(super) fn calc_mode(&self) -> Option<CalcMode> {
+        self.auto_calculate.map(|auto| if auto { CalcMode::Automatic } else { CalcMode::Manual })
+    }
+}
+
+/// The view settings of the document: the sheet that was active, the view of each sheet by its
+/// name in the document, and the document-wide options.
 #[derive(Debug, Default)]
 pub(super) struct Views {
     pub(super) active: Option<String>,
     /// The index of the active sheet, set once the sheet names are known.
     pub(super) active_sheet: Option<usize>,
     pub(super) tables: BTreeMap<String, TableView>,
+    pub(super) global: Global,
 }
 
 impl Views {
@@ -46,7 +83,7 @@ impl Views {
 /// Reads the view settings from the root of `settings.xml`. A part without the view settings
 /// gives the defaults.
 pub(super) fn read(settings: &El) -> Views {
-    let mut out = Views::default();
+    let mut out = Views { global: global(settings), ..Views::default() };
     let Some(views) = find(settings, "config:config-item-map-indexed", Some(("config:name", "Views"))) else {
         return out;
     };
@@ -62,11 +99,7 @@ pub(super) fn read(settings: &El) -> Views {
                 horizontal: split(entry, "Horizontal"),
                 vertical: split(entry, "Vertical"),
                 zoom: item(entry, "ZoomValue").and_then(|v| v.parse().ok()),
-                grid: item(entry, "ShowGrid").and_then(|v| match v.as_str() {
-                    "true" => Some(true),
-                    "false" => Some(false),
-                    _ => None,
-                }),
+                grid: item(entry, "ShowGrid").and_then(|v| parse_bool(&v)),
                 cursor: pair(entry, "CursorPositionX", "CursorPositionY"),
                 scroll: pair(entry, "PositionLeft", "PositionTop"),
             };
@@ -74,6 +107,32 @@ pub(super) fn read(settings: &El) -> Views {
         }
     }
     out
+}
+
+/// The document-wide options: the items of the `ooo:configuration-settings` set. A file without
+/// the set gives the defaults.
+fn global(settings: &El) -> Global {
+    let Some(set) = find(settings, "config:config-item-set", Some(("config:name", "ooo:configuration-settings"))) else {
+        return Global::default();
+    };
+    let flag = |name: &str| set_item(set, name).and_then(|v| parse_bool(&v));
+    Global {
+        headings: flag("HasColumnRowHeaders"),
+        zero_values: flag("ShowZeroValues"),
+        outline_symbols: flag("IsOutlineSymbolsSet"),
+        page_breaks: flag("ShowPageBreaks"),
+        sheet_tabs: flag("HasSheetTabs"),
+        auto_calculate: flag("AutoCalculate"),
+    }
+}
+
+/// `true` or `false` as the file writes a boolean; anything else is not stated.
+fn parse_bool(v: &str) -> Option<bool> {
+    match v {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 /// A position read from two items (column, then row), when both are whole numbers.
@@ -93,7 +152,12 @@ fn split(entry: &El, axis: &str) -> Split {
 
 /// The text of the `config:config-item` called `name` in a map entry.
 fn item(entry: &El, name: &str) -> Option<String> {
-    entry.elements().find(|e| e.name == "config:config-item" && e.attr("config:name") == Some(name)).map(|e| e.deep_text().trim().to_string())
+    set_item(entry, name)
+}
+
+/// The text of the `config:config-item` called `name` among the children of `set`.
+fn set_item(set: &El, name: &str) -> Option<String> {
+    set.elements().find(|e| e.name == "config:config-item" && e.attr("config:name") == Some(name)).map(|e| e.deep_text().trim().to_string())
 }
 
 /// The first element called `name` (with `key`, when given) below `root`, in document order.

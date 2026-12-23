@@ -2066,12 +2066,12 @@ fn an_encrypted_ods_asks_for_its_password_and_opens_with_it() {
 /// warnings come back with the bytes, and a format that keeps everything returns none.
 #[test]
 fn saving_as_ods_returns_what_the_format_cannot_hold() {
-    use gridcraft_model::Orientation;
     let mut book = Workbook::new();
-    book.sheet_mut(0).unwrap().print.orientation = Orientation::Landscape;
+    // Landscape is written now; draft printing is one of the settings the file cannot hold.
+    book.sheet_mut(0).unwrap().print.draft = true;
     let (bytes, warnings) = save_file_bytes_report(&book, "out.ods").unwrap();
     assert!(!bytes.is_empty());
-    assert!(warnings.iter().any(|w| w.contains("print settings")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("draft printing")), "{warnings:?}");
     let (_, none) = save_file_bytes_report(&Workbook::new(), "out.ods").unwrap();
     assert!(none.is_empty(), "{none:?}");
 }

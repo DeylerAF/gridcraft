@@ -22,6 +22,8 @@ pub struct SaveLosses {
     omitted_charts: Vec<(u64, String)>,
     /// Omitted chart sheets whose opaque graphs contain unsupported external relationships.
     unsupported_external_charts: Vec<(u64, String)>,
+    /// The sheets with a header or footer longer than an .xlsx file keeps: their identity and name.
+    long_headers: Vec<(u64, String)>,
     native_alternative: bool,
 }
 
@@ -29,6 +31,7 @@ impl PartialEq for SaveLosses {
     fn eq(&self, other: &SaveLosses) -> bool {
         let worksheets = |entries: &[(u64, String)]| entries.iter().map(|(uid, _)| *uid).collect::<std::collections::BTreeSet<_>>();
         worksheets(&self.excluded) == worksheets(&other.excluded)
+            && worksheets(&self.long_headers) == worksheets(&other.long_headers)
             && self.ods == other.ods
             && self.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
                 == other.omitted_charts.iter().collect::<std::collections::BTreeSet<_>>()
@@ -39,7 +42,11 @@ impl PartialEq for SaveLosses {
 
 impl SaveLosses {
     pub fn is_empty(&self) -> bool {
-        self.ods.is_empty() && self.excluded.is_empty() && self.omitted_charts.is_empty() && self.unsupported_external_charts.is_empty()
+        self.ods.is_empty()
+            && self.excluded.is_empty()
+            && self.omitted_charts.is_empty()
+            && self.unsupported_external_charts.is_empty()
+            && self.long_headers.is_empty()
     }
 
     /// Whether a native copy avoids this XLSX loss without omitting chart sheets.
@@ -62,6 +69,13 @@ impl SaveLosses {
             };
             messages.push(format!(
                 "An .xlsx file can't keep that a sheet is left out of whole-workbook printing. Once the file is opened again, these sheets print with the others: {list}. {alternative}"
+            ));
+        }
+        if !self.long_headers.is_empty() {
+            let list = sheet_list(&self.long_headers);
+            messages.push(format!(
+                "An .xlsx file keeps {} characters of a header or footer. The end of a longer one is left out on these sheets: {list}.",
+                gridcraft_xlsx::MAX_HEADER_FOOTER
             ));
         }
         if !self.omitted_charts.is_empty() {
@@ -131,7 +145,13 @@ pub fn xlsx_save_losses(s: &Session) -> SaveLosses {
 fn xlsx_losses(wb: &gridcraft_model::Workbook) -> SaveLosses {
     let excluded: Vec<_> = wb.sheets.iter().filter(|sh| sh.print.excluded).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
     let native_alternative = !excluded.is_empty() && native_losses(wb).omitted_charts.is_empty();
-    SaveLosses { excluded, native_alternative, ..SaveLosses::default() }
+    let long = |sh: &gridcraft_model::Sheet| {
+        let p = &sh.print;
+        let parts = [&p.header, &p.footer, &p.first_header, &p.first_footer, &p.even_header, &p.even_footer];
+        parts.iter().any(|part| part.chars().count() > gridcraft_xlsx::MAX_HEADER_FOOTER)
+    };
+    let long_headers = wb.sheets.iter().filter(|sh| long(sh)).map(|sh| (sh.uid.get(), sh.name.clone())).collect();
+    SaveLosses { excluded, long_headers, native_alternative, ..SaveLosses::default() }
 }
 
 /// What a native JSON save loses that an .xlsx save keeps. A chart sheet whose data sheet is gone
@@ -192,4 +212,24 @@ fn with_warnings(mut r: Json, losses: SaveLosses) -> Result<Json> {
         o.insert("warnings".into(), Json::Array(all));
     }
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_header_longer_than_an_xlsx_file_keeps_is_said_before_the_save() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let said = |s: &Session| xlsx_save_losses(s).messages();
+        assert!(said(&s).is_empty());
+        let long = "a".repeat(gridcraft_xlsx::MAX_HEADER_FOOTER + 1);
+        let doc = s.active_mut().expect("a workbook");
+        std::sync::Arc::make_mut(&mut doc.wb).sheet_mut(0).expect("a sheet").print.even_footer = long;
+        let messages = said(&s);
+        assert!(messages.len() == 1 && messages[0].contains("255 characters") && messages[0].contains("Sheet1"), "{messages:?}");
+        // the other formats keep all of it
+        assert!(save_losses(&s, "file.saveAs", &json!({"path": "book.ods"})).is_empty());
+    }
 }

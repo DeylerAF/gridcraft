@@ -9,6 +9,7 @@ use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{Cell, CondFormat, Sheet, StyleId, Workbook};
 
 use super::MAX_LINES;
+use super::calc;
 use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::conditional;
@@ -16,10 +17,12 @@ use super::database;
 use super::formula;
 use super::objects;
 use super::pivot;
+use super::print;
+use super::protection;
 use super::sparkline;
 use super::styles::{self, CellStyles};
 use super::validation;
-use super::views::{TableView, Views};
+use super::views::{Global, TableView, Views};
 use super::xml::{Capture, attr, count};
 use crate::read::SheetNames;
 use crate::{IoError, ReadReport};
@@ -30,6 +33,8 @@ use std::collections::BTreeMap;
 
 /// Most sheets in one document.
 pub(super) const MAX_SHEETS: usize = 1024;
+/// Page breaks one sheet keeps, over its rows and its columns.
+const MAX_BREAKS: usize = 1024;
 
 /// What a captured subtree is, by the element that opened it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +57,10 @@ enum Keep {
     Shapes,
     /// `calcext:sparkline-groups`: the sparklines of the sheet.
     Sparklines,
+    /// `table:calculation-settings`: the workbook's calculation settings and null date.
+    Calc,
+    /// `loext:table-protection`: the operations a protected sheet allows.
+    Protection,
 }
 
 /// The sheet being read.
@@ -69,6 +78,13 @@ struct SheetState {
     objects: Vec<objects::Pending>,
     /// The conditional formats of the sheet, in the order the file states them.
     conditional: Vec<CondFormat>,
+    /// The `table:print-ranges` of the table, as the document states them.
+    print_ranges: Option<String>,
+    /// The repeated rows and columns (first and last, 0-based) read from the header containers.
+    title_rows: Vec<(u32, u32)>,
+    title_cols: Vec<(u32, u32)>,
+    /// Whether a page break past the most one sheet keeps was left out.
+    breaks_dropped: bool,
 }
 
 /// The reader's state over the whole document.
@@ -87,8 +103,13 @@ pub(super) struct Reader<'a> {
     sheet: Option<SheetState>,
     /// The open `table:table-row-group`s, outermost first: whether each one is shown.
     row_groups: Vec<bool>,
+    /// The open `table:table-column-group`s, outermost first: whether each one is shown.
+    col_groups: Vec<bool>,
     /// The view settings of `settings.xml`.
     views: Views,
+    /// The open `table:table-header-rows` and `table:table-header-columns` containers.
+    header_rows_open: u32,
+    header_cols_open: u32,
     /// The validation definitions of `table:content-validations`, by name.
     definitions: BTreeMap<String, validation::Definition>,
     /// The database ranges of `table:database-ranges`, applied once the cells are read.
@@ -121,7 +142,10 @@ impl<'a> Reader<'a> {
             capture: None,
             sheet: None,
             row_groups: Vec::new(),
+            col_groups: Vec::new(),
             views,
+            header_rows_open: 0,
+            header_cols_open: 0,
             definitions: BTreeMap::new(),
             database: Vec::new(),
             pivots: Vec::new(),
@@ -144,6 +168,9 @@ impl<'a> Reader<'a> {
             Some(keep) => self.capture = Some((keep, Capture::new(name, attrs)?)),
             None if name == "table:table" && in_spreadsheet => self.open_sheet(attrs)?,
             None if name == "table:table-row-group" => self.row_groups.push(!attrs.iter().any(|(k, v)| k == "table:display" && v == "false")),
+            None if name == "table:table-column-group" => self.col_groups.push(!attrs.iter().any(|(k, v)| k == "table:display" && v == "false")),
+            None if name == "table:table-header-rows" => self.header_rows_open += 1,
+            None if name == "table:table-header-columns" => self.header_cols_open += 1,
             None => {}
         }
         self.stack.push(name.to_string());
@@ -162,6 +189,8 @@ impl<'a> Reader<'a> {
             "calcext:conditional-formats" if self.sheet.is_some() => Some(Keep::Conditional),
             "table:shapes" if self.sheet.is_some() => Some(Keep::Shapes),
             "calcext:sparkline-groups" if self.sheet.is_some() => Some(Keep::Sparklines),
+            "loext:table-protection" if self.sheet.is_some() => Some(Keep::Protection),
+            "table:calculation-settings" => Some(Keep::Calc),
             _ => None,
         }
     }
@@ -174,6 +203,9 @@ impl<'a> Reader<'a> {
         let name = self.finals.get(index).cloned().unwrap_or_default();
         let attr_of = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         let mut sheet = Sheet::new(name);
+        let master = print::master_name(self.styles.styles(), attr_of("table:style-name"));
+        print::page_setup(self.styles.page_styles(), &master, &mut sheet.print, &mut self.report);
+        sheet.print.excluded = attr_of("table:print") == Some("false");
         let props = self.styles.sheet_props(attr_of("table:style-name"));
         sheet.tab_color = props.tab_color.map(Color::Rgb);
         sheet.right_to_left = props.right_to_left;
@@ -181,13 +213,16 @@ impl<'a> Reader<'a> {
             sheet.visibility = Visibility::Hidden;
         }
         if attr_of("table:protected") == Some("true") {
-            // The password is not read (an ODS key is a digest of another kind): the sheet is
-            // protected with the options Excel shows by default, and no password.
+            // Without a `loext:table-protection` element the selection of cells is allowed and the
+            // rest is not (LibreOffice's reading); when the element is there it names every
+            // operation (read below). The password is not read: an ODS key is a digest of another kind.
             sheet.protection = Some(SheetProtection { select_locked: true, select_unlocked: true, ..Default::default() });
         }
+        apply_global(&mut sheet, &self.views.global);
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
+        let print_ranges = attr_of("table:print-ranges").map(str::to_string);
         self.sheet = Some(SheetState {
             sheet,
             row: 0,
@@ -196,6 +231,10 @@ impl<'a> Reader<'a> {
             validated: BTreeMap::new(),
             objects: Vec::new(),
             conditional: Vec::new(),
+            print_ranges,
+            title_rows: Vec::new(),
+            title_cols: Vec::new(),
+            breaks_dropped: false,
         });
         Ok(())
     }
@@ -211,6 +250,15 @@ impl<'a> Reader<'a> {
         }
         if name == "table:table-row-group" {
             self.row_groups.pop();
+        }
+        if name == "table:table-column-group" {
+            self.col_groups.pop();
+        }
+        if name == "table:table-header-rows" {
+            self.header_rows_open = self.header_rows_open.saturating_sub(1);
+        }
+        if name == "table:table-header-columns" {
+            self.header_cols_open = self.header_cols_open.saturating_sub(1);
         }
         if name == "table:table" {
             self.close_sheet();
@@ -234,7 +282,32 @@ impl<'a> Reader<'a> {
             if !conditional.is_empty() {
                 self.conditional.push((index, conditional));
             }
-            self.wb.sheets.push(Arc::new(state.sheet));
+            let mut sheet = state.sheet;
+            self.print_of(&mut sheet, state.print_ranges, state.title_rows, state.title_cols, state.breaks_dropped);
+            self.wb.sheets.push(Arc::new(sheet));
+        }
+    }
+
+    /// The print ranges, repeated rows and columns and page breaks of a sheet, as the model keeps
+    /// them: the first of each, and a warning for what is left out.
+    fn print_of(&mut self, sheet: &mut Sheet, ranges: Option<String>, rows: Vec<(u32, u32)>, cols: Vec<(u32, u32)>, breaks_dropped: bool) {
+        if let Some(text) = ranges {
+            let list = print::print_ranges(&text);
+            if list.len() > 1 {
+                self.report.warn("A sheet with several print ranges keeps the first one; the others are left out.");
+            }
+            sheet.print.print_area = list.into_iter().next();
+        }
+        // Rows that follow each other in the repeated group are one block: a title of two rows is
+        // one block, not two.
+        let (rows, cols) = (join_blocks(rows), join_blocks(cols));
+        if rows.len() > 1 || cols.len() > 1 {
+            self.report.warn("A sheet with several repeated row or column blocks keeps the first of each; the others are left out.");
+        }
+        sheet.print.title_rows = rows.first().copied();
+        sheet.print.title_cols = cols.first().copied();
+        if breaks_dropped {
+            self.report.warn(format!("Page breaks past {MAX_BREAKS} on one sheet are left out."));
         }
     }
 
@@ -262,6 +335,16 @@ impl<'a> Reader<'a> {
                 Ok(())
             }
             Keep::Named => self.names(&el),
+            Keep::Calc => {
+                calc::read(&el, &mut self.wb, &mut self.report);
+                Ok(())
+            }
+            Keep::Protection => {
+                if let Some(protection) = self.sheet.as_mut().and_then(|state| state.sheet.protection.as_mut()) {
+                    protection::read(&el, protection);
+                }
+                Ok(())
+            }
             Keep::Validations => {
                 self.definitions = validation::read_block(&el, self.sheets, &mut self.counts.unread_blocks)?;
                 Ok(())
@@ -310,6 +393,10 @@ impl<'a> Reader<'a> {
                 self.counts.unread_blocks += 1;
                 continue;
             };
+            // The print area and titles are read from the table, not kept as names.
+            if matches!(name, "Excel_BuiltIn_Print_Area" | "Excel_BuiltIn_Print_Titles") {
+                continue;
+            }
             match formula::translate(&source, self.sheets) {
                 Ok(expr) => self.wb.names.push(DefinedName {
                     name: name.to_string(),
@@ -328,12 +415,25 @@ impl<'a> Reader<'a> {
     fn column(&mut self, el: &El) -> Result<(), IoError> {
         let repeat = count(el, "table:number-columns-repeated")?;
         let size = self.styles.column_width(attr(el, "table:style-name")?);
-        let hidden = attr(el, "table:visibility")? == Some("collapse");
+        let hidden = attr(el, "table:visibility")? == Some("collapse") || self.col_groups.iter().any(|shown| !shown);
+        let outline = self.col_groups.len().min(7) as u8;
         let default_style = attr(el, "table:default-cell-style-name")?.map(str::to_string);
+        let breaks = self.styles.breaks_before("table-column", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.col;
         let end = first.saturating_add(repeat).min(MAX_COLS);
-        if let Some(info) = line_info(size, size.is_some(), hidden, 0, None) {
+        if self.header_cols_open > 0 && end > first {
+            state.title_cols.push((first, end - 1));
+        }
+        if breaks {
+            for col in first..end {
+                if !push_break(&mut state.sheet.print.col_breaks, col, MAX_COLS) {
+                    state.breaks_dropped = true;
+                    break;
+                }
+            }
+        }
+        if let Some(info) = line_info(size, size.is_some(), hidden, outline, None) {
             store_lines(&mut state.sheet.cols, first..end, &info, &mut self.budget, &mut self.counts);
         }
         if let Some(name) = default_style {
@@ -355,9 +455,22 @@ impl<'a> Reader<'a> {
         let row_default = attr(el, "table:default-cell-style-name")?;
         let row_style = row_default.map(|name| self.styles.id(Some(name), &mut self.wb.styles)).filter(|id| *id != StyleId::DEFAULT);
         let info = line_info(size, custom, hidden, outline, row_style);
+        let breaks = self.styles.breaks_before("table-row", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
         let end = first.saturating_add(repeat);
+        let last = end.min(MAX_ROWS);
+        if self.header_rows_open > 0 && last > first {
+            state.title_rows.push((first, last - 1));
+        }
+        if breaks {
+            for row in first..last {
+                if !push_break(&mut state.sheet.print.row_breaks, row, MAX_ROWS) {
+                    state.breaks_dropped = true;
+                    break;
+                }
+            }
+        }
         objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread, &self.styles)?;
         let pieces = {
             let mut cx = RowCx {
@@ -552,6 +665,9 @@ fn place(state: &mut SheetState, row: u32, piece: &Piece, shift: u32, budget: &m
 /// declarations and automatic styles, which the cell styles need before any row is read.
 pub(super) struct Scan {
     pub(super) names: Vec<String>,
+    /// Whether the document's structure is protected: LibreOffice states it as
+    /// `table:structure-protected="true"` on `office:spreadsheet`.
+    pub(super) protected: bool,
     /// An `office:document-content` holding only the font declarations and automatic styles.
     pub(super) styles: El,
 }
@@ -564,7 +680,7 @@ pub(super) fn scan(content: &[u8]) -> Result<Scan, IoError> {
     let mut events = xml.events(&text);
     let mut stack: Vec<String> = Vec::new();
     let mut capture: Option<Capture> = None;
-    let mut found = Scan { names: Vec::new(), styles: El::new("office:document-content") };
+    let mut found = Scan { names: Vec::new(), protected: false, styles: El::new("office:document-content") };
     while let Some(event) = events.next().map_err(xml_error)? {
         match event {
             Event::Start { name, attrs } => {
@@ -575,6 +691,8 @@ pub(super) fn scan(content: &[u8]) -> Result<Scan, IoError> {
                     if name == "table:table" && parent == Some("office:spreadsheet") {
                         let sheet = attrs.iter().find(|(k, _)| k == "table:name").map(|(_, v)| v.clone()).unwrap_or_default();
                         found.names.push(sheet);
+                    } else if name == "office:spreadsheet" {
+                        found.protected = attrs.iter().any(|(k, v)| k == "table:structure-protected" && v == "true");
                     } else if matches!(name.as_str(), "office:font-face-decls" | "office:automatic-styles")
                         && parent == Some("office:document-content")
                     {
@@ -747,6 +865,23 @@ pub(super) fn stored_text(cell: &Cell) -> u64 {
     (value as u64).saturating_add(formula as u64)
 }
 
+/// The document-wide view options, which LibreOffice keeps once for the whole document: each one a
+/// file states is set on every sheet, and the per-table view of the sheet follows.
+fn apply_global(sheet: &mut Sheet, global: &Global) {
+    if let Some(v) = global.headings {
+        sheet.show_headings = v;
+    }
+    if let Some(v) = global.zero_values {
+        sheet.show_zeros = v;
+    }
+    if let Some(v) = global.outline_symbols {
+        sheet.show_outline_symbols = v;
+    }
+    if let Some(v) = global.page_breaks {
+        sheet.show_page_breaks = v;
+    }
+}
+
 /// Applies a sheet's saved view: its frozen or split panes, its zoom and its gridlines. A freeze
 /// wins over a split; a position outside the grid is left out.
 fn apply_view(sheet: &mut Sheet, view: &TableView) {
@@ -782,4 +917,30 @@ fn apply_view(sheet: &mut Sheet, view: &TableView) {
     if let Some(grid) = view.grid {
         sheet.show_gridlines = grid;
     }
+}
+
+/// The repeated blocks of rows or columns with each block that follows the one before it joined to
+/// it, so the rows of one repeated group are one block. The blocks are inclusive ranges, in order.
+fn join_blocks(blocks: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let mut out: Vec<(u32, u32)> = Vec::with_capacity(blocks.len());
+    for (first, last) in blocks {
+        match out.last_mut() {
+            Some(prev) if prev.1.checked_add(1) == Some(first) => prev.1 = prev.1.max(last),
+            _ => out.push((first, last)),
+        }
+    }
+    out
+}
+
+/// Records a page break before row or column `at` (0-based): none before the first one, which
+/// would print an empty page. Returns false once the sheet keeps [`MAX_BREAKS`] of them.
+fn push_break(breaks: &mut Vec<u32>, at: u32, limit: u32) -> bool {
+    if at == 0 || at >= limit {
+        return true;
+    }
+    if breaks.len() >= MAX_BREAKS {
+        return false;
+    }
+    breaks.push(at);
+    true
 }

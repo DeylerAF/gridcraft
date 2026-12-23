@@ -707,7 +707,7 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
         ..Default::default()
     });
     if p.has_header_footer() || p.different_first || p.different_odd_even || !p.hf_scale_with_doc || !p.hf_align_with_margins {
-        let opt = |t: &String| (!t.is_empty()).then(|| t.clone());
+        let opt = |t: &String| (!t.is_empty()).then(|| t.chars().take(crate::MAX_HEADER_FOOTER).collect::<String>());
         print.header_footer = Some(CraftHf {
             different_odd_even: p.different_odd_even.then_some(true),
             different_first: p.different_first.then_some(true),

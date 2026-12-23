@@ -2,14 +2,18 @@
 //! values, formulas, text and merged ranges; formulas are read into the engine's own syntax,
 //! and a formula the engine does not read keeps its saved result.
 
+mod calc;
 mod cell;
 mod conditional;
 mod content;
 mod database;
 mod encrypted;
 pub(crate) mod formula;
+mod meta;
 mod objects;
 mod pivot;
+mod print;
+mod protection;
 mod sparkline;
 mod styles;
 mod validation;
@@ -96,6 +100,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     let content = package.read("content.xml").map_err(map_odf)?.ok_or_else(|| IoError::Format("the ODS package has no content.xml".into()))?;
 
     let scan = content::scan(&content)?;
+    let protected = scan.protected;
     let ods_names = scan.names;
     if ods_names.is_empty() {
         return Err(IoError::Format("ODS contains no worksheets".into()));
@@ -112,6 +117,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     };
     let (mut views, settings_failed) = read_views(&mut package)?;
     views.resolve(&ods_names);
+    let global = views.global.clone();
     let mut reader = content::Reader::new(&finals, &map, styles::CellStyles::new(styles_xml.as_ref(), &scan.styles), views);
     content::read(&content, &mut reader)?;
     let objects = std::mem::take(&mut reader.objects);
@@ -120,6 +126,12 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     if settings_failed {
         report.warn("settings.xml could not be read; the views of the sheets were left out.");
     }
+    wb.view = global.workbook_view();
+    wb.protected_structure = protected;
+    if let Some(mode) = global.calc_mode() {
+        wb.calc.mode = mode;
+    }
+    wb.props = read_props(&mut package, &mut report)?;
     if wb.sheets.is_empty() {
         return Err(IoError::Format("the ODS has no tables".into()));
     }
@@ -146,6 +158,21 @@ fn read_views(package: &mut craft_odf::Package) -> Result<(views::Views, bool), 
     match parse_part(&bytes) {
         Ok(el) => Ok((views::read(&el), false)),
         Err(_) => Ok((views::Views::default(), true)),
+    }
+}
+
+/// The document properties of `meta.xml`. A part that does not parse leaves them out, with a
+/// warning, and does not stop the read.
+fn read_props(package: &mut craft_odf::Package, report: &mut ReadReport) -> Result<gridcraft_model::DocProps, IoError> {
+    let Some(bytes) = package.read("meta.xml").map_err(map_odf)? else {
+        return Ok(gridcraft_model::DocProps::default());
+    };
+    match parse_part(&bytes) {
+        Ok(el) => Ok(meta::read(&el, report)),
+        Err(_) => {
+            report.warn("meta.xml could not be read; the document properties were left out.");
+            Ok(gridcraft_model::DocProps::default())
+        }
     }
 }
 

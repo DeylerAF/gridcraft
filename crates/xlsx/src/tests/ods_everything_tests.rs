@@ -3,7 +3,7 @@
 //! a shape and print settings. It is written and read back; LibreOffice converts the file to XLSX
 //! (read back and compared) and to PDF.
 //!
-//! What the writer leaves out (the filter and the print settings) is named
+//! What the writer leaves out (nothing of this workbook) is named
 //! in its warnings, and the test checks that list exactly. The LibreOffice part needs `soffice` and
 //! the variables of the other LibreOffice tests: `GRIDCRAFT_ODS_SCRATCH` (a folder for the files)
 //! and `GRIDCRAFT_ODS_PROFILE` when it is set. Without them the test says so and passes.
@@ -227,7 +227,7 @@ fn differences(want: &Workbook, got: &Workbook) -> Vec<String> {
 fn the_everything_workbook_reads_back_and_names_what_the_file_leaves_out() {
     let wb = everything();
     let (bytes, warnings) = write_ods_report(&wb, &cell_text).expect("the workbook is written");
-    assert_eq!(warnings, vec!["not written to the file: print settings".to_string()], "{warnings:#?}");
+    assert_eq!(warnings, Vec::<String>::new());
 
     let (back, report) = read_ods(&bytes).expect("the file reads back");
     assert!(report.warnings.is_empty(), "the reader warns about its own file: {:?}", report.warnings);

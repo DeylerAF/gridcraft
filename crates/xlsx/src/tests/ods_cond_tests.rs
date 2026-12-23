@@ -375,12 +375,12 @@ fn broken_formulas_are_left_out_and_counted() {
     assert!(warnings.iter().any(|w| w.contains("3 conditional formats")), "{warnings:#?}");
 }
 
-/// The bytes of a write of `formats` on one sheet, and the warning that names what was not written
-/// (empty when nothing was left out).
+/// The bytes of a write of `formats` on one sheet, and the warnings that name what was not written or
+/// was written in another form (empty when nothing was).
 fn write_with_losses(formats: Vec<CondFormat>) -> (Vec<u8>, String) {
     let (bytes, warnings) = write_ods_report(&workbook(formats), &|_, _| String::new()).expect("a writable workbook");
-    let line = warnings.into_iter().find(|w| w.starts_with("not written to the file")).unwrap_or_default();
-    (bytes, line)
+    let named = |w: &String| w.starts_with("not written to the file: ") || w.starts_with("written to the file in another form: ");
+    (bytes, warnings.into_iter().filter(named).collect::<Vec<_>>().join("\n"))
 }
 
 #[test]

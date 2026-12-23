@@ -71,6 +71,9 @@ pub use pivot_model::{
 pub use xls::{read_xls, read_xls_with};
 pub use xlsb::read_xlsb;
 
+/// The characters Excel keeps of a header or footer; a workbook with a longer one does not open there.
+pub const MAX_HEADER_FOOTER: usize = 255;
+
 /// Errors from reading or writing files.
 #[derive(Debug, thiserror::Error)]
 pub enum IoError {

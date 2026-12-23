@@ -681,7 +681,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             (&hf.first_header, &mut pr.first_header),
             (&hf.first_footer, &mut pr.first_footer),
         ] {
-            *slot = src.as_deref().unwrap_or("").chars().take(255).collect();
+            *slot = src.as_deref().unwrap_or("").chars().take(crate::MAX_HEADER_FOOTER).collect();
         }
         pr.different_first = hf.different_first.unwrap_or(false);
         pr.different_odd_even = hf.different_odd_even.unwrap_or(false);
