@@ -22,8 +22,9 @@ use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{DEFAULT_FONT, DEFAULT_FONT_SIZE, Sheet, Workbook};
+use gridcraft_model::{CalcMode, DEFAULT_FONT, DEFAULT_FONT_SIZE, Sheet, SheetViewMode, SheetViewZooms, ShowObjects, Workbook, WorkbookView};
 
+use super::calc;
 use super::map_odf;
 use crate::IoError;
 
@@ -93,13 +94,16 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         z_order: Arc::default(),
         pages,
     };
-    // The validations come before the sheets and the workbook's names after them, as ODS orders them.
-    let mut body = validation::block(&mut ctx, wb);
+    // The calculation settings come first, then the validations, then the sheets and the workbook's
+    // names, as ODS orders them.
+    let mut body = calc::block(wb);
+    body.push_str(&validation::block(&mut ctx, wb));
     for (index, sheet) in wb.sheets.iter().enumerate() {
         content::sheet_losses(sheet, &mut ctx.losses);
         body.push_str(&content::table(&mut ctx, index, sheet));
     }
     body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
+    workbook_losses(wb, &mut ctx.losses);
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
     pkg.file("styles.xml", "text/xml", styles_xml(&ctx.pages).as_bytes());
@@ -200,6 +204,7 @@ fn settings_xml(wb: &Workbook) -> String {
         ));
     }
     let active = wb.sheets.get(wb.active_sheet()).map_or(String::new(), |s| esc(&s.name));
+    let global = global_items(wb);
     format!(
         "{XML_DECL}<office:document-settings{ns} office:version=\"1.3\"><office:settings>\
          <config:config-item-set config:name=\"ooo:view-settings\">\
@@ -207,9 +212,92 @@ fn settings_xml(wb: &Workbook) -> String {
          <config:config-item config:name=\"ActiveTable\" config:type=\"string\">{active}</config:config-item>\
          <config:config-item-map-named config:name=\"Tables\">{tables}</config:config-item-map-named>\
          </config:config-item-map-entry></config:config-item-map-indexed>\
-         </config:config-item-set></office:settings></office:document-settings>",
+         </config:config-item-set>\
+         <config:config-item-set config:name=\"ooo:configuration-settings\">{global}</config:config-item-set>\
+         </office:settings></office:document-settings>",
         ns = namespaces(),
     )
+}
+
+/// The document-wide items of `ooo:configuration-settings`. The file has one value of each for the
+/// whole document, so they are the active sheet's, which is how LibreOffice keeps them.
+fn global_items(wb: &Workbook) -> String {
+    let sheet = wb.sheets.get(wb.active_sheet());
+    let headings = sheet.is_none_or(|s| s.show_headings);
+    let zeros = sheet.is_none_or(|s| s.show_zeros);
+    let outline = sheet.is_none_or(|s| s.show_outline_symbols);
+    let breaks = sheet.is_none_or(|s| s.show_page_breaks);
+    let auto = wb.calc.mode != CalcMode::Manual;
+    let items = [
+        ("HasColumnRowHeaders", headings),
+        ("ShowZeroValues", zeros),
+        ("IsOutlineSymbolsSet", outline),
+        ("ShowPageBreaks", breaks),
+        ("HasSheetTabs", wb.view.show_sheet_tabs),
+        ("AutoCalculate", auto),
+    ];
+    items
+        .iter()
+        .map(|(name, value)| format!("<config:config-item config:name=\"{name}\" config:type=\"boolean\">{value}</config:config-item>"))
+        .collect()
+}
+
+/// What the workbook's parts cannot hold, named as losses. The document-wide view options come from
+/// the active sheet, so a sheet that sets one of them differently loses its own value.
+fn workbook_losses(wb: &Workbook, losses: &mut Losses) {
+    let active = wb.sheets.get(wb.active_sheet());
+    let differs = active.is_some_and(|a| {
+        wb.sheets.iter().any(|s| {
+            s.show_headings != a.show_headings
+                || s.show_zeros != a.show_zeros
+                || s.show_outline_symbols != a.show_outline_symbols
+                || s.show_page_breaks != a.show_page_breaks
+        })
+    });
+    if differs {
+        losses
+            .features
+            .insert("headings, zero values, outline symbols and page breaks set differently on each sheet (the file keeps one value for all sheets)");
+    }
+    if wb.sheets.iter().any(|s| !s.summary_below || !s.summary_right) {
+        losses.features.insert("the place of the outline summary rows and columns");
+    }
+    if wb.sheets.iter().any(|s| s.show_formulas) {
+        losses.features.insert("show formulas");
+    }
+    if wb.sheets.iter().any(|s| s.view_range.is_some()) {
+        losses.features.insert("the selected range of each sheet");
+    }
+    if wb.view.tab_ratio != WorkbookView::default().tab_ratio {
+        losses.features.insert("the width of the sheet tab bar");
+    }
+    if !wb.view.show_horizontal_scroll || !wb.view.show_vertical_scroll {
+        losses.features.insert("the scroll bars of the window");
+    }
+    if wb.sheets.iter().any(|s| s.view != SheetViewMode::Normal) {
+        losses.features.insert("the page layout and page break preview views");
+    }
+    if wb.sheets.iter().any(|s| s.view_zooms != SheetViewZooms::default()) {
+        losses.features.insert("the zoom of the page layout and page break views");
+    }
+    if !matches!(wb.show_objects, ShowObjects::All) {
+        losses.features.insert("whether objects are shown");
+    }
+    if wb.calc.r1c1 {
+        losses.features.insert("the R1C1 reference style");
+    }
+    if wb.calc.indirect_reference_syntax.is_some() {
+        losses.features.insert("the reference syntax of INDIRECT");
+    }
+    if wb.calc.mode == CalcMode::AutomaticExceptTables {
+        losses.features.insert("automatic calculation except data tables");
+    }
+    if wb.protected_structure || wb.structure_password.is_some() {
+        losses.features.insert("the protection of the workbook's structure");
+    }
+    if wb.props.custom_properties.is_some() {
+        losses.features.insert("custom document properties");
+    }
 }
 
 /// The split modes and positions of a sheet: a freeze is mode 2 in both directions, with its
@@ -249,6 +337,10 @@ fn meta_xml(wb: &Workbook) -> String {
         if !value.is_empty() {
             items.push_str(&format!("<{tag}>{}</{tag}>", esc(value)));
         }
+    }
+    // The company is personal information too, so it goes with the author when that is removed.
+    if !p.company.is_empty() && !wb.remove_personal_info {
+        items.push_str(&format!("<meta:user-defined meta:name=\"Company\">{}</meta:user-defined>", esc(&p.company)));
     }
     format!("{XML_DECL}<office:document-meta{ns} office:version=\"1.3\"><office:meta>{items}</office:meta></office:document-meta>", ns = namespaces())
 }

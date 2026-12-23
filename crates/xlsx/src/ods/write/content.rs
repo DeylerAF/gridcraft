@@ -53,6 +53,15 @@ impl Item {
     }
 }
 
+/// The elements that hold rows or columns: the outline group, and the header that repeats at the top.
+struct Holds {
+    group: &'static str,
+    header: &'static str,
+}
+
+const ROWS: Holds = Holds { group: "table:table-row-group", header: "table:table-header-rows" };
+const COLUMNS: Holds = Holds { group: "table:table-column-group", header: "table:table-header-columns" };
+
 /// The `table:table` of sheet number `index`, which is `sheet`.
 pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let wb = ctx.wb;
@@ -191,58 +200,64 @@ fn last_column(sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, Slot<'_>>>) -> 
 }
 
 /// The `table:table-column` elements that cover columns `0..end`, one per run of equal columns. The
-/// repeated columns sit in a `table:table-header-columns` element, and a column that starts a page
-/// has a style that says so.
+/// columns of an outline group sit in a `table:table-column-group`, the repeated columns in a
+/// `table:table-header-columns` element, and a column that starts a page has a style that says so.
 fn columns(ctx: &mut Ctx, sheet: &Sheet, end: u32) -> String {
     let title = top_titles(sheet.print.title_cols, &mut ctx.losses);
     let breaks: BTreeSet<u32> = sheet.print.col_breaks.iter().copied().filter(|&c| c > 0 && c < MAX_COLS).collect();
     let is_title = |c: u32| title.is_some_and(|(a, b)| (a..=b).contains(&c));
     let is_break = |c: u32| breaks.contains(&c);
-    let mut out = String::new();
-    let mut in_header = false;
+    let level = |c: u32| sheet.cols.get(&c).map_or(0, |l| l.outline);
+    let mut items = Vec::new();
     let mut col = 0;
     while col < end {
-        let key = (column_key(sheet.cols.get(&col)), is_title(col), is_break(col));
+        let key = (column_key(sheet.cols.get(&col)), is_title(col), is_break(col), level(col));
         let mut next = col + 1;
-        while next < end && (column_key(sheet.cols.get(&next)), is_title(next), is_break(next)) == key {
+        while next < end && (column_key(sheet.cols.get(&next)), is_title(next), is_break(next), level(next)) == key {
             next += 1;
         }
-        let repeat = next - col;
-        if key.1 != in_header {
-            out.push_str(if key.1 { "<table:table-header-columns>" } else { "</table:table-header-columns>" });
-            in_header = key.1;
+        let (title_col, level_col) = (key.1, key.3);
+        if title_col && level_col > 0 {
+            ctx.losses.features.insert("repeated columns inside an outline group (written as plain columns)");
         }
-        let mut attrs = String::new();
-        let mut props = String::new();
-        if let Some(width) = sheet.cols.get(&col).and_then(|l| l.size).filter(|w| w.is_finite()) {
-            props.push_str(&format!(" style:column-width=\"{}\"", pt(width)));
-        }
-        if key.2 {
-            props.push_str(" fo:break-before=\"page\"");
-        }
-        if !props.is_empty() {
-            let name = ctx.autos.style("table-column", "", "", &format!("<style:table-column-properties{props}/>"));
-            attrs.push_str(&format!(" table:style-name=\"{name}\""));
-        }
-        if let Some(info) = sheet.cols.get(&col) {
-            if info.hidden {
-                attrs.push_str(" table:visibility=\"collapse\"");
-            }
-            if let Some(style) = info.style {
-                let name = ctx.autos.cell(ctx.wb, style, &mut ctx.losses);
-                attrs.push_str(&format!(" table:default-cell-style-name=\"{name}\""));
-            }
-        }
-        if repeat > 1 {
-            attrs.push_str(&format!(" table:number-columns-repeated=\"{repeat}\""));
-        }
-        out.push_str(&format!("<table:table-column{attrs}/>"));
+        let xml = column_xml(ctx, sheet, col, next - col, key.2);
+        let hidden = sheet.cols.get(&col).is_some_and(|l| l.hidden);
+        items.push(Item { level: level_col, hidden, header: title_col && level_col == 0, xml, repeat: 1 });
         col = next;
     }
-    if in_header {
-        out.push_str("</table:table-header-columns>");
-    }
+    let mut out = String::new();
+    grouped(&items, 0, &mut out, &COLUMNS);
     out
+}
+
+/// The `table:table-column` of the run of `repeat` columns that starts at `col`: its width, its
+/// page break, its visibility and its default cell style.
+fn column_xml(ctx: &mut Ctx, sheet: &Sheet, col: u32, repeat: u32, breaks: bool) -> String {
+    let mut attrs = String::new();
+    let mut props = String::new();
+    if let Some(width) = sheet.cols.get(&col).and_then(|l| l.size).filter(|w| w.is_finite()) {
+        props.push_str(&format!(" style:column-width=\"{}\"", pt(width)));
+    }
+    if breaks {
+        props.push_str(" fo:break-before=\"page\"");
+    }
+    if !props.is_empty() {
+        let name = ctx.autos.style("table-column", "", "", &format!("<style:table-column-properties{props}/>"));
+        attrs.push_str(&format!(" table:style-name=\"{name}\""));
+    }
+    if let Some(info) = sheet.cols.get(&col) {
+        if info.hidden {
+            attrs.push_str(" table:visibility=\"collapse\"");
+        }
+        if let Some(style) = info.style {
+            let name = ctx.autos.cell(ctx.wb, style, &mut ctx.losses);
+            attrs.push_str(&format!(" table:default-cell-style-name=\"{name}\""));
+        }
+    }
+    if repeat > 1 {
+        attrs.push_str(&format!(" table:number-columns-repeated=\"{repeat}\""));
+    }
+    format!("<table:table-column{attrs}/>")
 }
 
 /// What makes two columns alike in the file: their width, visibility and default cell style.
@@ -281,7 +296,7 @@ fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, S
         next = row + 1;
     }
     let mut out = String::new();
-    grouped(&items, 0, &mut out);
+    grouped(&items, 0, &mut out, &ROWS);
     out
 }
 
@@ -319,28 +334,28 @@ fn push_item(items: &mut Vec<Item>, level: u8, hidden: bool, xml: String, count:
     }
 }
 
-/// Writes `items` with a group of depth `depth + 1` around each run of deeper rows. A group is
-/// written hidden when every row in it is, which is how the file collapses an outline. At the top
-/// level the repeated rows are wrapped in a `table:table-header-rows` element.
-fn grouped(items: &[Item], depth: u8, out: &mut String) {
+/// Writes `items` with a group of depth `depth + 1` around each run of deeper rows or columns (as
+/// `holds` names them). A group is written hidden when every item in it is, which is how the file
+/// collapses an outline. At the top level the repeated items are wrapped in the header element.
+fn grouped(items: &[Item], depth: u8, out: &mut String, holds: &Holds) {
     let mut i = 0;
     let mut in_header = false;
     while i < items.len() {
         if items[i].level > depth {
             if in_header {
-                out.push_str("</table:table-header-rows>");
+                out.push_str(&format!("</{}>", holds.header));
                 in_header = false;
             }
             let end = items[i..].iter().position(|it| it.level <= depth).map_or(items.len(), |p| i + p);
             let all_hidden = items[i..end].iter().all(|it| it.hidden);
             let display = if all_hidden { " table:display=\"false\"" } else { "" };
-            out.push_str(&format!("<table:table-row-group{display}>"));
-            grouped(&items[i..end], depth + 1, out);
-            out.push_str("</table:table-row-group>");
+            out.push_str(&format!("<{}{display}>", holds.group));
+            grouped(&items[i..end], depth + 1, out, holds);
+            out.push_str(&format!("</{}>", holds.group));
             i = end;
         } else {
             if depth == 0 && items[i].header != in_header {
-                out.push_str(if items[i].header { "<table:table-header-rows>" } else { "</table:table-header-rows>" });
+                out.push_str(&if items[i].header { format!("<{}>", holds.header) } else { format!("</{}>", holds.header) });
                 in_header = items[i].header;
             }
             items[i].write(out);
@@ -348,7 +363,7 @@ fn grouped(items: &[Item], depth: u8, out: &mut String) {
         }
     }
     if in_header {
-        out.push_str("</table:table-header-rows>");
+        out.push_str(&format!("</{}>", holds.header));
     }
 }
 
@@ -623,7 +638,12 @@ fn annotation(ctx: &mut Ctx, note: &Comment) -> String {
     let mut text = String::new();
     paragraphs(&mut text, &note.text, None, &mut ctx.losses.text);
     let shown = if note.visible { "true" } else { "false" };
-    format!("<office:annotation office:display=\"{shown}\"><dc:creator>{}</dc:creator>{text}</office:annotation>", craft_xml::esc(&author))
+    // The note's date is its last change; the dates before it are a comment's history, which the file has no place for.
+    if note.dates.len() > 1 {
+        ctx.losses.features.insert("the earlier dates of a comment");
+    }
+    let date = note.dates.last().filter(|d| !d.is_empty()).map_or(String::new(), |d| format!("<dc:date>{}</dc:date>", craft_xml::esc(d)));
+    format!("<office:annotation office:display=\"{shown}\"><dc:creator>{}</dc:creator>{date}{text}</office:annotation>", craft_xml::esc(&author))
 }
 
 /// The target of a link as the file states it: `#Sheet.A1` inside the document, else the target.
@@ -653,7 +673,7 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
         (!sheet.cond_formats.is_empty(), "conditional formats"),
         (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
-        (view_options_set(sheet), "sheet view options"),
+        (sheet.hyperlinks.values().any(|h| h.tooltip.is_some()), "hyperlink tooltips"),
     ];
     for (present, what) in kinds {
         if present {
@@ -679,16 +699,4 @@ fn print_losses(print: &PrintSettings, losses: &mut Losses) {
             losses.features.insert(what);
         }
     }
-}
-
-/// Whether the sheet sets a view or outline option away from its default, which the file does not
-/// hold yet.
-fn view_options_set(sheet: &Sheet) -> bool {
-    !sheet.show_headings
-        || sheet.show_formulas
-        || !sheet.show_zeros
-        || !sheet.show_outline_symbols
-        || !sheet.summary_below
-        || !sheet.summary_right
-        || sheet.show_page_breaks
 }

@@ -362,7 +362,7 @@ fn settings_the_file_cannot_hold_are_named_in_the_warnings() {
     // Landscape is written now; draft printing has no place in the file and is named.
     assert!(!text.contains("print settings"), "{text}");
     assert!(text.contains("draft printing"), "{text}");
-    assert!(text.contains("sheet view options"), "{text}");
+    assert!(text.contains("show formulas"), "{text}");
     // A workbook with the default settings reports nothing.
     let (_, none) = write_ods_report(&Workbook::new(), &|_, _| String::new()).unwrap();
     assert!(none.is_empty(), "{none:?}");

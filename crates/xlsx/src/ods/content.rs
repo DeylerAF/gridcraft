@@ -9,6 +9,7 @@ use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{Cell, Sheet, StyleId, Workbook};
 
 use super::MAX_LINES;
+use super::calc;
 use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::formula;
@@ -16,7 +17,7 @@ use super::objects;
 use super::print;
 use super::styles::CellStyles;
 use super::validation;
-use super::views::{TableView, Views};
+use super::views::{Global, TableView, Views};
 use super::xml::{Capture, attr, count};
 use crate::read::SheetNames;
 use crate::{IoError, ReadReport};
@@ -47,6 +48,8 @@ enum Keep {
     Conditional,
     /// `table:shapes`: the objects that sit on the sheet.
     Shapes,
+    /// `table:calculation-settings`: the workbook's calculation settings and null date.
+    Calc,
 }
 
 /// The sheet being read.
@@ -87,6 +90,8 @@ pub(super) struct Reader<'a> {
     sheet: Option<SheetState>,
     /// The open `table:table-row-group`s, outermost first: whether each one is shown.
     row_groups: Vec<bool>,
+    /// The open `table:table-column-group`s, outermost first: whether each one is shown.
+    col_groups: Vec<bool>,
     /// The view settings of `settings.xml`.
     views: Views,
     /// The open `table:table-header-rows` and `table:table-header-columns` containers.
@@ -116,6 +121,7 @@ impl<'a> Reader<'a> {
             capture: None,
             sheet: None,
             row_groups: Vec::new(),
+            col_groups: Vec::new(),
             views,
             header_rows_open: 0,
             header_cols_open: 0,
@@ -137,6 +143,7 @@ impl<'a> Reader<'a> {
             Some(keep) => self.capture = Some((keep, Capture::new(name, attrs)?)),
             None if name == "table:table" && in_spreadsheet => self.open_sheet(attrs)?,
             None if name == "table:table-row-group" => self.row_groups.push(!attrs.iter().any(|(k, v)| k == "table:display" && v == "false")),
+            None if name == "table:table-column-group" => self.col_groups.push(!attrs.iter().any(|(k, v)| k == "table:display" && v == "false")),
             None if name == "table:table-header-rows" => self.header_rows_open += 1,
             None if name == "table:table-header-columns" => self.header_cols_open += 1,
             None => {}
@@ -155,6 +162,7 @@ impl<'a> Reader<'a> {
             "table:content-validations" => Some(Keep::Validations),
             "calcext:conditional-formats" if self.sheet.is_some() => Some(Keep::Conditional),
             "table:shapes" if self.sheet.is_some() => Some(Keep::Shapes),
+            "table:calculation-settings" => Some(Keep::Calc),
             _ => None,
         }
     }
@@ -181,6 +189,7 @@ impl<'a> Reader<'a> {
             // protected with the options Excel shows by default, and no password.
             sheet.protection = Some(SheetProtection { select_locked: true, select_unlocked: true, ..Default::default() });
         }
+        apply_global(&mut sheet, &self.views.global);
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
@@ -211,6 +220,9 @@ impl<'a> Reader<'a> {
         }
         if name == "table:table-row-group" {
             self.row_groups.pop();
+        }
+        if name == "table:table-column-group" {
+            self.col_groups.pop();
         }
         if name == "table:table-header-rows" {
             self.header_rows_open = self.header_rows_open.saturating_sub(1);
@@ -277,6 +289,10 @@ impl<'a> Reader<'a> {
                 Ok(())
             }
             Keep::Named => self.names(&el),
+            Keep::Calc => {
+                calc::read(&el, &mut self.wb, &mut self.report);
+                Ok(())
+            }
             Keep::Validations => {
                 self.definitions = validation::read_block(&el, self.sheets, &mut self.counts.unread_blocks)?;
                 Ok(())
@@ -327,7 +343,8 @@ impl<'a> Reader<'a> {
     fn column(&mut self, el: &El) -> Result<(), IoError> {
         let repeat = count(el, "table:number-columns-repeated")?;
         let size = self.styles.column_width(attr(el, "table:style-name")?);
-        let hidden = attr(el, "table:visibility")? == Some("collapse");
+        let hidden = attr(el, "table:visibility")? == Some("collapse") || self.col_groups.iter().any(|shown| !shown);
+        let outline = self.col_groups.len().min(7) as u8;
         let default_style = attr(el, "table:default-cell-style-name")?.map(str::to_string);
         let breaks = self.styles.breaks_before("table-column", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
@@ -344,7 +361,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if let Some(info) = line_info(size, size.is_some(), hidden, 0, None) {
+        if let Some(info) = line_info(size, size.is_some(), hidden, outline, None) {
             store_lines(&mut state.sheet.cols, first..end, &info, &mut self.budget, &mut self.counts);
         }
         if let Some(name) = default_style {
@@ -725,6 +742,23 @@ pub(super) fn stored_text(cell: &Cell) -> u64 {
 
 /// Applies a sheet's saved view: its frozen or split panes, its zoom and its gridlines. A freeze
 /// wins over a split; a position outside the grid is left out.
+/// The document-wide view options, which LibreOffice keeps once for the whole document: each one a
+/// file states is set on every sheet, and the per-table view of the sheet follows.
+fn apply_global(sheet: &mut Sheet, global: &Global) {
+    if let Some(v) = global.headings {
+        sheet.show_headings = v;
+    }
+    if let Some(v) = global.zero_values {
+        sheet.show_zeros = v;
+    }
+    if let Some(v) = global.outline_symbols {
+        sheet.show_outline_symbols = v;
+    }
+    if let Some(v) = global.page_breaks {
+        sheet.show_page_breaks = v;
+    }
+}
+
 fn apply_view(sheet: &mut Sheet, view: &TableView) {
     if view.horizontal.mode == 2 || view.vertical.mode == 2 {
         let rows = if view.vertical.mode == 2 { view.vertical.position } else { 0 };
