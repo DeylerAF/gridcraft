@@ -79,11 +79,15 @@ fn runs(out: &mut String, line: &str, losses: &mut TextLosses) {
             spaces += 1;
             continue;
         }
+        // A character that is left out writes nothing, so the spaces after it still start the line.
+        if !is_xml_char(c) {
+            losses.dropped += 1;
+            continue;
+        }
         flush_spaces(out, &mut spaces, !started);
         started = true;
         match c {
             '\t' => out.push_str("<text:tab/>"),
-            c if !is_xml_char(c) => losses.dropped += 1,
             c => out.push_str(&esc(c.encode_utf8(&mut [0; 4]))),
         }
     }
@@ -150,6 +154,10 @@ mod tests {
     fn control_characters_xml_cannot_hold_are_left_out_and_counted() {
         let (xml, losses) = para("a\u{1}b", None);
         assert_eq!(xml, "<text:p>ab</text:p>");
+        assert_eq!(losses.dropped, 1);
+        // The spaces after a left-out character are still at the start of the line: they stay text spaces.
+        let (xml, losses) = para("\u{1}  x", None);
+        assert_eq!(xml, "<text:p><text:s text:c=\"2\"/>x</text:p>");
         assert_eq!(losses.dropped, 1);
     }
 
