@@ -218,3 +218,33 @@ fn a_copy_fill_keeps_the_runs_and_the_values_and_formats_fills_drop_them() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(runs_on(&s, 0, "B1"), None, "the copy fill is undone too");
 }
+
+#[test]
+fn pasting_copied_html_reads_the_text_of_a_formatted_cell_without_its_markup() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("a<", false), ("b", true)]);
+    let out = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = out["html"].as_str().expect("copy as html");
+    // The spans are not text: a paste from this HTML gets the cell's text, decoded. The runs
+    // themselves do not come back from HTML (a limit: HTML carries the formats, the paste does not).
+    let cells = crate::clip_html::table_cells(html, 1, 1);
+    assert_eq!(cells[0][0].text, "a<b");
+}
+
+#[test]
+fn deleting_a_row_above_moves_the_runs_up_with_their_cell() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("gone", false)]);
+    put_rich(&mut s, "A2", &[("ab", false), ("cd", true)]);
+    s.execute("home.deleteRows", json!({"rows": "1:1"})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "A1").expect("moved up")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+}
+
+#[test]
+fn a_transposed_paste_carries_the_runs_to_their_new_place() {
+    let mut s = s();
+    put_rich(&mut s, "A1", &[("ab", false), ("cd", true)]);
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "C3"})).unwrap();
+    assert_eq!(bold_of(&runs_on(&s, 0, "C3").expect("transposed paste keeps the runs")), vec![("ab".to_string(), false), ("cd".to_string(), true)]);
+}
