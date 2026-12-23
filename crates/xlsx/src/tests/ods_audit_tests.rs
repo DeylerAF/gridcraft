@@ -25,8 +25,8 @@ use Decision::{Kept, Named, Open, Session};
 
 use std::sync::Arc;
 
-use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{CalcMode, Sheet, SheetProtection, Workbook};
+use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_model::{CalcMode, PrintSettings, Sheet, SheetProtection, Workbook};
 
 use crate::write_ods_report;
 
@@ -43,11 +43,7 @@ macro_rules! fields_of {
 }
 
 /// The tests that name the `Kept` decisions.
-const TESTS: &str = concat!(
-    include_str!("ods_settings_tests.rs"),
-    include_str!("ods_protection_tests.rs"),
-    include_str!("ods_print_tests.rs"),
-);
+const TESTS: &str = concat!(include_str!("ods_settings_tests.rs"), include_str!("ods_protection_tests.rs"), include_str!("ods_print_tests.rs"),);
 
 const NOT_YET: &str = "not yet checked by this audit";
 
@@ -298,7 +294,9 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
 /// The fields of each audited struct, from the compiler's point of view.
 fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
     use gridcraft_model::style::{Alignment, BorderLine, Borders, Fill, Font, Protection, Style};
-    use gridcraft_model::{CalcSettings, Cell, Comment, DefinedName, DocProps, Hyperlink, LineInfo, PrintSettings, Sheet, SheetProtection, Workbook, WorkbookView};
+    use gridcraft_model::{
+        CalcSettings, Cell, Comment, DefinedName, DocProps, Hyperlink, LineInfo, PrintSettings, Sheet, SheetProtection, Workbook, WorkbookView,
+    };
     vec![
         fields_of!(Workbook {
             sheets,
@@ -516,14 +514,16 @@ fn protection(wb: &mut Workbook) -> &mut SheetProtection {
 /// The trigger of every field the writer names: `(type, field, trigger)`.
 fn triggers() -> Vec<(&'static str, &'static str, Trigger)> {
     use gridcraft_model::{
-        Anchor, Color, CustomProperties, ErrorPrintMode, FormControl, Hyperlink, IndirectReferenceSyntax, KeptKind, KeptObject, NotePrintMode, PasswordHash,
-        PivotTable, ShowObjects, Slicer, Sparkline, SparklineKind, SheetViewMode, CellPicture,
+        Anchor, CellPicture, Color, CustomProperties, ErrorPrintMode, FormControl, Hyperlink, IndirectReferenceSyntax, KeptKind, KeptObject,
+        NotePrintMode, PasswordHash, PivotTable, SheetViewMode, ShowObjects, Slicer, Sparkline, SparklineKind,
     };
     let table: &[(&str, &str, Trigger)] = &[
         ("Workbook", "show_objects", |wb| wb.show_objects = ShowObjects::None),
         ("Workbook", "structure_password", |wb| wb.structure_password = Some(PasswordHash::new_sha256_digest("secret"))),
         ("Sheet", "cell_pictures", |wb| {
-            first_sheet(wb).cell_pictures.insert(CellRef::new(0, 0), Arc::new(CellPicture { data: vec![1], mime: "image/png".into(), alt: String::new() }));
+            first_sheet(wb)
+                .cell_pictures
+                .insert(CellRef::new(0, 0), Arc::new(CellPicture { data: vec![1], mime: "image/png".into(), alt: String::new() }));
         }),
         ("Sheet", "show_headings", |wb| other_sheet(wb).show_headings = false),
         ("Sheet", "show_formulas", |wb| first_sheet(wb).show_formulas = true),
@@ -622,5 +622,82 @@ fn every_trigger_belongs_to_a_named_decision() {
     for (ty, field, _) in triggers() {
         let named = DECISIONS.iter().any(|(t, f, d)| *t == ty && *f == field && matches!(d, Named(_)));
         assert!(named, "{ty}.{field} has a trigger but no Named decision");
+    }
+}
+
+/// One page-setup field set to a value that is not the default, with whatever else the file needs to
+/// hold it (a different first page for a first-page header, say). Each `Kept` page-setup field has one.
+fn print_probes() -> Vec<(&'static str, fn(&mut PrintSettings))> {
+    use gridcraft_model::{Orientation, PageOrder};
+    let table: [(&'static str, fn(&mut PrintSettings)); 25] = [
+        ("orientation", |p| p.orientation = Orientation::Landscape),
+        ("paper", |p| p.paper = "A4".into()),
+        ("margins", |p| p.margins = [0.5, 0.6, 1.0, 1.1, 0.4, 0.45]),
+        ("print_area", |p| p.print_area = RangeRef::parse("A1:C5")),
+        ("title_rows", |p| p.title_rows = Some((0, 1))),
+        ("title_cols", |p| p.title_cols = Some((0, 0))),
+        ("scale", |p| p.scale = 85),
+        ("fit_to", |p| p.fit_to = Some((1, 2))),
+        ("gridlines", |p| p.gridlines = true),
+        ("headings", |p| p.headings = true),
+        ("center_h", |p| p.center_h = true),
+        ("center_v", |p| p.center_v = true),
+        ("header", |p| p.header = "&LLeft&CMiddle".into()),
+        ("footer", |p| p.footer = "&CPage &P".into()),
+        ("row_breaks", |p| p.row_breaks = vec![5, 20]),
+        ("col_breaks", |p| p.col_breaks = vec![3]),
+        ("different_first", |p| p.different_first = true),
+        ("different_odd_even", |p| p.different_odd_even = true),
+        ("first_header", |p| {
+            p.different_first = true;
+            p.first_header = "&CFirst".into();
+        }),
+        ("first_footer", |p| {
+            p.different_first = true;
+            p.first_footer = "&CFirst footer".into();
+        }),
+        ("even_header", |p| {
+            p.different_odd_even = true;
+            p.even_header = "&REven".into();
+        }),
+        ("even_footer", |p| {
+            p.different_odd_even = true;
+            p.even_footer = "&C&A".into();
+        }),
+        ("page_order", |p| p.page_order = PageOrder::OverThenDown),
+        ("excluded", |p| p.excluded = true),
+        ("first_page_number", |p| p.first_page_number = Some(3)),
+    ];
+    table.to_vec()
+}
+
+#[test]
+fn every_kept_page_setup_field_comes_back_when_it_is_set() {
+    // The claim behind `Kept`: the field is written, read back, and holds the value it was set to.
+    // Checked by running the writer and the reader, not by finding the test's name in the source.
+    let probes = print_probes();
+    for (ty, field, decision) in DECISIONS {
+        if *ty == "PrintSettings" && matches!(decision, Kept(_)) {
+            assert!(probes.iter().any(|(f, _)| f == field), "PrintSettings.{field} is Kept but has no probe");
+        }
+    }
+    for (field, set) in probes {
+        let mut want = PrintSettings::default();
+        set(&mut want);
+        let mut wb = Workbook::new();
+        // Cells in two rows: the writer drops print titles that have no rows to repeat.
+        first_sheet(&mut wb).set_value(CellRef::new(0, 0), Value::Number(1.0));
+        first_sheet(&mut wb).set_value(CellRef::new(4, 2), Value::Number(2.0));
+        first_sheet(&mut wb).print = want.clone();
+        let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+        assert!(warnings.is_empty(), "PrintSettings.{field}: the writer names {warnings:?}");
+        let (back, report) = crate::read_ods(&bytes).expect("the file reads");
+        assert!(report.warnings.is_empty(), "PrintSettings.{field}: the reader names {:?}", report.warnings);
+        let mut got = back.sheets[0].print.clone();
+        for (i, (g, w)) in got.margins.iter_mut().zip(want.margins).enumerate() {
+            assert!((*g - w).abs() < 1e-4, "PrintSettings.{field}: margin {i} is {g}, not {w}");
+            *g = w;
+        }
+        assert_eq!(got, want, "PrintSettings.{field} does not come back as it was set");
     }
 }
