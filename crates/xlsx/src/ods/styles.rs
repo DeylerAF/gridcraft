@@ -4,9 +4,10 @@
 
 use std::collections::HashMap;
 
-use craft_odf::style::{Properties, Styles};
+use craft_odf::style::{Properties, Style as OdfStyle, Styles};
 use craft_odf::units;
 use craft_xml::El;
+use gridcraft_model::style::DxfStated;
 use gridcraft_model::style::Protection;
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, Style, StyleId, StyleTable, Underline, VAlign,
@@ -94,6 +95,30 @@ impl CellStyles {
         }
     }
 
+    /// The differential style a conditional format applies with the cell style `name`: what the style
+    /// and its parents state below the family's default, read as a `dxf` is read, so a property no
+    /// style states stays unset. No name, or a name the document does not declare, is no style.
+    pub(super) fn differential(&self, name: Option<&str>) -> Style {
+        let Some(name) = name.filter(|n| !n.is_empty()) else { return Style::default() };
+        let chain = Chain(self.styles.chain(CELL, name));
+        let mut style = Style::default();
+        self.font(&chain, &mut style.font);
+        dxf_font_flags(&chain, &style.font, &mut style.dxf_stated);
+        fill(&chain, &mut style.fill);
+        style.borders = borders(&chain);
+        let aligned = chain.get(PARA, "fo:text-align").is_some()
+            || chain.get(CELL_PROPS, "style:vertical-align").is_some()
+            || chain.get(CELL_PROPS, "fo:wrap-option").is_some();
+        if aligned {
+            style.align = alignment(&chain);
+        }
+        style.protection = protection(&chain, style.protection);
+        if let Some(code) = self.data_format(name) {
+            style.num_fmt = NumFmt::new(&code);
+        }
+        style
+    }
+
     /// The properties of a style of `family` (`graphic` or `paragraph`) with `name`; no name is the
     /// family's default. A drawn object's fill, outline and text come from these.
     pub(super) fn drawing(&self, family: &str, name: Option<&str>) -> Properties {
@@ -125,7 +150,7 @@ impl CellStyles {
         style
     }
 
-    fn font(&self, props: &Properties, font: &mut Font) {
+    fn font(&self, props: &impl Props, font: &mut Font) {
         match props.get(TEXT, "style:font-name").and_then(|n| self.styles.font(n)) {
             Some(face) if !face.family.is_empty() => font.name = unquote(&face.family).to_string(),
             _ => {
@@ -205,12 +230,56 @@ fn length_px(s: &str) -> Option<f32> {
     units::length_pt(s).filter(|pt| pt.is_finite() && *pt >= 0.0).map(|pt| (pt * 96.0 / 72.0) as f32)
 }
 
+/// The stated properties a style reads: one style's own, or the nearest stated value of a chain of
+/// styles (a style and its parents, nearest first, below the family's default).
+pub(super) trait Props {
+    fn get(&self, group: &str, attr: &str) -> Option<&str>;
+}
+
+impl Props for Properties {
+    fn get(&self, group: &str, attr: &str) -> Option<&str> {
+        Properties::get(self, group, attr)
+    }
+}
+
+/// The styles of a chain, nearest first (see `Styles::chain`).
+pub(super) struct Chain<'a>(Vec<&'a OdfStyle>);
+
+impl<'a> Props for Chain<'a> {
+    fn get(&self, group: &str, attr: &str) -> Option<&str> {
+        self.0.iter().find_map(|s| s.properties.get(group, attr))
+    }
+}
+
+/// The `dxf` flags of a differential font: a property a style states at the value the font's own
+/// field cannot tell from unset (a bold turned off, a size or a face at the default), see `DxfStated`.
+fn dxf_font_flags(chain: &Chain<'_>, font: &Font, flags: &mut DxfStated) {
+    if chain.get(TEXT, "fo:font-weight").is_some() {
+        flags.bold = !font.bold;
+    }
+    if chain.get(TEXT, "fo:font-style").is_some() {
+        flags.italic = !font.italic;
+    }
+    if chain.get(TEXT, "style:text-underline-style").is_some() {
+        flags.underline = font.underline == Underline::None;
+    }
+    if chain.get(TEXT, "style:text-line-through-style").is_some() {
+        flags.strike = !font.strike;
+    }
+    if chain.get(TEXT, "fo:font-size").is_some() {
+        flags.size = font.size == Font::default().size;
+    }
+    if chain.get(TEXT, "style:font-name").is_some() || chain.get(TEXT, "fo:font-family").is_some() {
+        flags.name = font.name == Font::default().name;
+    }
+}
+
 /// A name or a value without its quotes.
 fn unquote(s: &str) -> &str {
     s.trim().trim_matches(|c| c == '\'' || c == '"')
 }
 
-fn fill(props: &Properties, fill: &mut Fill) {
+fn fill(props: &impl Props, fill: &mut Fill) {
     if let Some(c) = props.get(CELL_PROPS, "fo:background-color").and_then(units::rgb) {
         fill.pattern = PatternType::Solid;
         fill.fg = Color::Rgb(c);
@@ -219,7 +288,7 @@ fn fill(props: &Properties, fill: &mut Fill) {
 
 /// The four sides and the diagonals. A side's own border wins over the `fo:border` every side
 /// shares.
-fn borders(props: &Properties) -> Borders {
+fn borders(props: &impl Props) -> Borders {
     let all = props.get(CELL_PROPS, "fo:border");
     let side = |name: &str| props.get(CELL_PROPS, name).or(all).map_or_else(BorderLine::default, line);
     Borders {
@@ -258,7 +327,7 @@ fn line_style(style: &str, width: Option<f64>) -> BorderStyle {
     }
 }
 
-fn alignment(props: &Properties) -> Alignment {
+fn alignment(props: &impl Props) -> Alignment {
     let h = match props.get(PARA, "fo:text-align") {
         Some("start" | "left") => HAlign::Left,
         Some("center") => HAlign::Center,
@@ -301,7 +370,7 @@ pub(super) const MAX_INDENT: u8 = 15;
 
 /// Cell protection, as the file states it. The attribute name is not verified against a
 /// LibreOffice file yet; without it the model's default (locked, not hidden) stands.
-fn protection(props: &Properties, base: Protection) -> Protection {
+fn protection(props: &impl Props, base: Protection) -> Protection {
     // `cell-protect` is `none` for an unlocked cell; a locked one states `protected`, or
     // `hidden-and-protected` for a hidden formula. LibreOffice writes it in the style namespace.
     match props.get(CELL_PROPS, "style:cell-protect").or_else(|| props.get(CELL_PROPS, "fo:cell-protect")) {

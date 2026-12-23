@@ -80,7 +80,7 @@ fn definition(el: &El, sheets: &SheetMap) -> Result<Option<Definition>, IoError>
 /// A base cell address (`Sheet.B2`, or `B2`) as a cell of the grid. The sheet part is not read:
 /// the formulas are relative to the cell, and the sheet a file names there is not always the
 /// sheet the validation sits on.
-fn base_cell(address: &str) -> Option<CellRef> {
+pub(super) fn base_cell(address: &str) -> Option<CellRef> {
     let cell = CellRef::parse(address.rsplit('.').next()?)?;
     (cell.row < MAX_ROWS && cell.col < MAX_COLS).then_some(cell)
 }
@@ -141,7 +141,7 @@ fn restriction(tail: &str, sheets: &SheetMap) -> Option<(CfOperator, String, Opt
 }
 
 /// The operator at the start of `text` and the value after it, longest operator first.
-fn split_operator(text: &str) -> Option<(CfOperator, &str)> {
+pub(super) fn split_operator(text: &str) -> Option<(CfOperator, &str)> {
     const OPERATORS: [(&str, CfOperator); 6] = [
         (">=", CfOperator::GreaterOrEqual),
         ("<=", CfOperator::LessOrEqual),
@@ -173,7 +173,7 @@ fn list_condition(list: &str, sheets: &SheetMap) -> Option<Condition> {
 }
 
 /// The A1 text of an OpenFormula expression, with the sheet names the workbook gives.
-fn expr_text(odf: &str, sheets: &SheetMap) -> Option<String> {
+pub(super) fn expr_text(odf: &str, sheets: &SheetMap) -> Option<String> {
     let expr = formula::translate(&format!("of:={}", odf.trim()), sheets).ok()?;
     Some(gridcraft_formula::print(&expr))
 }
@@ -238,7 +238,7 @@ pub(super) fn rectangles(mut cells: Vec<CellRef>) -> Vec<RangeRef> {
 
 /// The A1 text of a formula moved by `(dr, dc)`. A literal list is not moved; a text that does not
 /// parse is `None`, so its validation is left out.
-fn shift_text(text: &str, dr: i64, dc: i64) -> Option<String> {
+pub(super) fn shift_text(text: &str, dr: i64, dc: i64) -> Option<String> {
     if text.is_empty() || text.starts_with('"') {
         return Some(text.to_string());
     }

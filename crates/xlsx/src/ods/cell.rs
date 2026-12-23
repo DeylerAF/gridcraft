@@ -25,8 +25,10 @@ pub(super) struct Counts {
     pub(super) refused: u64,
     /// Values with no readable result, shown as their text.
     pub(super) unavailable: u64,
-    /// Named expressions, database ranges, validations and conditional formats: not read yet.
+    /// Named expressions, database ranges and validations: not read yet.
     pub(super) unread_blocks: u64,
+    /// Conditional formats, or a part of one, that are not read.
+    pub(super) unread_conditional: u64,
     /// Row or column sizes past the line limit, not kept.
     pub(super) lines_left_out: bool,
     /// Hyperlinks not kept: a second link in a cell, or a location GridCraft cannot read.

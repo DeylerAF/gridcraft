@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use craft_xml::{Canonical, Doctype, El, Event, Node, Options as XmlOptions};
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, Sheet, StyleId, Workbook};
+use gridcraft_model::{Cell, CondFormat, Sheet, StyleId, Workbook};
 
 use super::MAX_LINES;
 use super::cell::extra_text;
 use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
+use super::conditional;
 use super::formula;
 use super::objects;
 use super::styles::CellStyles;
@@ -59,6 +60,8 @@ struct SheetState {
     col_defaults: BTreeMap<u32, (u32, String)>,
     /// The objects of the sheet, read from its rows and its `table:shapes`.
     objects: Vec<objects::Pending>,
+    /// The conditional formats of the sheet, in the order the file states them.
+    conditional: Vec<CondFormat>,
 }
 
 /// The reader's state over the whole document.
@@ -85,6 +88,10 @@ pub(super) struct Reader<'a> {
     validated: Vec<(usize, BTreeMap<String, Vec<CellRef>>)>,
     /// The pictures, charts and shapes read so far, by sheet, and the ones left out.
     pub(super) objects: objects::Read,
+    /// The conditional formats of each sheet, by the sheet's index, joined once the document is read.
+    conditional: Vec<(usize, Vec<CondFormat>)>,
+    /// What is left of the file's room for conditional formats.
+    room: conditional::Room,
 }
 
 impl<'a> Reader<'a> {
@@ -107,6 +114,8 @@ impl<'a> Reader<'a> {
             definitions: BTreeMap::new(),
             validated: Vec::new(),
             objects: objects::Read::default(),
+            conditional: Vec::new(),
+            room: conditional::Room::default(),
         }
     }
 
@@ -164,7 +173,15 @@ impl<'a> Reader<'a> {
         if let Some(view) = attr_of("table:name").and_then(|n| self.views.tables.get(n)) {
             apply_view(&mut sheet, view);
         }
-        self.sheet = Some(SheetState { sheet, row: 0, col: 0, col_defaults: BTreeMap::new(), validated: BTreeMap::new(), objects: Vec::new() });
+        self.sheet = Some(SheetState {
+            sheet,
+            row: 0,
+            col: 0,
+            col_defaults: BTreeMap::new(),
+            validated: BTreeMap::new(),
+            objects: Vec::new(),
+            conditional: Vec::new(),
+        });
         Ok(())
     }
 
@@ -195,6 +212,13 @@ impl<'a> Reader<'a> {
             if !state.objects.is_empty() {
                 self.objects.sheets.push((index, state.objects));
             }
+            let mut conditional = state.conditional;
+            for (i, format) in conditional.iter_mut().enumerate() {
+                format.priority = u32::try_from(i + 1).unwrap_or(u32::MAX);
+            }
+            if !conditional.is_empty() {
+                self.conditional.push((index, conditional));
+            }
             self.wb.sheets.push(Arc::new(state.sheet));
         }
     }
@@ -221,7 +245,20 @@ impl<'a> Reader<'a> {
                 self.definitions = validation::read_block(&el, self.sheets, &mut self.counts.unread_blocks)?;
                 Ok(())
             }
-            Keep::Database | Keep::Conditional => {
+            Keep::Conditional => {
+                if let Some(state) = self.sheet.as_mut() {
+                    conditional::read_block(
+                        &el,
+                        &mut state.conditional,
+                        &mut self.room,
+                        self.sheets,
+                        &self.styles,
+                        &mut self.counts.unread_conditional,
+                    )?;
+                }
+                Ok(())
+            }
+            Keep::Database => {
                 self.counts.unread_blocks += 1;
                 Ok(())
             }
@@ -567,6 +604,11 @@ impl Reader<'_> {
                 Arc::make_mut(sheet).validations = sheet_validations;
             }
         }
+        for (index, formats) in std::mem::take(&mut self.conditional) {
+            if let Some(sheet) = self.wb.sheets.get_mut(index) {
+                Arc::make_mut(sheet).cond_formats = formats;
+            }
+        }
         let c = &self.counts;
         if c.external > 0 {
             self.report.warn(format!("{} formulas refer to other documents; their saved results were kept.", c.external));
@@ -588,7 +630,10 @@ impl Reader<'_> {
             self.report.warn(format!("Some row or column sizes were left out: the sheets have more than {MAX_LINES} of them."));
         }
         if c.unread_blocks > 0 {
-            self.report.warn(format!("{} named expressions, database ranges, validations or conditional formats were not read.", c.unread_blocks));
+            self.report.warn(format!("{} named expressions, database ranges or validations were not read.", c.unread_blocks));
+        }
+        if c.unread_conditional > 0 {
+            self.report.warn(format!("{} conditional formats, or parts of them, were not read.", c.unread_conditional));
         }
         if c.links_unread > 0 {
             self.report.warn(format!("{} hyperlinks were not read: a second link in a cell, or a location GridCraft cannot read.", c.links_unread));
