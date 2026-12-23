@@ -92,8 +92,8 @@ pub struct Sst {
     /// Each entry's text and, for a rich text entry, its runs.
     list: Vec<(String, Option<Arc<RichText>>)>,
     map: HashMap<String, u32>,
-    /// The rich text entries, by their runs (the text is part of them): a rich string is kept apart
-    /// from the plain string of the same text.
+    /// The rich text entries, by the runs as they are written (the text is part of them): a rich
+    /// string is kept apart from the plain string of the same text, and two equal ones share an entry.
     rich_map: HashMap<String, u32>,
     pub count: u64,
 }
@@ -103,18 +103,15 @@ impl Sst {
     pub fn index(&mut self, s: &str, rich: Option<&Arc<RichText>>) -> u32 {
         self.count += 1;
         let rich = rich.filter(|r| r.runs.iter().flat_map(|run| run.text.chars()).eq(s.chars()));
-        if let Some(rich) = rich {
-            let key = format!("{:?}", rich.runs);
-            if let Some(&i) = self.rich_map.get(&key) {
+        // Runs that would not read back as the text are not kept: the string is written plain.
+        if let Some(runs) = rich.and_then(|rich| crate::rich_runs::runs_xml(rich)) {
+            if let Some(&i) = self.rich_map.get(&runs) {
                 return i;
             }
-            // Runs that would not read back as the text are not kept: the string is written plain.
-            if crate::rich_runs::runs_xml(rich).is_some() {
-                let i = self.list.len() as u32;
-                self.list.push((s.to_string(), Some(rich.clone())));
-                self.rich_map.insert(key, i);
-                return i;
-            }
+            let i = self.list.len() as u32;
+            self.list.push((s.to_string(), rich.cloned()));
+            self.rich_map.insert(runs, i);
+            return i;
         }
         if let Some(&i) = self.map.get(s) {
             return i;

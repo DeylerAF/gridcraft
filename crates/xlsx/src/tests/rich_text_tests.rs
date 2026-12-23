@@ -277,3 +277,18 @@ fn a_table_header_whose_text_is_not_its_column_name_is_saved_plain() -> Result<(
     assert!(head.rich_runs().is_none());
     Ok(())
 }
+
+#[test]
+fn equal_rich_strings_share_one_entry_of_the_string_table() -> Result<(), Box<dyn std::error::Error>> {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).ok_or("no sheet")?;
+    for a in ["A1", "A2", "A3"] {
+        let mut cell = Cell::value(Value::text("ab"));
+        cell.rich = RichText::from_runs(vec![RichRun { text: "a".into(), font: bold() }, RichRun { text: "b".into(), font: None }]);
+        sheet.cells.set(at(a), cell);
+    }
+    let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
+    assert!(sst.contains(r#"count="3" uniqueCount="1""#), "{sst}");
+    assert_eq!(sst.matches("<si>").count(), 1, "{sst}");
+    Ok(())
+}
