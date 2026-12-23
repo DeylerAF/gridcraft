@@ -11,9 +11,9 @@ use gridcraft_core::date::{serial_from_ymd, time_fraction};
 use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, EditRange, ErrorStyle, FilterCriterion, Formula, Hyperlink, LineInfo,
-    NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis, SparklineEmpty,
-    SparklineGroup, SparklineKind, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
+    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, DateGroup, DynamicKind, EditRange, ErrorStyle, FilterCriterion, Formula,
+    Hyperlink, LineInfo, NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis,
+    SparklineEmpty, SparklineGroup, SparklineKind, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -607,6 +607,12 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     };
     if let Some(c) = sel.and_then(|s| s.active_cell.as_deref()).and_then(CellRef::parse) {
         sheet.view_active = c;
+        // A single range that holds the active cell is the selection; any other is the active cell alone.
+        let range = match sel.map(|s| s.sqref.as_slice()) {
+            Some([r]) => Some(to_range_ref(*r)),
+            _ => None,
+        };
+        sheet.view_range = range.filter(|r| r.contains(c) && *r != RangeRef::cell(c));
     }
 }
 

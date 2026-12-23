@@ -12,9 +12,9 @@ use craft_xlsx::{
 };
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
-    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox, NoteCorner,
-    Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation, ValidationKind,
-    Workbook, default_icon_thresholds, icon_count,
+    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DateGroup, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox,
+    NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation,
+    ValidationKind, Workbook, default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{KeptObj, Obj, image_content_type, image_ext};
@@ -324,7 +324,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         pane: pane.as_ref().and_then(|pane| pane.active_pane.clone()),
         active_cell: Some(sheet.view_active.a1()),
         active_cell_id: None,
-        sqref: vec![to_craft_range(RangeRef::cell(sheet.view_active))],
+        sqref: vec![to_craft_range(sheet.view_range.filter(|r| r.contains(sheet.view_active)).unwrap_or(RangeRef::cell(sheet.view_active)))],
         ..Default::default()
     };
     use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};

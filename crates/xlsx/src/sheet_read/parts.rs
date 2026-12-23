@@ -7,8 +7,8 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::{
-    AutoFilter, CellRef, Comment, Ctx, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef, Sheet, Table, TableColumn,
-    TotalsFn, XmlColumnPr, from_file, xml,
+    AutoFilter, CellRef, Comment, Ctx, DateGroup, DynamicKind, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef,
+    Sheet, Table, TableColumn, TotalsFn, XmlColumnPr, from_file, xml,
 };
 use crate::write::NS_MAIN;
 
@@ -181,6 +181,8 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
                 values: f.kids("filter").filter_map(|x| x.attr("val")).map(str::to_string).collect(),
                 blanks: f.flag("blank", false),
                 identities: ext_identities.remove(&col).unwrap_or_default(),
+                dates: f.kids("dateGroupItem").filter_map(date_group_item).collect(),
+                calendar_type: f.attr("calendarType").map(str::to_string),
             }
         } else if let Some(cf) = fc.child("customFilters") {
             let mut it = cf.kids("customFilter").map(|c| (filter_op(c.attr("operator")).to_string(), c.attr("val").unwrap_or("").to_string()));
@@ -193,13 +195,24 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
                 count: t.attr_f64("val").unwrap_or(10.0).clamp(0.0, 1e9) as u32,
             }
         } else if let Some(d) = fc.child("dynamicFilter") {
+            let finite = |name: &str| d.attr_f64(name).filter(|v| v.is_finite());
             match d.attr("type") {
                 Some("aboveAverage") => FilterCriterion::AboveAverage(true),
                 Some("belowAverage") => FilterCriterion::AboveAverage(false),
-                _ => {
-                    cx.warn("date filters in AutoFilters are not supported");
-                    continue;
-                }
+                Some(name) => match DynamicKind::from_schema(name) {
+                    Some(kind) => FilterCriterion::Dynamic {
+                        kind,
+                        val: finite("val"),
+                        max_val: finite("maxVal"),
+                        val_iso: d.attr("valIso").map(str::to_string),
+                        max_val_iso: d.attr("maxValIso").map(str::to_string),
+                    },
+                    None => {
+                        cx.warn("dynamic AutoFilters of this type are not supported");
+                        continue;
+                    }
+                },
+                None => continue,
             }
         } else if let Some(c) = fc.child("colorFilter") {
             let Some(dxf) = c.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)) else { continue };
@@ -213,6 +226,23 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
         criteria.push((col, crit));
     }
     Some(AutoFilter { range, criteria })
+}
+
+/// Reads one `dateGroupItem`: a year, and the month, day, hour, minute and second beneath it as far
+/// as the item goes. A level out of its range makes the item invalid, so it is skipped.
+fn date_group_item(e: &El) -> Option<DateGroup> {
+    let year = u16::try_from(e.attr_u32("year")?).ok()?;
+    let mut levels = [None::<u8>; 5];
+    for (slot, (name, lo, hi)) in levels.iter_mut().zip([("month", 1, 12), ("day", 1, 31), ("hour", 0, 23), ("minute", 0, 59), ("second", 0, 59)]) {
+        // A level that is absent ends the item.
+        let Some(v) = e.attr_u32(name) else { break };
+        if !(lo..=hi).contains(&v) {
+            return None;
+        }
+        *slot = Some(v as u8);
+    }
+    let [month, day, hour, minute, second] = levels;
+    Some(DateGroup { year, month, day, hour, minute, second })
 }
 
 /// Most bytes kept for one table's query table part.

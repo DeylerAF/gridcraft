@@ -301,7 +301,16 @@ fn sample() -> Workbook {
     s.autofilter = Some(AutoFilter {
         range: rr("K1:N20"),
         criteria: vec![
-            (0, FilterCriterion::Values { values: vec!["a".into(), "b".into()], blanks: true, identities: vec![] }),
+            (
+                0,
+                FilterCriterion::Values {
+                    values: vec!["a".into(), "b".into()],
+                    blanks: true,
+                    identities: vec![],
+                    dates: vec![],
+                    calendar_type: None,
+                },
+            ),
             (1, FilterCriterion::Custom { a: (">=".into(), "5".into()), b: Some(("<".into(), "9".into())), and: true }),
             (2, FilterCriterion::Top10 { bottom: true, percent: false, count: 3 }),
             (3, FilterCriterion::FillColor(Color::Rgb(0xFF0000))),
@@ -398,7 +407,7 @@ fn sample() -> Workbook {
         last_col: false,
         filter_button: true,
         filter: vec![
-            (0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] }),
+            (0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None }),
             (1, FilterCriterion::Icon { set: "3TrafficLights1".into(), id: Some(1) }),
         ],
         table_type: None,
@@ -1712,6 +1721,38 @@ fn scroll_position_round_trips_with_and_without_frozen_panes() {
     assert!(xml.contains(r#"topLeftCell="A2""#), "{xml}");
 }
 
+/// The selection a sheet was left with is saved as its one range (`sqref`), with the active cell
+/// first; a range that does not hold the active cell, or several ranges, are saved as the cell alone.
+#[test]
+fn selected_range_round_trips_with_its_active_cell() {
+    let mut wb = Workbook::new();
+    let s = wb.sheet_mut(0).unwrap();
+    s.view_active = at("C3");
+    s.view_range = Some(rr("C3:D4"));
+    let bytes = write_xlsx(&wb).unwrap();
+    let (xml, _) = sheet1_xml(&bytes);
+    assert!(xml.contains(r#"<selection activeCell="C3" sqref="C3:D4"/>"#), "{xml}");
+    let (back, _) = read_xlsx(&bytes).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert_eq!((s.view_active, s.view_range), (at("C3"), Some(rr("C3:D4"))));
+
+    // A range that does not hold the active cell is not kept.
+    wb.sheet_mut(0).unwrap().view_range = Some(rr("E1:F2"));
+    let (xml, _) = sheet1_xml(&write_xlsx(&wb).unwrap());
+    assert!(xml.contains(r#"<selection activeCell="C3" sqref="C3"/>"#), "{xml}");
+
+    // A file whose selection is several ranges opens with the active cell alone.
+    let input = super::minimal(
+        r#"<sheetViews><sheetView workbookViewId="0"><selection activeCell="B2" sqref="A1:B2 C3:D4"/></sheetView></sheetViews><sheetData/>"#,
+        &[],
+        "",
+        "",
+    );
+    let (back, _) = read_xlsx(&input).unwrap();
+    let s = back.sheet(0).unwrap();
+    assert_eq!((s.view_active, s.view_range), (at("B2"), None));
+}
+
 #[test]
 fn unfrozen_split_panes_survive_xlsx_save() {
     for state in [r#" state="split""#, ""] {
@@ -2281,7 +2322,10 @@ fn a_table_filter_criteria_survive_a_round_trip() {
     // range, and `data.filterBy` stores its criteria there.
     s.autofilter = Some(AutoFilter {
         range: rr("A1:A4"),
-        criteria: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
+        criteria: vec![(
+            0,
+            FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+        )],
     });
     s.rows.entry(1).or_default().hidden = true;
 
@@ -2334,7 +2378,10 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
     });
     s.autofilter = Some(AutoFilter {
         range: rr("B1:B3"),
-        criteria: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
+        criteria: vec![(
+            0,
+            FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+        )],
     });
 
     let (back, rep) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();

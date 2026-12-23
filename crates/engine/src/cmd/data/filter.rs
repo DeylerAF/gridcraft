@@ -1,8 +1,11 @@
+use super::filter_dates::{self, Period, date_serial, group_contains};
 use super::sort::sort_key;
 use super::{
     AutoFilter, CellRef, EngineError, FilterCriterion, Json, Ordering, RangeRef, Result, Session, Sheet, Value, Workbook, bad, bool_param, col_param,
     data_target, edit, json, str_param,
 };
+use gridcraft_core::date::{DateSystem, datetime_from_serial};
+use gridcraft_model::{Color, DateGroup, DynamicKind};
 use std::collections::{HashMap, HashSet};
 
 // ---------------------------------------------------------------- filter
@@ -157,6 +160,7 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
 /// only one of them can be the sheet's AutoFilter.
 pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = s.doc()?.wb.active_sheet();
+    let date_sys = s.doc()?.wb.date_system;
     crate::cmd::refuse_unless_allowed(s, sheet, "Filtering", |p| p.autofilter)?;
     if let Some(table) = str_param(p, "table") {
         return filter_table_by(s, p, sheet, table);
@@ -179,7 +183,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
         return Err(bad("data.filterBy", "column outside the filter range"));
     }
     let off = col - af.range.start.col;
-    let crit = criterion_param(p);
+    let crit = criterion_param(p, date_sys)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
         if let Some(a) = sh.autofilter.as_mut() {
@@ -197,6 +201,7 @@ pub(super) fn filter_by(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// `data.filterBy` on the filter of the table `name`, wherever that filter is kept.
 fn filter_table_by(s: &mut Session, p: &Json, sheet: usize, name: &str) -> Result<Json> {
+    let date_sys = s.doc()?.wb.date_system;
     let (table, column) = {
         let sh = s.doc()?.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
         let t = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(name));
@@ -213,7 +218,7 @@ fn filter_table_by(s: &mut Session, p: &Json, sheet: usize, name: &str) -> Resul
         let column = column.ok_or_else(|| bad("data.filterBy", "column outside the filter range"))?;
         (t.name.clone(), column.name.clone())
     };
-    let crit = criterion_param(p);
+    let crit = criterion_param(p, date_sys)?;
     edit(s, |cx| {
         set_table_criterion(&mut cx.wb, sheet, &table, &column, crit.clone());
         cx.structural = true;
@@ -228,10 +233,13 @@ fn hidden_rows(s: &Session, sheet: usize) -> Result<Json> {
 }
 
 /// The criterion that the parameters of `data.filterBy` ask for; `None` takes the column's away.
-fn criterion_param(p: &Json) -> Option<FilterCriterion> {
+/// `sys` is the workbook's date system, which a `dynamic` period is counted in.
+fn criterion_param(p: &Json, sys: DateSystem) -> Result<Option<FilterCriterion>> {
     if bool_param(p, "clear").unwrap_or(false) {
-        None
-    } else if let Some(vals) = p.get("values").and_then(Json::as_array) {
+        return Ok(None);
+    }
+    let dates = date_params(p)?;
+    if let Some(vals) = p.get("values").and_then(Json::as_array) {
         let mut values: Vec<String> = vals.iter().map(crate::cmd::edit::json_to_input).collect();
         let identities: Vec<String> = p
             .get("identities")
@@ -243,22 +251,68 @@ fn criterion_param(p: &Json) -> Option<FilterCriterion> {
         // automatically unless the caller explicitly passed `blanks`.
         let blanks = bool_param(p, "blanks").unwrap_or_else(|| values.iter().any(|v| v.trim().is_empty()));
         values.retain(|v| !v.trim().is_empty());
-        Some(FilterCriterion::Values { values, blanks, identities })
+        Ok(Some(FilterCriterion::Values { values, blanks, identities, dates, calendar_type: None }))
+    } else if !dates.is_empty() {
+        let blanks = bool_param(p, "blanks").unwrap_or(false);
+        Ok(Some(FilterCriterion::Values { values: vec![], blanks, identities: vec![], dates, calendar_type: None }))
     } else if let Some(c) = p.get("custom") {
         let a =
             (c.get("op").and_then(Json::as_str).unwrap_or("=").to_string(), c.get("value").map(crate::cmd::edit::json_to_input).unwrap_or_default());
         let b =
             c.get("op2").and_then(Json::as_str).map(|o| (o.to_string(), c.get("value2").map(crate::cmd::edit::json_to_input).unwrap_or_default()));
-        Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) })
+        Ok(Some(FilterCriterion::Custom { a, b, and: c.get("and").and_then(Json::as_bool).unwrap_or(true) }))
     } else if let Some(t) = p.get("top") {
-        Some(FilterCriterion::Top10 {
+        Ok(Some(FilterCriterion::Top10 {
             bottom: t.get("bottom").and_then(Json::as_bool).unwrap_or(false),
             percent: t.get("percent").and_then(Json::as_bool).unwrap_or(false),
             count: t.get("count").and_then(Json::as_u64).unwrap_or(10) as u32,
-        })
+        }))
+    } else if let Some(name) = str_param(p, "dynamic") {
+        let kind = DynamicKind::from_schema(name)
+            .ok_or_else(|| bad("data.filterBy", "dynamic takes a period such as today, thisMonth, lastQuarter, yearToDate, Q1 or M12"))?;
+        // The bounds are those of the period as it is today, which is what the file keeps for it.
+        let bounds = Period::of(sys, filter_dates::today(sys), kind).and_then(Period::bounds);
+        Ok(Some(FilterCriterion::Dynamic {
+            kind,
+            val: bounds.map(|(first, _)| first),
+            max_val: bounds.map(|(_, last)| last),
+            val_iso: None,
+            max_val_iso: None,
+        }))
+    } else if let Some(c) = p.get("color") {
+        color_param(c).map(Some)
     } else {
-        bool_param(p, "aboveAverage").map(FilterCriterion::AboveAverage)
+        Ok(bool_param(p, "aboveAverage").map(FilterCriterion::AboveAverage))
     }
+}
+
+/// The date-tree items of `data.filterBy`'s `dates`: `2024`, `2024-03` or `2024-03-15`.
+fn date_params(p: &Json) -> Result<Vec<DateGroup>> {
+    let Some(items) = p.get("dates") else { return Ok(vec![]) };
+    let items = items.as_array().ok_or_else(|| bad("data.filterBy", "dates takes a list of YYYY, YYYY-MM or YYYY-MM-DD"))?;
+    items
+        .iter()
+        .map(|v| v.as_str().and_then(filter_dates::group_from_text).ok_or_else(|| bad("data.filterBy", "dates takes YYYY, YYYY-MM or YYYY-MM-DD")))
+        .collect()
+}
+
+/// The colour criterion of `data.filterBy`'s `color`: `{fill: "#RRGGBB" | "none"}` or
+/// `{font: "#RRGGBB" | "auto"}`. `none` and `auto` are `Color::Auto`.
+fn color_param(c: &Json) -> Result<FilterCriterion> {
+    if let Some(fill) = c.get("fill").and_then(Json::as_str) {
+        Ok(FilterCriterion::FillColor(color_text(fill, "none")?))
+    } else if let Some(font) = c.get("font").and_then(Json::as_str) {
+        Ok(FilterCriterion::FontColor(color_text(font, "auto")?))
+    } else {
+        Err(bad("data.filterBy", "color takes fill (#RRGGBB or none) or font (#RRGGBB or auto)"))
+    }
+}
+
+fn color_text(text: &str, automatic: &str) -> Result<Color> {
+    if text.trim().eq_ignore_ascii_case(automatic) {
+        return Ok(Color::Auto);
+    }
+    Color::from_hex(text).ok_or_else(|| bad("data.filterBy", "a colour is #RRGGBB, or none or auto where it says so"))
 }
 
 /// Character-wise Unicode lowercase key matching `gridcraft_core::compare_text`'s final tie-breaker
@@ -499,14 +553,31 @@ fn table_filter_range(t: &gridcraft_model::Table) -> Option<RangeRef> {
 struct PreparedFilter<'a> {
     range: RangeRef,
     criteria: &'a [(u32, FilterCriterion)],
+    /// The sheet the criteria filter: its colours are the ones its cells show.
+    sheet: usize,
+    date_sys: DateSystem,
     criterion_blanks: Vec<bool>,
     criterion_values: HashMap<usize, HashSet<String>>,
     col_stats: HashMap<usize, (Option<f64>, f64)>,
+    /// The period of each dynamic date criterion, by its index, counted from today.
+    periods: HashMap<usize, Period>,
+    /// Conditional formats are worked out once per filter, as the grid paints them.
+    cf: std::cell::RefCell<crate::cf::CfCache>,
 }
 
 impl<'a> PreparedFilter<'a> {
     /// Precomputes blank flags, value lookup sets, Top10 thresholds, and column averages once before evaluating rows.
-    fn new(sh: &Sheet, af_range: RangeRef, criteria: &'a [(u32, FilterCriterion)]) -> Self {
+    fn new(wb: &Workbook, sheet: usize, sh: &Sheet, af_range: RangeRef, criteria: &'a [(u32, FilterCriterion)]) -> Self {
+        let date_sys = wb.date_system;
+        let today = filter_dates::today(date_sys);
+        let periods = criteria
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, c))| match c {
+                FilterCriterion::Dynamic { kind, .. } => Period::of(date_sys, today, *kind).map(|p| (i, p)),
+                _ => None,
+            })
+            .collect();
         let range = RangeRef::new(af_range.start, CellRef::new(af_range.end.row.min(gridcraft_core::MAX_ROWS - 1), af_range.end.col));
         let criterion_blanks = criteria
             .iter()
@@ -544,7 +615,17 @@ impl<'a> PreparedFilter<'a> {
                 col_stats.insert(i, (thr, avg));
             }
         }
-        Self { range, criteria, criterion_blanks, criterion_values, col_stats }
+        Self {
+            range,
+            criteria,
+            sheet,
+            date_sys,
+            criterion_blanks,
+            criterion_values,
+            col_stats,
+            periods,
+            cf: std::cell::RefCell::new(crate::cf::CfCache::new()),
+        }
     }
 
     /// Evaluates a single criterion `(i, off, crit)` on `row`. `known_shown` is the cell's formatted
@@ -572,7 +653,7 @@ impl<'a> PreparedFilter<'a> {
         let shown = || known_shown.unwrap_or_else(|| formatted.get_or_init(|| formatted_value(wb, sh, c, &v)).as_str());
         let text = || display_text(wb, sh, c, shown());
         match crit {
-            FilterCriterion::Values { values, blanks, identities } => {
+            FilterCriterion::Values { values, blanks, identities, dates, .. } => {
                 let matches_non_blank = || {
                     let shown = shown();
                     if identities
@@ -591,7 +672,7 @@ impl<'a> PreparedFilter<'a> {
                             .is_some_and(|set| set.contains(&filter_case_key(text().trim())) || set.contains(&filter_case_key(v.display().trim())))
                     }
                 };
-                if pre_migration {
+                let by_text = if pre_migration {
                     if filter_blank(&v) {
                         *blanks
                     } else if filter_dropdown_blank(&v) {
@@ -606,7 +687,9 @@ impl<'a> PreparedFilter<'a> {
                     self.criterion_blanks[i]
                 } else {
                     matches_non_blank()
-                }
+                };
+                // A list that checks dates as well as values passes a row on either.
+                by_text || self.date_item_matches(wb, sh, c, &v, dates)
             }
             FilterCriterion::Custom { a, b, and } => {
                 let text = text();
@@ -636,11 +719,38 @@ impl<'a> PreparedFilter<'a> {
                 }
                 _ => false,
             },
-            FilterCriterion::FillColor(col) => wb.styles.get(sh.style_id(c)).fill.fg == *col,
-            FilterCriterion::FontColor(col) => wb.styles.get(sh.style_id(c)).font.color == *col,
+            // Colours compare as resolved RGB, and `Auto` resolves to none: no fill, or the automatic font colour.
+            FilterCriterion::FillColor(col) => self.shown_colors(wb, sh, c).0 == col.resolve(&wb.theme),
+            FilterCriterion::FontColor(col) => self.shown_colors(wb, sh, c).1 == col.resolve(&wb.theme),
+            FilterCriterion::Dynamic { .. } => match self.periods.get(&i) {
+                Some(period) => date_serial(self.shown_look(wb, sh, c).style.num_fmt.as_str(), &v).is_some_and(|s| period.contains(self.date_sys, s)),
+                None => false,
+            },
             // Icon criteria are retained from files but cannot be evaluated yet.
             FilterCriterion::Icon { .. } => !icon_uses_hidden || !sh.is_row_hidden(row),
         }
+    }
+
+    /// The look `c` shows: its own style, its table's, and its conditional formats.
+    fn shown_look(&self, wb: &Workbook, sh: &Sheet, c: CellRef) -> crate::cmd::print::draw::Look {
+        let mut cf = self.cf.borrow_mut();
+        crate::cmd::print::draw::cell_look(wb, self.sheet, sh, c, &mut cf)
+    }
+
+    /// The fill and the font colour `c` shows, resolved to RGB; `None` for no fill or the automatic font colour.
+    fn shown_colors(&self, wb: &Workbook, sh: &Sheet, c: CellRef) -> (Option<[u8; 3]>, Option<[u8; 3]>) {
+        let look = self.shown_look(wb, sh, c);
+        (look.fill, look.style.font.color.resolve(&wb.theme))
+    }
+
+    /// Whether the date `v` of `c` falls in one of the date-tree items `groups`.
+    fn date_item_matches(&self, wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, groups: &[DateGroup]) -> bool {
+        if groups.is_empty() {
+            return false;
+        }
+        let look = self.shown_look(wb, sh, c);
+        let Some(serial) = date_serial(look.style.num_fmt.as_str(), v) else { return false };
+        datetime_from_serial(self.date_sys, serial).is_some_and(|t| groups.iter().any(|g| group_contains(g, &t)))
     }
 
     /// Whether `row` passes all criteria of this filter (rows outside `range` are unaffected).
@@ -685,7 +795,7 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
     let migrate_list = |criteria: &mut [(u32, FilterCriterion)]| -> bool {
         let mut changed = false;
         for (_, crit) in criteria {
-            if let FilterCriterion::Values { values, blanks, identities } = crit
+            if let FilterCriterion::Values { values, blanks, identities, .. } = crit
                 && values.iter().any(|v| v.trim().is_empty())
             {
                 for v in values.iter().filter(|v| v.trim().is_empty()) {
@@ -717,8 +827,8 @@ pub(crate) fn migrate_loaded_autofilters(wb: &mut Workbook) {
         }
         let unhide: Vec<u32> = if let Some(sh) = wb.sheet(si) {
             let after_specs = collect_sheet_filters(sh);
-            let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
-            let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(sh, *r, c)).collect();
+            let old_prepared: Vec<_> = before_filters.iter().map(|(r, c)| PreparedFilter::new(wb, si, sh, *r, c)).collect();
+            let new_prepared: Vec<_> = after_specs.iter().map(|(r, c)| PreparedFilter::new(wb, si, sh, *r, c)).collect();
             sh.rows
                 .iter()
                 .filter(|(_, info)| info.hidden)
@@ -824,7 +934,7 @@ fn apply_own_filter(wb: &mut Workbook, sheet: usize, table: &str) {
     let Some(other) = other else { return };
     // The rows both have stay hidden when the AutoFilter leaves them out.
     let failing: Vec<u32> = wb.sheet(sheet).map_or_else(Vec::new, |sh| {
-        let prepared = PreparedFilter::new(sh, other.range, &other.criteria);
+        let prepared = PreparedFilter::new(wb, sheet, sh, other.range, &other.criteria);
         let first = prepared.range.start.row.saturating_add(1).max(range.start.row.saturating_add(1));
         (first..=prepared.range.end.row.min(range.end.row)).filter(|&row| !prepared.row_passes(wb, sh, row, false)).collect()
     });
@@ -837,7 +947,7 @@ fn apply_own_filter(wb: &mut Workbook, sheet: usize, table: &str) {
 /// Evaluates `criteria` over `af_range` on `sheet` and updates row visibility.
 fn apply_criteria_range(wb: &mut Workbook, sheet: usize, af_range: RangeRef, criteria: &[(u32, FilterCriterion)]) {
     let hide: Vec<(u32, bool)> = if let Some(sh) = wb.sheet(sheet) {
-        let prepared = PreparedFilter::new(sh, af_range, criteria);
+        let prepared = PreparedFilter::new(wb, sheet, sh, af_range, criteria);
         (prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).map(|row| (row, !prepared.row_passes(wb, sh, row, false))).collect()
     } else {
         return;
@@ -1012,6 +1122,168 @@ pub fn filter_choices_selection_at(wb: &Workbook, sheet: usize, head: CellRef, c
     }
 }
 
+/// Most colours of one kind (fill or font) a colour list gives.
+const MAX_COLOR_CHOICES: usize = 64;
+
+/// The colours of a filter column's cells, for the "Filter by Color" list: the fill colours and the
+/// font colours apart, each once, in order of appearance, as resolved RGB (at most 64 of each).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilterColors {
+    pub fills: Vec<[u8; 3]>,
+    /// Whether a cell has no fill, the `none` colour.
+    pub no_fill: bool,
+    pub fonts: Vec<[u8; 3]>,
+    /// Whether a cell has the automatic font colour, the `auto` colour.
+    pub auto_font: bool,
+}
+
+/// A year of a filter column's date tree. `checked` when every row of the year passes the column's
+/// filter, `partly` when some do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateYear {
+    pub year: i32,
+    pub checked: bool,
+    pub partly: bool,
+    pub months: Vec<DateMonth>,
+}
+
+/// A month of a date tree, with the same states as its year.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateMonth {
+    pub month: u8,
+    pub checked: bool,
+    pub partly: bool,
+    pub days: Vec<DateDay>,
+}
+
+/// A day of a date tree: checked when every row of the day passes the column's filter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DateDay {
+    pub day: u8,
+    pub checked: bool,
+}
+
+/// The rows a checklist reads: the rows under the heading, bounded as the checklist of values is.
+fn checklist_rows(range: RangeRef) -> std::ops::RangeInclusive<u32> {
+    range.start.row.saturating_add(1)..=range.end.row.min(range.start.row.saturating_add(1_000_000)).min(gridcraft_core::MAX_ROWS - 1)
+}
+
+/// Adds `rgb` to a colour list unless it is there already or the list is full.
+fn push_color(list: &mut Vec<[u8; 3]>, rgb: [u8; 3]) {
+    if list.len() < MAX_COLOR_CHOICES && !list.contains(&rgb) {
+        list.push(rgb);
+    }
+}
+
+/// The colours of the filter button on the heading cell `head`, of the rows the other columns' filters leave.
+pub fn filter_colors_at(wb: &Workbook, sheet: usize, head: CellRef) -> FilterColors {
+    match filter_at(wb.sheet(sheet), head) {
+        Some(f) => range_filter_colors(wb, sheet, f.range, &f.criteria, head.col),
+        None => FilterColors::default(),
+    }
+}
+
+fn range_filter_colors(wb: &Workbook, sheet: usize, range: RangeRef, criteria: &[(u32, FilterCriterion)], col: u32) -> FilterColors {
+    let Some(sh) = wb.sheet(sheet) else { return FilterColors::default() };
+    if col < range.start.col || col > range.end.col {
+        return FilterColors::default();
+    }
+    let off = col - range.start.col;
+    let prepared = PreparedFilter::new(wb, sheet, sh, range, criteria);
+    let mut out = FilterColors::default();
+    for row in checklist_rows(range) {
+        if !prepared.row_matches_other_columns(wb, sh, row, off) {
+            continue;
+        }
+        let (fill, font) = prepared.shown_colors(wb, sh, CellRef::new(row, col));
+        match fill {
+            Some(rgb) => push_color(&mut out.fills, rgb),
+            None => out.no_fill = true,
+        }
+        match font {
+            Some(rgb) => push_color(&mut out.fonts, rgb),
+            None => out.auto_font = true,
+        }
+    }
+    out
+}
+
+/// The date tree of the filter button on the heading cell `head`: the dates of the column's cells that
+/// are shown as dates, by year, month and day, with which of them the column's filter checks.
+pub fn filter_date_tree_at(wb: &Workbook, sheet: usize, head: CellRef) -> Vec<DateYear> {
+    match filter_at(wb.sheet(sheet), head) {
+        Some(f) => range_filter_date_tree(wb, sheet, f.range, &f.criteria, head.col),
+        None => vec![],
+    }
+}
+
+/// Passing and total rows of one node of a date tree.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    rows: u32,
+    passing: u32,
+}
+
+impl Tally {
+    fn add(&mut self, other: Tally) {
+        self.rows = self.rows.saturating_add(other.rows);
+        self.passing = self.passing.saturating_add(other.passing);
+    }
+    fn checked(self) -> bool {
+        self.rows > 0 && self.passing == self.rows
+    }
+    fn partly(self) -> bool {
+        self.passing > 0 && self.passing < self.rows
+    }
+}
+
+fn range_filter_date_tree(wb: &Workbook, sheet: usize, range: RangeRef, criteria: &[(u32, FilterCriterion)], col: u32) -> Vec<DateYear> {
+    let Some(sh) = wb.sheet(sheet) else { return vec![] };
+    if col < range.start.col || col > range.end.col {
+        return vec![];
+    }
+    let off = col - range.start.col;
+    let selected = criteria.iter().enumerate().find(|(_, (o, _))| *o == off);
+    let prepared = PreparedFilter::new(wb, sheet, sh, range, criteria);
+    // year -> month -> day -> rows, and of those the rows that pass the column's own filter.
+    let mut tree: std::collections::BTreeMap<i32, std::collections::BTreeMap<u8, std::collections::BTreeMap<u8, Tally>>> =
+        std::collections::BTreeMap::new();
+    for row in checklist_rows(range) {
+        if !prepared.row_matches_other_columns(wb, sh, row, off) {
+            continue;
+        }
+        let c = CellRef::new(row, col);
+        let v = sh.value(c);
+        let look = prepared.shown_look(wb, sh, c);
+        let Some(serial) = date_serial(look.style.num_fmt.as_str(), &v) else { continue };
+        let Some(t) = datetime_from_serial(wb.date_system, serial) else { continue };
+        let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, None));
+        let day = tree.entry(t.year).or_default().entry(t.month as u8).or_default().entry(t.day as u8).or_default();
+        day.add(Tally { rows: 1, passing: u32::from(on) });
+    }
+    tree.into_iter()
+        .map(|(year, months)| {
+            let mut year_total = Tally::default();
+            let months: Vec<DateMonth> = months
+                .into_iter()
+                .map(|(month, days)| {
+                    let mut month_total = Tally::default();
+                    let days: Vec<DateDay> = days
+                        .into_iter()
+                        .map(|(day, tally)| {
+                            month_total.add(tally);
+                            DateDay { day, checked: tally.checked() }
+                        })
+                        .collect();
+                    year_total.add(month_total);
+                    DateMonth { month, checked: month_total.checked(), partly: month_total.partly(), days }
+                })
+                .collect();
+            DateYear { year, checked: year_total.checked(), partly: year_total.partly(), months }
+        })
+        .collect()
+}
+
 /// Distinct checklist entries from rows matching the other columns' criteria.
 /// The current criterion only determines checkboxes, so its unchecked alternatives stay available.
 pub fn filter_choices(wb: &Workbook, sheet: usize, col: u32) -> Vec<FilterChoice> {
@@ -1076,7 +1348,7 @@ fn range_filter_choices(
         Some((_, (_, FilterCriterion::Values { identities, .. }))) if !identities.is_empty() => Some(identities.as_slice()),
         _ => None,
     };
-    let prepared = PreparedFilter::new(sh, range, criteria);
+    let prepared = PreparedFilter::new(wb, sheet, sh, range, criteria);
     type ChoiceBucket = ((u8, i64, String), FilterChoice, (String, &'static str));
     let mut seen: std::collections::BTreeMap<Option<String>, ChoiceBucket> = std::collections::BTreeMap::new();
     // Imported end rows cannot add choices beyond the grid either.
@@ -1358,7 +1630,16 @@ mod unicode_filter_tests {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.autofilter = Some(AutoFilter {
             range: RangeRef::new(CellRef::new(0, 0), CellRef::new(2, 0)),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["Ä".into()], blanks: false, identities: vec!["d:t:%C3%84:%C3%84".into()] })],
+            criteria: vec![(
+                0,
+                FilterCriterion::Values {
+                    values: vec!["Ä".into()],
+                    blanks: false,
+                    identities: vec!["d:t:%C3%84:%C3%84".into()],
+                    dates: vec![],
+                    calendar_type: None,
+                },
+            )],
         });
         s.execute("data.reapply", json!({})).unwrap();
         assert!(!is_hidden(&s, 1), "legacy identity must keep its row visible");
@@ -1379,7 +1660,16 @@ mod unicode_filter_tests {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         sh.autofilter = Some(AutoFilter {
             range: RangeRef::new(CellRef::new(0, 0), CellRef::new(3, 0)),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["Ä".into()], blanks: false, identities: vec!["d:t:%C3%84:%C3%84".into()] })],
+            criteria: vec![(
+                0,
+                FilterCriterion::Values {
+                    values: vec!["Ä".into()],
+                    blanks: false,
+                    identities: vec!["d:t:%C3%84:%C3%84".into()],
+                    dates: vec![],
+                    calendar_type: None,
+                },
+            )],
         });
         s.execute("data.reapply", json!({})).unwrap();
         assert!(!is_hidden(&s, 1) && !is_hidden(&s, 2), "both case variants share the checked entry");
@@ -1388,7 +1678,8 @@ mod unicode_filter_tests {
         assert_eq!(choices.len(), 2, "{choices:?}");
         let again: Vec<String> = choices.iter().filter(|c| c.checked).filter_map(|c| c.identity.clone()).collect();
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
-        sh.autofilter.as_mut().unwrap().criteria = vec![(0, FilterCriterion::Values { values: vec!["Ä".into()], blanks: false, identities: again })];
+        sh.autofilter.as_mut().unwrap().criteria =
+            vec![(0, FilterCriterion::Values { values: vec!["Ä".into()], blanks: false, identities: again, dates: vec![], calendar_type: None })];
         s.execute("data.reapply", json!({})).unwrap();
         assert!(!is_hidden(&s, 1) && !is_hidden(&s, 2) && is_hidden(&s, 3), "reapplying the unchanged checklist keeps the same rows");
     }

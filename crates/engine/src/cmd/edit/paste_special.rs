@@ -3,6 +3,7 @@ use super::{
     Cell, CellRef, EngineError, Formula, Json, RangeRef, Result, Session, StyleId, Value, bad, bool_param, cell_param_on, edit, json, str_param,
     target_sheet,
 };
+use std::collections::BTreeSet;
 
 #[allow(clippy::cognitive_complexity)] // The command applies the selected paste mode in one atomic edit.
 pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
@@ -120,6 +121,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // Notes on a protected sheet are locked: refuse the paste that would add or replace one.
     let notes_locked = crate::cmd::insert::links::check_notes_unlocked(s, dest_sheet).is_err();
+    let mut copied_formulas = false;
     edit(s, |cx| {
         // Notes and column widths write no cell, formats and validation none unless linked (a linked
         // paste writes a formula into every cell): only the rest is an entry that grows a table.
@@ -425,6 +427,25 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders | What::Validation) {
             paste_validations(cx, src_sheet, src, dest_sheet, pasted, PasteMode { transpose, skip_blanks, skip_rows: &skip_rows })?;
         }
+        // Formats bring their conditional formats, and "values and number formats" bring one only
+        // when the source has one over the cells copied: without it the destination's rules stay as
+        // they are. Values, formulas, comments and validation bring none.
+        let src_has_rules = src_sheet.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.intersection(&src).is_some()));
+        let brings_rules = what != What::ValuesAndNumberFormats || src_has_rules;
+        if !link && !cut_move && brings_rules && matches!(what, What::All | What::AllExceptBorders | What::Formats | What::ValuesAndNumberFormats) {
+            let plan = CondCopy {
+                src,
+                anchor: at,
+                rows: 0..=i64::from(tiles_r) - 1,
+                cols: 0..=i64::from(tiles_c) - 1,
+                area: pasted,
+                transpose,
+                same_sheet: same_doc && dest_sheet == clip.sheet,
+                skip_rows: &skip_rows,
+                skip_blanks: skip_blanks.then_some(src_sheet),
+            };
+            copied_formulas = copy_cond_formats(cx, dest_sheet, &src_sheet.cond_formats, &plan)?;
+        }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
             // copied rows land in columns and all take the last copied column's width).
@@ -475,12 +496,13 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         Ok(())
     })?;
     // Formulas and validation from an untrusted file leave the destination untrusted; plain values,
-    // formats (cell styles and merged areas, no conditional formats), column widths and notes
-    // carry nothing active. A linked paste writes a formula into every cell whatever `what` says,
+    // formats (cell styles and merged areas; a conditional format is active only through its
+    // formulas, which make the paste untrusted like any formula), column widths and notes carry
+    // nothing active. A linked paste writes a formula into every cell whatever `what` says,
     // except for column widths and notes, which write no cells at all.
     let passive =
         matches!(what, What::ColumnWidths | What::Comments) || (!link && matches!(what, What::Formats | What::Values | What::ValuesAndNumberFormats));
-    if !same_doc && !passive {
+    if !same_doc && (!passive || copied_formulas) {
         let d = s.doc_mut()?;
         d.trust = d.trust.receive(clip.trust);
     }
@@ -493,6 +515,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
 /// Most cells one Paste Link writes (it writes a formula into every cell of the copied area,
 /// blank ones included).
 const MAX_PASTE_LINK_CELLS: u64 = 1_048_576;
+const TOO_MANY_VALIDATION_AREAS: &str = "Too many separate validation areas to paste at once.";
 /// Most validation ranges one paste adds (a rule covering part of a small block tiled over a huge
 /// selection makes one range per tile).
 const MAX_PASTE_VALIDATION_RANGES: usize = 100_000;
@@ -545,51 +568,12 @@ fn paste_validations(
     let dest_rules =
         cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.validations.iter().any(|dv| dv.ranges.iter().any(|r| r.intersection(&pasted).is_some())));
     if skip_blanks && dest_rules {
-        let mut cells = Vec::new();
-        for (sc, cell) in src_sheet.cells.iter_range(src) {
-            if cell.formula.is_none() && cell.py.is_none() && src_sheet.value(sc).is_empty() {
-                continue;
-            }
-            let (r, c) = (sc.row - src.start.row, sc.col - src.start.col);
-            let (r, c) = if transpose { (c, r) } else { (r, c) };
-            for tr in 0..tiles_r {
-                for tc in 0..tiles_c {
-                    if let Some(d) = pasted.start.offset(i64::from(tr * h + r), i64::from(tc * w + c))
-                        && !skip_rows.contains(&d.row)
-                    {
-                        cells.push((d.row, d.col));
-                    }
-                }
-            }
-        }
-        // Coalesce populated cells into horizontal runs, then join identical runs in adjacent
-        // rows. The range limit applies to the cuts, not the number of populated cells.
-        cells.sort_unstable();
-        let mut runs: Vec<RangeRef> = Vec::new();
-        let mut i = 0;
-        while i < cells.len() {
-            let (row, start_col) = cells[i];
-            let mut end_col = start_col;
-            i += 1;
-            while i < cells.len() && cells[i].0 == row && cells[i].1 <= end_col.saturating_add(1) {
-                end_col = end_col.max(cells[i].1);
-                i += 1;
-            }
-            runs.push(RangeRef::new(CellRef::new(row, start_col), CellRef::new(row, end_col)));
-        }
-        let mut last_run_by_columns = std::collections::BTreeMap::<(u32, u32), usize>::new();
-        for run in runs {
-            let columns = (run.start.col, run.end.col);
-            if let Some(&index) = last_run_by_columns.get(&columns)
-                && cleared[index].end.row.saturating_add(1) == run.start.row
-            {
-                cleared[index].end.row = run.end.row;
-            } else {
-                let index = cleared.len();
-                cleared.push(run);
-                last_run_by_columns.insert(columns, index);
-            }
-        }
+        // The populated cells are not capped: they are at most the copied block's populated cells
+        // times the tiles, and a tiled paste covers at most 4 million cells. The range limit below
+        // applies to the cuts.
+        cleared =
+            populated_runs(src_sheet, src, transpose, pasted.start, 0..=i64::from(tiles_r) - 1, 0..=i64::from(tiles_c) - 1, skip_rows, u64::MAX)
+                .ok_or_else(|| EngineError::Other(TOO_MANY_VALIDATION_AREAS.into()))?;
     }
     let mut total = 0usize;
     for dv in &src_sheet.validations {
@@ -604,7 +588,7 @@ fn paste_validations(
         } else {
             total = total.saturating_add(parts.len().saturating_mul(tiles_r as usize).saturating_mul(tiles_c as usize));
             if total > MAX_PASTE_VALIDATION_RANGES {
-                return Err(EngineError::Other("Too many separate validation areas to paste at once.".into()));
+                return Err(EngineError::Other(TOO_MANY_VALIDATION_AREAS.into()));
             }
             for tr in 0..tiles_r {
                 for tc in 0..tiles_c {
@@ -632,7 +616,7 @@ fn paste_validations(
         rules.push(rule);
     }
     if cleared.len() > MAX_PASTE_VALIDATION_RANGES {
-        return Err(EngineError::Other("Too many separate validation areas to paste at once.".into()));
+        return Err(EngineError::Other(TOO_MANY_VALIDATION_AREAS.into()));
     }
     let sh = cx.sheet_mut(dest_sheet)?;
     if skip_blanks {
@@ -643,6 +627,406 @@ fn paste_validations(
     }
     sh.validations.extend(rules);
     Ok(())
+}
+
+/// Most copied conditional-format pieces one copy writes before they are joined. A part makes a
+/// piece per tile unless it fills its tiles' rows or columns (see [`tile_spans`]), so a block tiled
+/// over a large area makes a piece per tile only where it leaves gaps.
+const MAX_CF_COPY_PIECES: u64 = 8_000_000;
+const TOO_MANY_CF_AREAS: &str = "Too many separate conditional-format areas to copy at once.";
+
+/// Where a copy of a block's conditional formats goes (see [`copy_cond_formats`]).
+pub(crate) struct CondCopy<'a> {
+    /// The copied block on the source sheet.
+    pub src: RangeRef,
+    /// The destination cell the block's top-left lands on in tile (0, 0).
+    pub anchor: CellRef,
+    /// The tiles, as offsets from `anchor` in units of the tile's height (rows) and width (columns).
+    pub rows: std::ops::RangeInclusive<i64>,
+    pub cols: std::ops::RangeInclusive<i64>,
+    /// The cells the copy writes. The destination's rules elsewhere stay as they are.
+    pub area: RangeRef,
+    /// Whether the tiles are transposed.
+    pub transpose: bool,
+    /// Whether the copy is on the sheet it was copied from. Its rule joins the rule it copies even
+    /// when that rule's priority has moved since the copy (see [`join_target`]).
+    pub same_sheet: bool,
+    /// The rows a filter hides, which keep what they have.
+    pub skip_rows: &'a BTreeSet<u32>,
+    /// Under Skip Blanks: the source sheet, whose blank cells keep the destination's rules.
+    pub skip_blanks: Option<&'a gridcraft_model::Sheet>,
+}
+
+/// The height and width of one tile on the destination (at least one each).
+fn tile_size(src: RangeRef, transpose: bool) -> (i64, i64) {
+    let (h, w) = if transpose { (src.width(), src.height()) } else { (src.height(), src.width()) };
+    (i64::from(h.max(1)), i64::from(w.max(1)))
+}
+
+/// How many tiles of `step` cells cover `len` cells (at least one tile for a non-empty `len`).
+pub(crate) fn tiles_over(len: u32, step: u32) -> i64 {
+    (i64::from(len) + i64::from(step.max(1)) - 1) / i64::from(step.max(1))
+}
+
+/// The number of tiles in `range`.
+fn tile_count(range: &std::ops::RangeInclusive<i64>) -> u64 {
+    if range.is_empty() { 0 } else { range.end().abs_diff(*range.start()).saturating_add(1) }
+}
+
+/// The part `part` of the block `src`, as offsets (top, left, bottom, right) inside one tile.
+fn tile_offsets(part: RangeRef, src: RangeRef, transpose: bool) -> (i64, i64, i64, i64) {
+    let (r0, c0) = (i64::from(part.start.row) - i64::from(src.start.row), i64::from(part.start.col) - i64::from(src.start.col));
+    let (r1, c1) = (i64::from(part.end.row) - i64::from(src.start.row), i64::from(part.end.col) - i64::from(src.start.col));
+    if transpose { (c0, r0, c1, r1) } else { (r0, c0, r1, c1) }
+}
+
+/// The destination cells a Skip Blanks copy writes where the block holds something, in every tile,
+/// joined into runs. The destination's rules over them are cut before the copy is added. `None`
+/// when the populated cells times the tiles pass `max_cells`.
+pub(crate) fn populated_runs(
+    src_sheet: &gridcraft_model::Sheet,
+    src: RangeRef,
+    transpose: bool,
+    anchor: CellRef,
+    rows: std::ops::RangeInclusive<i64>,
+    cols: std::ops::RangeInclusive<i64>,
+    skip_rows: &BTreeSet<u32>,
+    max_cells: u64,
+) -> Option<Vec<RangeRef>> {
+    let (h, w) = tile_size(src, transpose);
+    let mut cells: Vec<(u32, u32)> = Vec::new();
+    for (sc, cell) in src_sheet.cells.iter_range(src) {
+        if cell.formula.is_none() && cell.py.is_none() && src_sheet.value(sc).is_empty() {
+            continue;
+        }
+        let (r, c) = (i64::from(sc.row - src.start.row), i64::from(sc.col - src.start.col));
+        let (r, c) = if transpose { (c, r) } else { (r, c) };
+        for tr in rows.clone() {
+            for tc in cols.clone() {
+                if let Some(d) = anchor.offset(tr * h + r, tc * w + c)
+                    && !skip_rows.contains(&d.row)
+                {
+                    cells.push((d.row, d.col));
+                }
+            }
+        }
+        if cells.len() as u64 > max_cells {
+            return None;
+        }
+    }
+    // Coalesce populated cells into horizontal runs, then join identical runs in adjacent rows.
+    cells.sort_unstable();
+    let mut runs: Vec<RangeRef> = Vec::new();
+    let mut i = 0;
+    while i < cells.len() {
+        let (row, start_col) = cells[i];
+        let mut end_col = start_col;
+        i += 1;
+        while i < cells.len() && cells[i].0 == row && cells[i].1 <= end_col.saturating_add(1) {
+            end_col = end_col.max(cells[i].1);
+            i += 1;
+        }
+        runs.push(RangeRef::new(CellRef::new(row, start_col), CellRef::new(row, end_col)));
+    }
+    let mut out: Vec<RangeRef> = Vec::new();
+    let mut last_run_by_columns = std::collections::BTreeMap::<(u32, u32), usize>::new();
+    for run in runs {
+        let columns = (run.start.col, run.end.col);
+        if let Some(&index) = last_run_by_columns.get(&columns)
+            && out[index].end.row.saturating_add(1) == run.start.row
+        {
+            out[index].end.row = run.end.row;
+        } else {
+            let index = out.len();
+            out.push(run);
+            last_run_by_columns.insert(columns, index);
+        }
+    }
+    Some(out)
+}
+
+/// Collects the pieces of a copy that stack into one run: a piece that starts right under a run with
+/// the same columns extends it. Pieces arrive tile by tile, so each column span has one open run.
+#[derive(Default)]
+struct RunJoiner {
+    runs: Vec<RangeRef>,
+    open: std::collections::BTreeMap<(u32, u32), usize>,
+}
+
+impl RunJoiner {
+    fn push(&mut self, piece: RangeRef) {
+        let columns = (piece.start.col, piece.end.col);
+        match self.open.get(&columns) {
+            Some(&i) if self.runs[i].end.row.saturating_add(1) == piece.start.row => self.runs[i].end.row = piece.end.row,
+            _ => {
+                self.open.insert(columns, self.runs.len());
+                self.runs.push(piece);
+            }
+        }
+    }
+}
+
+/// Joins ranges that touch and span the same columns (down a column) or the same rows (across a row).
+fn join_touching(mut ranges: Vec<RangeRef>, across: bool) -> Vec<RangeRef> {
+    if across {
+        ranges.sort_unstable_by_key(|r| (r.start.row, r.end.row, r.start.col));
+    } else {
+        ranges.sort_unstable_by_key(|r| (r.start.col, r.end.col, r.start.row));
+    }
+    let mut out: Vec<RangeRef> = Vec::with_capacity(ranges.len());
+    for r in ranges {
+        match out.last_mut() {
+            Some(last) if across && last.start.row == r.start.row && last.end.row == r.end.row && last.end.col.saturating_add(1) == r.start.col => {
+                last.end.col = r.end.col
+            }
+            Some(last) if !across && last.start.col == r.start.col && last.end.col == r.end.col && last.end.row.saturating_add(1) == r.start.row => {
+                last.end.row = r.end.row
+            }
+            _ => out.push(r),
+        }
+    }
+    out
+}
+
+/// Whether `rule`, written for the top-left cell `from`, reads the same cells as `live`'s rule does
+/// when written for its own top-left cell. The rule's formulas are moved to that cell to compare.
+fn reads_as(rule: &gridcraft_model::features::CfRule, from: CellRef, live: &gridcraft_model::CondFormat) -> bool {
+    let Some(to) = RangeRef::top_left(&live.ranges) else { return false };
+    let mut moved = rule.clone();
+    for f in moved.relative_formulas_mut() {
+        *f = super::super::data::move_rule_formula(f, from, to);
+    }
+    moved == live.rule
+}
+
+/// A copy placed by a paste, for the copies after it: its cells and the priority it ended with
+/// (`u32::MAX` when it was added after the sheet's own rules).
+struct Placed {
+    ranges: Vec<RangeRef>,
+    priority: u32,
+}
+
+/// Whether any range of `a` shares a cell with any range of `b`, with a box test first.
+fn overlaps(a: &[RangeRef], b: &[RangeRef]) -> bool {
+    let bounds = |r: &[RangeRef]| r.iter().copied().reduce(|x, y| x.union(&y));
+    let (Some(box_a), Some(box_b)) = (bounds(a), bounds(b)) else { return false };
+    box_a.intersects(&box_b) && a.iter().any(|x| b.iter().any(|y| x.intersects(y)))
+}
+
+/// The live rule a copy joins, if any: the first one the copy is the same as, and that keeps the
+/// precedence of the copies placed before it. The same rule has the same rule and stop flag, and,
+/// when the copy goes to another sheet, the same priority. On its own sheet the source's priority
+/// may have moved since the copy was made (a rule added or moved after it), so the priority is not
+/// compared there. A join must not reorder copies that overlap: a copy takes the priority of the
+/// rule it joins, so every placed copy that shares a cell with it must sit above that priority (or
+/// be the same rule). The cut before the copies has left no other rule over their cells.
+fn join_target(rules: &[gridcraft_model::CondFormat], copy: &gridcraft_model::CondFormat, same_sheet: bool, placed: &[Placed]) -> Option<usize> {
+    let from = RangeRef::top_left(&copy.ranges)?;
+    rules.iter().position(|live| {
+        (same_sheet || live.priority == copy.priority)
+            && live.stop_if_true == copy.stop_if_true
+            && reads_as(&copy.rule, from, live)
+            && placed.iter().all(|p| p.priority <= live.priority || !overlaps(&p.ranges, &copy.ranges))
+    })
+}
+
+/// Joins a copied rule into the live rule `live`, so that one rule holds all its ranges.
+fn join_into(live: &mut gridcraft_model::CondFormat, copy: gridcraft_model::CondFormat) {
+    let before = RangeRef::top_left(&live.ranges);
+    live.ranges = join_touching(join_touching(std::mem::take(&mut live.ranges).into_iter().chain(copy.ranges).collect(), false), true);
+    if let (Some(before), Some(after)) = (before, RangeRef::top_left(&live.ranges))
+        && before != after
+    {
+        for f in live.rule.relative_formulas_mut() {
+            *f = super::super::data::move_rule_formula(f, before, after);
+        }
+    }
+}
+
+/// Copies the conditional formats of the block `plan.src`, held by the source sheet's `rules`, onto
+/// the tiles of sheet `dest_sheet`, as a paste of formats copies them. The destination's rules over
+/// the cells written are cut first; under Skip Blanks only over the populated source cells, so a blank
+/// source cell keeps what the destination has. Then each source rule that covers part of the block
+/// comes along as a rule over the translated parts of every tile, its relative formulas moved by the
+/// distance its top-left cell moves (as [`paste_validations`] moves validation). Copies that are the
+/// same rule as one already on the sheet join it. Priorities are then unique and in order. Returns
+/// whether a copied rule has a formula.
+pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rules: &[gridcraft_model::CondFormat], plan: &CondCopy) -> Result<bool> {
+    let (h, w) = tile_size(plan.src, plan.transpose);
+    let sources: Vec<(&gridcraft_model::CondFormat, Vec<RangeRef>)> = rules
+        .iter()
+        .filter_map(|cf| {
+            let parts: Vec<RangeRef> = cf.ranges.iter().filter_map(|r| r.intersection(&plan.src)).collect();
+            (!parts.is_empty()).then_some((cf, parts))
+        })
+        .collect();
+    let dest_has_rules =
+        cx.wb.sheet(dest_sheet).is_some_and(|sh| sh.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.intersection(&plan.area).is_some())));
+    // The populated cells are scanned only when a rule is copied or cut: a paste of a large block
+    // without conditional formats is not limited by its size.
+    let keep = match plan.skip_blanks {
+        Some(src_sheet) if !sources.is_empty() || dest_has_rules => Some(
+            populated_runs(
+                src_sheet,
+                plan.src,
+                plan.transpose,
+                plan.anchor,
+                plan.rows.clone(),
+                plan.cols.clone(),
+                plan.skip_rows,
+                MAX_CF_COPY_PIECES,
+            )
+            .ok_or_else(|| EngineError::Other(TOO_MANY_CF_AREAS.into()))?,
+        ),
+        _ => None,
+    };
+    let pieces = sources.iter().map(|(_, parts)| piece_count(parts, plan, (h, w))).fold(0u64, u64::saturating_add);
+    let keep_len = keep.as_ref().map_or(1, |k| k.len().max(1) as u64);
+    if pieces.saturating_mul(keep_len) > MAX_CF_COPY_PIECES {
+        return Err(EngineError::Other(TOO_MANY_CF_AREAS.into()));
+    }
+    let mut copies: Vec<gridcraft_model::CondFormat> = Vec::new();
+    for (cf, parts) in sources {
+        // The rule's formulas are written for its top-left cell, as the evaluator reads them.
+        let Some(from) = RangeRef::top_left(&cf.ranges) else { continue };
+        let runs = copied_runs(&parts, plan, keep.as_deref(), (h, w));
+        let Some(to) = RangeRef::top_left(&runs) else { continue };
+        let mut rule = cf.rule.clone();
+        for f in rule.relative_formulas_mut() {
+            *f = if plan.transpose {
+                super::super::data::transpose_rule_formula(f, from, to)
+            } else {
+                super::super::data::move_rule_formula(f, from, to)
+            };
+        }
+        copies.push(gridcraft_model::CondFormat { ranges: runs, rule, priority: cf.priority, stop_if_true: cf.stop_if_true });
+    }
+    if copies.iter().map(|c| c.ranges.len()).sum::<usize>() > MAX_PASTE_VALIDATION_RANGES {
+        return Err(EngineError::Other(TOO_MANY_CF_AREAS.into()));
+    }
+    let formulas = copies.iter().any(|c| !c.rule.formulas().is_empty());
+    let cut: Vec<RangeRef> = match &keep {
+        Some(_) if !dest_has_rules => Vec::new(),
+        Some(keep) => {
+            if keep.len() > MAX_PASTE_VALIDATION_RANGES {
+                return Err(EngineError::Other(TOO_MANY_CF_AREAS.into()));
+            }
+            keep.clone()
+        }
+        None => without_rows(plan.area, plan.skip_rows),
+    };
+    let sh = cx.sheet_mut(dest_sheet)?;
+    crate::cmd::data::remove_rule_cells(&mut sh.cond_formats, &cut);
+    // The copies are placed in the order they were copied from, so that the ones that overlap keep
+    // their precedence: a copy joins a live rule only where that keeps the copies placed before it
+    // above it (see [`join_target`]). A copy that joins no rule is added after the sheet's own
+    // rules, in the order it was copied: the sheet's rules keep their precedence, and the copies
+    // cannot overlap them (the cells they cover were cut from those rules above).
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut added: Vec<gridcraft_model::CondFormat> = Vec::new();
+    for copy in copies {
+        if copy.ranges.is_empty() {
+            continue;
+        }
+        let ranges = copy.ranges.clone();
+        match join_target(&sh.cond_formats, &copy, plan.same_sheet, &placed).and_then(|i| sh.cond_formats.get_mut(i)) {
+            Some(live) => {
+                placed.push(Placed { ranges, priority: live.priority });
+                join_into(live, copy);
+            }
+            None => {
+                placed.push(Placed { ranges, priority: u32::MAX });
+                added.push(copy);
+            }
+        }
+    }
+    let mut next = sh.cond_formats.iter().map(|cf| cf.priority).max().unwrap_or(0);
+    for mut copy in added {
+        next += 1;
+        copy.priority = next;
+        sh.cond_formats.push(copy);
+    }
+    // Priorities stay unique and in order: the sheet's rules keep their precedence and are numbered
+    // 1, 2, ... in it (a stable sort, so equal priorities keep the order they had).
+    sh.cond_formats.sort_by_key(|cf| cf.priority);
+    for (i, cf) in sh.cond_formats.iter_mut().enumerate() {
+        cf.priority = i as u32 + 1;
+    }
+    Ok(formulas)
+}
+
+/// The destination runs one source rule's parts make over every tile: each part is translated into
+/// each tile and clipped to the cells written, cut to the populated cells under Skip Blanks, without
+/// the hidden rows, and the pieces that stack are joined. A part's pieces are the products of its row
+/// spans and column spans (see [`tile_spans`]).
+fn copied_runs(parts: &[RangeRef], plan: &CondCopy, keep: Option<&[RangeRef]>, (h, w): (i64, i64)) -> Vec<RangeRef> {
+    let mut joiner = RunJoiner::default();
+    for part in parts {
+        let (r0, c0, r1, c1) = tile_offsets(*part, plan.src, plan.transpose);
+        for (top, bottom) in tile_spans(plan.anchor.row, &plan.rows, h, r0, r1) {
+            for (left, right) in tile_spans(plan.anchor.col, &plan.cols, w, c0, c1) {
+                // In i64, so that tiles off the sheet drop out, clipped to the cells written.
+                let r_lo = top.max(i64::from(plan.area.start.row));
+                let r_hi = bottom.min(i64::from(plan.area.end.row));
+                let c_lo = left.max(i64::from(plan.area.start.col));
+                let c_hi = right.min(i64::from(plan.area.end.col));
+                if r_lo > r_hi || c_lo > c_hi {
+                    continue;
+                }
+                let piece = RangeRef::new(CellRef::new(r_lo as u32, c_lo as u32), CellRef::new(r_hi as u32, c_hi as u32));
+                match keep {
+                    Some(keep) => {
+                        for k in keep {
+                            if let Some(x) = piece.intersection(k) {
+                                push_piece(&mut joiner, x, plan.skip_rows);
+                            }
+                        }
+                    }
+                    None => push_piece(&mut joiner, piece, plan.skip_rows),
+                }
+            }
+        }
+    }
+    join_touching(join_touching(joiner.runs, false), true)
+}
+
+/// The sheet rows (or columns) a part covers over the tiles `tiles`, of `step` cells each from
+/// `anchor`, as (first, last) pairs. Where the part fills each tile's rows (or columns), the tiles
+/// touch, so they make one span; otherwise each tile makes its own span. `lo` and `hi` are the
+/// part's first and last offsets in a tile.
+fn tile_spans(anchor: u32, tiles: &std::ops::RangeInclusive<i64>, step: i64, lo: i64, hi: i64) -> Vec<(i64, i64)> {
+    if tiles.is_empty() {
+        return Vec::new();
+    }
+    let origin = i64::from(anchor);
+    if lo == 0 && hi == step - 1 {
+        return vec![(origin + tiles.start() * step, origin + tiles.end() * step + step - 1)];
+    }
+    tiles.clone().map(|t| (origin + t * step + lo, origin + t * step + hi)).collect()
+}
+
+/// How many spans [`tile_spans`] gives the same arguments, without making them.
+fn span_count(tiles: &std::ops::RangeInclusive<i64>, step: i64, lo: i64, hi: i64) -> u64 {
+    if lo == 0 && hi == step - 1 { u64::from(!tiles.is_empty()) } else { tile_count(tiles) }
+}
+
+/// The pieces a copy of `parts` makes before they are joined: one for each row span and column span
+/// of each part (see [`tile_spans`]).
+fn piece_count(parts: &[RangeRef], plan: &CondCopy, (h, w): (i64, i64)) -> u64 {
+    parts.iter().fold(0u64, |total, part| {
+        let (r0, c0, r1, c1) = tile_offsets(*part, plan.src, plan.transpose);
+        total.saturating_add(span_count(&plan.rows, h, r0, r1).saturating_mul(span_count(&plan.cols, w, c0, c1)))
+    })
+}
+
+fn push_piece(joiner: &mut RunJoiner, piece: RangeRef, skip_rows: &BTreeSet<u32>) {
+    if skip_rows.is_empty() {
+        joiner.push(piece);
+    } else {
+        for p in without_rows(piece, skip_rows) {
+            joiner.push(p);
+        }
+    }
 }
 
 /// A cut, or Move Columns, takes its cells' conditional formats and validation with it, from

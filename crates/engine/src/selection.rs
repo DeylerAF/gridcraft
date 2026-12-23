@@ -27,6 +27,23 @@ impl Selection {
     pub fn range(r: RangeRef) -> Selection {
         Selection { active: r.start, anchor: r.start, ranges: vec![r] }
     }
+    /// The selection a sheet is shown with, from the view state its file saves: the active cell, and
+    /// the range the selection was when that range holds the active cell.
+    pub fn from_view(active: CellRef, range: Option<RangeRef>) -> Selection {
+        match range.filter(|r| r.contains(active)) {
+            Some(r) => Selection { active, anchor: active, ranges: vec![r] },
+            None => Selection::at(active),
+        }
+    }
+    /// The view state the file saves for this selection: the active cell, and the one range the
+    /// selection covers when it is a single range of more than one cell that holds the active cell.
+    pub fn view_state(&self) -> (CellRef, Option<RangeRef>) {
+        let range = match self.ranges.as_slice() {
+            [r] if r.contains(self.active) && *r != RangeRef::cell(self.active) => Some(*r),
+            _ => None,
+        };
+        (self.active, range)
+    }
     /// The current (last) area.
     pub fn current(&self) -> RangeRef {
         self.ranges.last().copied().unwrap_or(RangeRef::cell(self.active))

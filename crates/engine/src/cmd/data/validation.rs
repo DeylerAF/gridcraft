@@ -616,6 +616,17 @@ pub(in super::super) fn move_rule_formula(f: &str, first: CellRef, to: CellRef) 
     if has_relative { format!("{eq}{moved}") } else { f.to_string() }
 }
 
+/// Turns the relative references of a rule formula written for `first` as a transposed paste turns
+/// them (a reference one row below `first` reads one column right of `to`), so the copy reads the
+/// transposed cells. Pinned references stay as typed, as in a transposed paste of cells.
+pub(in super::super) fn transpose_rule_formula(f: &str, first: CellRef, to: CellRef) -> String {
+    let Ok(e) = gridcraft_formula::parse(f.trim_start_matches('=')) else { return f.to_string() };
+    let original = gridcraft_formula::print(&e);
+    let moved = gridcraft_formula::print(&gridcraft_formula::adjust::transpose_relative(e, first, to));
+    let eq = if f.starts_with('=') { "=" } else { "" };
+    if moved != original { format!("{eq}{moved}") } else { f.to_string() }
+}
+
 fn compare_op(op: CfOperator, n: f64, a: Option<f64>, b: Option<f64>) -> bool {
     let Some(a) = a else { return false };
     match op {

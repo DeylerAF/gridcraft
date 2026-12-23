@@ -45,26 +45,85 @@ impl crate::DocState {
             return;
         }
         let cur = self.wb.active_sheet();
-        if self.sheet_selections.len() < self.wb.sheets.len() {
-            self.sheet_selections.resize(self.wb.sheets.len(), crate::Selection::default());
-        }
-        if let Some(slot) = self.sheet_selections.get_mut(cur) {
-            *slot = self.selection.clone();
+        self.remember_active_selection();
+        // The default selection is what a sheet never shown holds, so a sheet left on it writes it to
+        // its view (the workbook is copied only when that view differs). The others are saved from
+        // `sheet_selections` when the workbook is.
+        if self.selection == crate::Selection::default() {
+            self.record_views(&[(cur, crate::Selection::default())]);
         }
         // View state: set in place, so the workbook is neither copied nor made dirty.
         self.wb.set_active_sheet(i);
         self.selection = self.remembered_sheet_selection(i);
     }
 
-    fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
-        let mut selection = self.sheet_selections.get(sheet).cloned().unwrap_or_default();
-        // A first visit starts at A1 and selects the whole merged cell it belongs to (#1348).
-        if selection == crate::Selection::default()
-            && let Some(sh) = self.wb.sheet(sheet)
-        {
-            selection.expand_merges(sh);
+    /// Stores the active sheet's selection in `sheet_selections`, so the list holds every sheet's
+    /// current selection. The list is indexed by sheet position.
+    pub(crate) fn remember_active_selection(&mut self) {
+        let cur = self.wb.active_sheet();
+        if self.sheet_selections.len() < self.wb.sheets.len() {
+            self.sheet_selections.resize(self.wb.sheets.len(), crate::Selection::default());
         }
-        selection
+        if let Some(slot) = self.sheet_selections.get_mut(cur) {
+            *slot = self.selection.clone();
+        }
+    }
+
+    /// The uids of a workbook's sheets in order. A sheet keeps its uid through a move, a copy, a
+    /// rename and an undo, so it identifies the sheet where its position does not.
+    pub(crate) fn sheet_uids(wb: &gridcraft_model::Workbook) -> Vec<u64> {
+        wb.sheets.iter().map(|sh| sh.uid.get()).collect()
+    }
+
+    /// Re-indexes `sheet_selections` after the sheets were reordered, copied or restored. `before`
+    /// holds the uids the list was indexed by. A sheet that was not in it has no remembered selection.
+    pub(crate) fn follow_sheets(&mut self, before: &[u64]) {
+        let now = Self::sheet_uids(&self.wb);
+        if now == before {
+            return;
+        }
+        let by_uid: std::collections::HashMap<u64, crate::Selection> = before.iter().copied().zip(self.sheet_selections.iter().cloned()).collect();
+        self.sheet_selections = now.iter().map(|uid| by_uid.get(uid).cloned().unwrap_or_default()).collect();
+    }
+
+    /// Takes `next` as the workbook after an undo or a redo, with `selection` as the view. When its
+    /// sheets are in another order, each sheet keeps its remembered selection, and a different active
+    /// sheet starts on its own.
+    pub(crate) fn restore_workbook(&mut self, next: std::sync::Arc<gridcraft_model::Workbook>, selection: crate::Selection) {
+        let before = Self::sheet_uids(&self.wb);
+        let reordered = before != Self::sheet_uids(&next);
+        if reordered {
+            self.remember_active_selection();
+        }
+        let active_before = self.wb.sheets.get(self.wb.active_sheet()).map(|sh| sh.uid.get());
+        self.wb = next;
+        self.selection = selection;
+        if !reordered {
+            return;
+        }
+        self.follow_sheets(&before);
+        let active = self.wb.active_sheet();
+        if self.wb.sheets.get(active).map(|sh| sh.uid.get()) != active_before {
+            self.selection = self.remembered_sheet_selection(active);
+        }
+    }
+
+    pub(crate) fn remembered_sheet_selection(&self, sheet: usize) -> crate::Selection {
+        match self.sheet_selections.get(sheet).filter(|s| **s != crate::Selection::default()) {
+            Some(remembered) => remembered.clone(),
+            // A sheet shown for the first time starts on the selection its file gave it. A first
+            // visit selects the whole merged cell it belongs to (#1348).
+            None => {
+                let mut selection = match self.wb.sheet(sheet) {
+                    Some(sh) => crate::Selection::from_view(sh.view_active, sh.view_range),
+                    None => crate::Selection::default(),
+                };
+                if let Some(sh) = self.wb.sheet(sheet) {
+                    selection.expand_merges(sh);
+                }
+                selection
+            }
+        }
     }
 }
 

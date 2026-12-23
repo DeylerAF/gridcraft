@@ -1061,7 +1061,7 @@ struct Saved {
     journal: usize,
     recording: Option<usize>,
     ui_requests: usize,
-    format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool)>,
+    format_painter: Option<(Arc<Workbook>, usize, RangeRef, bool, u64)>,
     last_find: Option<Json>,
     hide_ruler: bool,
     windows: (Vec<crate::WindowState>, Option<u64>, u64, u64),

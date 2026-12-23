@@ -307,7 +307,10 @@ fn restored_whitespace_only_criterion_keeps_rows_visible_on_reapply_2943() {
         let sh = wb.sheet_mut(0).unwrap();
         sh.autofilter = Some(AutoFilter {
             range: gridcraft_core::RangeRef::parse("A1:A4").unwrap(),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![] })],
+            criteria: vec![(
+                0,
+                FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+            )],
         });
         sh.rows.entry(1).or_default().hidden = true;
         sh.rows.entry(3).or_default().hidden = true;
@@ -330,7 +333,10 @@ fn restored_whitespace_only_criterion_keeps_rows_visible_on_reapply_2943() {
         let wb = std::sync::Arc::make_mut(&mut s.active_mut().unwrap().wb);
         wb.sheet_mut(0).unwrap().autofilter = Some(AutoFilter {
             range: gridcraft_core::RangeRef::parse("A1:A4").unwrap(),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![] })],
+            criteria: vec![(
+                0,
+                FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+            )],
         });
     }
     s.execute("data.reapply", json!({})).unwrap();
@@ -564,7 +570,16 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
         let sh = wb.sheet_mut(0).unwrap();
         sh.autofilter = Some(AutoFilter {
             range: RangeRef::parse("A1:A5").unwrap(),
-            criteria: vec![(0, FilterCriterion::Values { values: vec!["   ".into(), "Card".into()], blanks: false, identities: vec![] })],
+            criteria: vec![(
+                0,
+                FilterCriterion::Values {
+                    values: vec!["   ".into(), "Card".into()],
+                    blanks: false,
+                    identities: vec![],
+                    dates: vec![],
+                    calendar_type: None,
+                },
+            )],
         });
         // Row 1 (A2 = null) was hidden by old blank branch; Row 2 (A3 = "Card") was hidden manually;
         // Row 3 (A4 = "Card") is visible; Row 4 (A5 = "Other") was hidden by filter.
@@ -622,7 +637,10 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             first_col: false,
             last_col: false,
             filter_button: true,
-            filter: vec![(0, FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![] })],
+            filter: vec![(
+                0,
+                FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+            )],
             table_type: None,
             connection_id: None,
             query_table: None,
@@ -640,7 +658,10 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             first_col: false,
             last_col: false,
             filter_button: true,
-            filter: vec![(0, FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![] })],
+            filter: vec![(
+                0,
+                FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
+            )],
             table_type: None,
             connection_id: None,
             query_table: None,

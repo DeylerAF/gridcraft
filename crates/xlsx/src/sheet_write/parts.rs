@@ -73,12 +73,37 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
     for (col, c) in criteria {
         let _ = write!(s, "<filterColumn colId=\"{col}\">");
         match c {
-            FilterCriterion::Values { values, blanks, .. } => {
-                let _ = write!(s, "<filters{}>", if *blanks { " blank=\"1\"" } else { "" });
+            FilterCriterion::Values { values, blanks, dates, calendar_type, .. } => {
+                let _ = write!(s, "<filters{}", if *blanks { " blank=\"1\"" } else { "" });
+                if let Some(cal) = calendar_type {
+                    let _ = write!(s, " calendarType=\"{}\"", esc_attr(cal));
+                }
+                s.push('>');
+                // CT_Filters lists the value items first, then the date items.
                 for v in values {
                     let _ = write!(s, "<filter val=\"{}\"/>", esc_attr(v));
                 }
+                for g in dates {
+                    s.push_str(&date_group_item_xml(g));
+                }
                 s.push_str("</filters>");
+            }
+            FilterCriterion::Dynamic { kind, val, max_val, val_iso, max_val_iso } => {
+                let mut attrs = format!(" type=\"{}\"", kind.schema_name());
+                // Only finite bounds go out: a NaN or infinity is not a number in a file.
+                if let Some(v) = val.filter(|v| v.is_finite()) {
+                    let _ = write!(attrs, " val=\"{v}\"");
+                }
+                if let Some(t) = val_iso {
+                    let _ = write!(attrs, " valIso=\"{}\"", esc_attr(t));
+                }
+                if let Some(v) = max_val.filter(|v| v.is_finite()) {
+                    let _ = write!(attrs, " maxVal=\"{v}\"");
+                }
+                if let Some(t) = max_val_iso {
+                    let _ = write!(attrs, " maxValIso=\"{}\"", esc_attr(t));
+                }
+                let _ = write!(s, "<dynamicFilter{attrs}/>");
             }
             FilterCriterion::Custom { a, b, and } => {
                 let _ = write!(s, "<customFilters{}>", if *and { " and=\"1\"" } else { "" });
@@ -95,7 +120,8 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
                 let _ = write!(s, "<dynamicFilter type=\"{}\"/>", if *above { "aboveAverage" } else { "belowAverage" });
             }
             FilterCriterion::FillColor(c) => {
-                let st = Style { fill: gridcraft_model::Fill::solid(*c), ..Default::default() };
+                // `Auto` is "no fill": its dxf has no fill, and reads back as `Auto` again.
+                let st = if *c == Color::Auto { Style::default() } else { Style { fill: gridcraft_model::Fill::solid(*c), ..Default::default() } };
                 let _ = write!(s, "<colorFilter dxfId=\"{}\"/>", dxf_id(&mut out.dxfs, &st));
             }
             FilterCriterion::FontColor(c) => {
@@ -132,6 +158,20 @@ pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)
         s.push_str("</gc:identities></ext></extLst>");
     }
     s.push_str("</autoFilter>");
+    s
+}
+
+/// The `dateGroupItem` of one checked item of a date tree. Its deepest level is the `dateTimeGrouping`;
+/// a level after a missing one is not written, as the reader ignores it.
+fn date_group_item_xml(g: &DateGroup) -> String {
+    let mut s = format!("<dateGroupItem year=\"{}\"", g.year);
+    let mut grouping = "year";
+    for (name, v) in [("month", g.month), ("day", g.day), ("hour", g.hour), ("minute", g.minute), ("second", g.second)] {
+        let Some(v) = v else { break };
+        let _ = write!(s, " {name}=\"{v}\"");
+        grouping = name;
+    }
+    let _ = write!(s, " dateTimeGrouping=\"{grouping}\"/>");
     s
 }
 

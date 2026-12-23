@@ -125,7 +125,13 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
     let i = target_sheet(s, p)?;
     let copy = bool_param(p, "copy").unwrap_or(false);
     let to = p.get("to").and_then(Json::as_u64).map(|v| v as usize).ok_or_else(|| bad("sheet.move", "missing `to`"))?;
-    edit(s, |cx| {
+    // Each sheet keeps its remembered selection through the move: the active sheet's is stored first,
+    // the list follows the sheets afterwards, and a copy starts on the selection of its source.
+    let d = s.doc_mut()?;
+    d.remember_active_selection();
+    let before = crate::DocState::sheet_uids(&d.wb);
+    let source = before.get(i).copied();
+    let out = edit(s, |cx| {
         let n = cx.wb.sheets.len();
         let Some(src) = cx.wb.sheets.get(i).cloned() else { return Err(bad("sheet.move", "no such sheet")) };
         if copy {
@@ -279,7 +285,19 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         }
         cx.structural = true;
         Ok(Json::Null)
-    })
+    })?;
+    let d = s.doc_mut()?;
+    d.follow_sheets(&before);
+    if let Some(uid) = source.filter(|_| copy) {
+        let now = crate::DocState::sheet_uids(&d.wb);
+        let sel = now.iter().position(|u| *u == uid).and_then(|src| d.sheet_selections.get(src).cloned());
+        if let (Some(sel), Some(slot)) = (sel, d.sheet_selections.get_mut(to.min(before.len()))) {
+            *slot = sel;
+        }
+    }
+    let active = d.wb.active_sheet();
+    d.selection = d.remembered_sheet_selection(active);
+    Ok(out)
 }
 
 /// Makes the tables of `sh`, a copy of a sheet of `wb`, tables of their own: a table's name is its

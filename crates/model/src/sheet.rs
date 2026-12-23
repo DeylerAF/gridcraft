@@ -230,6 +230,10 @@ pub struct Sheet {
     /// Last selection and scroll position, saved with the file.
     pub view_active: CellRef,
     pub view_top_left: CellRef,
+    /// The selection the sheet was left with, when it was one range that holds the active cell (saved
+    /// as `sqref`); `None` is the active cell alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_range: Option<RangeRef>,
     /// Normal, Page Layout or Page Break Preview.
     #[serde(default)]
     pub view: SheetViewMode,
@@ -313,6 +317,7 @@ impl Sheet {
             print: PrintSettings::default(),
             view_active: CellRef::default(),
             view_top_left: CellRef::default(),
+            view_range: None,
             view: SheetViewMode::Normal,
             view_zooms: SheetViewZooms::default(),
             preserved: None,

@@ -16,7 +16,7 @@ mod clipboard;
 mod fill;
 mod find;
 mod go_to;
-mod paste_special;
+pub(crate) mod paste_special;
 mod rich_format;
 mod selection;
 
@@ -213,8 +213,7 @@ fn undo(s: &mut Session, p: &Json) -> Result<Json> {
         // Redo goes back to the undone edit's cells, not wherever the user clicked before undoing (#1855).
         let cur_selection = e.selection.clone();
         label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
+        d.restore_workbook(e.wb, e.selection);
         // Step by step: a rename and a new sheet undone together match up only one step apart.
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
@@ -240,8 +239,7 @@ fn redo(s: &mut Session, p: &Json) -> Result<Json> {
         let cur_wb = d.wb.clone();
         let cur_selection = d.selection.clone();
         label = e.label.clone();
-        d.wb = e.wb;
-        d.selection = e.selection;
+        d.restore_workbook(e.wb, e.selection);
         super::extra::keep_view_modes(d, &cur_wb);
         super::view::keep_zoom(d, &cur_wb);
         crate::push_history(&mut d.undo, label.clone(), cur_wb, &d.wb, cur_selection);
@@ -405,9 +403,13 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
 fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(dest) = str_param(p, "apply").and_then(RangeRef::parse) {
         let exact = bool_param(p, "exact").unwrap_or(false);
-        let Some((wb, sheet, src, sticky)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
+        let Some((wb, sheet, src, sticky, doc)) = s.format_painter.clone() else { return Err(EngineError::Other("Pick up a format first.".into())) };
         let dest_sheet = s.doc()?.wb.active_sheet();
+        // Style ids are reused when the style tables are equal. The sheet is the same only in the
+        // document the format was picked in, as a paste's is: an equal table in another workbook
+        // does not make it the same sheet.
         let same = std::sync::Arc::ptr_eq(&wb, &s.doc()?.wb) || s.doc()?.wb.styles == wb.styles;
+        let same_doc = s.doc()?.uid == doc;
         edit(s, |cx| {
             let Some(src_sheet) = wb.sheet(sheet) else { return Ok(()) };
             let (h, w) = (src.height(), src.width());
@@ -420,6 +422,21 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
             let rows = dest.is_full_rows() && !dest.is_full_cols();
             let cols = dest.is_full_cols() && !dest.is_full_rows();
             let src_full = (rows && src.is_full_rows()) || (cols && src.is_full_cols());
+            // Conditional formats come with the format: the copied block is tiled over the
+            // destination, as its cells are.
+            let no_hidden_rows = std::collections::BTreeSet::new();
+            let plan = paste_special::CondCopy {
+                src,
+                anchor: dest.start,
+                rows: 0..=paste_special::tiles_over(dest.height(), h) - 1,
+                cols: 0..=paste_special::tiles_over(dest.width(), w) - 1,
+                area: dest,
+                transpose: false,
+                same_sheet: same_doc && dest_sheet == sheet,
+                skip_rows: &no_hidden_rows,
+                skip_blanks: None,
+            };
+            paste_special::copy_cond_formats(cx, dest_sheet, &src_sheet.cond_formats, &plan)?;
             if rows || cols {
                 let (first, src_first, n) = if rows { (dest.start.row, src.start.row, h) } else { (dest.start.col, src.start.col, w) };
                 let lines = if rows { dest.start.row..=dest.end.row } else { dest.start.col..=dest.end.col };
@@ -491,7 +508,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
     }
     let sticky = bool_param(p, "sticky").unwrap_or(false);
     let d = s.doc()?;
-    s.format_painter = Some((d.wb.clone(), d.wb.active_sheet(), d.selection.current(), sticky));
+    s.format_painter = Some((d.wb.clone(), d.wb.active_sheet(), d.selection.current(), sticky, d.uid));
     ok()
 }
 
