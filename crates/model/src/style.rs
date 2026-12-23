@@ -421,8 +421,13 @@ impl GradientFill {
     /// an RGB colour. Positions before the first stop take its colour, and those after the last
     /// take the last one's; in between the colours are blended linearly.
     pub fn color_at(&self, theme: &Theme, x: f64, y: f64, width: f64, height: f64) -> Option<[u8; 3]> {
-        let t = self.position_at(x, y, width, height);
-        blend_stops(&self.resolved_stops(theme), t)
+        self.color_in(&self.resolved_stops(theme), x, y, width, height)
+    }
+
+    /// [`GradientFill::color_at`] with the stops already resolved by [`GradientFill::resolved_stops`],
+    /// for the many points of one cell: the stops are resolved once rather than at every point.
+    pub fn color_in(&self, stops: &[(f64, [u8; 3])], x: f64, y: f64, width: f64, height: f64) -> Option<[u8; 3]> {
+        blend_stops(stops, self.position_at(x, y, width, height))
     }
 }
 
@@ -1091,6 +1096,23 @@ mod tests {
         let box_ = black_to_white(GradientKind::path([0.25; 4]));
         assert_eq!(box_.color_at(&th, 30.0, 12.0, 100.0, 40.0), Some([0, 0, 0]));
         assert_eq!(box_.color_at(&th, 10.0, 20.0, 100.0, 40.0), Some([153, 153, 153]), "15 of the 25 units to the edge");
+    }
+
+    #[test]
+    fn color_in_with_resolved_stops_is_color_at() {
+        let th = Theme::default();
+        let g = GradientFill::new(
+            GradientKind::linear(45.0),
+            vec![
+                GradientStop::new(0.0, Color::rgb(255, 0, 0)),
+                GradientStop::new(0.4, Color::rgb(0, 255, 0)),
+                GradientStop::new(1.0, Color::rgb(0, 0, 255)),
+            ],
+        );
+        let stops = g.resolved_stops(&th);
+        for (x, y) in [(0.0, 0.0), (7.5, 3.0), (48.0, 15.0), (20.0, 20.0)] {
+            assert_eq!(g.color_in(&stops, x, y, 48.0, 15.0), g.color_at(&th, x, y, 48.0, 15.0), "at ({x}, {y})");
+        }
     }
 
     #[test]
