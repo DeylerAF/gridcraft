@@ -194,8 +194,12 @@ pub fn linked_changes(wb: &Workbook, si: usize, edited: &HashSet<Key>) -> Vec<Ch
             }
             ControlKind::DropDown | ControlKind::ListBox if c.selection == ListSelection::Single => {
                 let Some(v) = held_value(wb, si, c, edited) else { continue };
+                // A list with no items (its source is gone or broken) has nothing to choose from,
+                // so the position its cell names is kept, up to the control's limit: the drop-down
+                // and its cell agree, and the choice comes back when the source does.
                 let count = item_count(wb, si, c);
-                let pos = v.as_f64().and_then(|n| position_of(n, count)).unwrap_or(0);
+                let limit = if count == 0 { u64::MAX } else { count };
+                let pos = v.as_f64().and_then(|n| position_of(n, limit)).unwrap_or(0);
                 if pos != c.value {
                     out.push(Change::Value(i, pos));
                 }

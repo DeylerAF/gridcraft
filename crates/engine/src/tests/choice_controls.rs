@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, Value};
-use gridcraft_model::{CheckState, FormControl, Workbook};
+use gridcraft_model::{CheckState, FormControl};
 use serde_json::{Value as Json, json};
 
 use super::s;
@@ -422,6 +422,31 @@ fn a_chain_of_control_actions_completes_when_short_and_stops_past_its_depth_limi
 }
 
 #[test]
+fn a_drop_down_whose_source_is_gone_keeps_the_position_its_cell_names() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "Data"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    s.execute("cell.set", json!({"cell": "A1", "input": "apple"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "pear"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let d = id(&s.execute("insert.dropDownControl", json!({"at": "E2", "source": "Data!$A$1:$A$2", "link": "$B$1"})).unwrap());
+    s.execute("control.setValue", json!({"id": d, "value": 2})).unwrap();
+    assert_eq!((entry(&mut s, d)["value"].clone(), at(&s, "B1")), (json!(2), Value::Number(2.0)));
+    // Deleting the source leaves no item, but the drop-down keeps the position its cell names.
+    s.execute("home.deleteSheet", json!({"sheet": 1})).unwrap();
+    assert_eq!((entry(&mut s, d)["count"].clone(), entry(&mut s, d)["value"].clone()), (json!(0), json!(2)));
+    assert_eq!(at(&s, "B1"), Value::Number(2.0));
+    s.execute("cell.set", json!({"cell": "Z9", "input": "1"})).unwrap();
+    assert_eq!((entry(&mut s, d)["value"].clone(), at(&s, "B1")), (json!(2), Value::Number(2.0)));
+    // A position the cell names afterwards is taken too, so the two still agree.
+    s.execute("cell.set", json!({"cell": "B1", "input": "1"})).unwrap();
+    assert_eq!(entry(&mut s, d)["value"], json!(1));
+    // Past the control's limit it is no choice, as for any list.
+    s.execute("cell.set", json!({"cell": "B1", "input": "4294967297"})).unwrap();
+    assert_eq!(entry(&mut s, d)["value"], json!(0));
+}
+
+#[test]
 fn a_commit_that_changed_many_cells_stays_quick_with_many_linked_controls_whose_cells_are_empty() {
     let mut s = s();
     // Two thousand check boxes whose cells are empty, so none of them takes a value.
@@ -478,4 +503,3 @@ fn option_buttons_of_many_group_boxes_are_grouped_and_quick_to_sync_while_no_cel
     assert_eq!(entry(&mut s, first)["value"], json!(false));
     assert_eq!(entry(&mut s, first + 1)["value"], json!(true));
 }
-
