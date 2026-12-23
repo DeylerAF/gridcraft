@@ -176,7 +176,11 @@ fn format_and_assign() {
     assert!(err(s.execute("control.assign", json!({"id": b, "command": "no.such"}))).contains("no command"));
     assert!(err(s.execute("control.assign", json!({"id": b, "macro": "Fill", "input": "nonsense!!"}))).contains("`input`"));
     assert!(err(s.execute("control.assign", json!({"id": b}))).contains("clear"));
-    assert!(err(s.execute("control.assign", json!({"id": c, "macro": "Fill"}))).contains("only buttons"));
+    // Every control with a value takes a macro (it runs after the value changes); only a group box or
+    // a label, which do nothing, refuses one.
+    s.execute("control.assign", json!({"id": c, "macro": "Fill"})).unwrap();
+    assert_eq!(control(&s, c).action, Some(ControlAction::Macro { name: "Fill".into(), input: MacroInput::Selection, output: None }));
+    s.execute("control.assign", json!({"id": c, "clear": true})).unwrap();
     s.execute("control.assign", json!({"id": b, "clear": true})).unwrap();
     assert_eq!(control(&s, b).action, None);
     // Renaming the macro keeps the button pointing at it.

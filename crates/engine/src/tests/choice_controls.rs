@@ -1,0 +1,205 @@
+//! The choice controls: check boxes, option buttons, drop-downs, list boxes, group boxes and labels.
+
+use gridcraft_core::{CellError, CellRef, Value};
+use serde_json::{Value as Json, json};
+
+use super::s;
+use crate::{EngineError, Session, Trust};
+
+fn id(r: &Json) -> u64 {
+    r["control"].as_u64().unwrap()
+}
+
+fn err(r: crate::Result<Json>) -> String {
+    r.unwrap_err().to_string()
+}
+
+/// A cell of the active sheet.
+fn at(s: &Session, a1: &str) -> Value {
+    s.doc().unwrap().wb.active().unwrap().value(CellRef::parse(a1).unwrap())
+}
+
+/// The control `id` as control.list reports it.
+fn entry(s: &mut Session, id: u64) -> Json {
+    let all = s.execute("control.list", json!({})).unwrap();
+    all.as_array().unwrap().iter().find(|c| c["id"].as_u64() == Some(id)).cloned().unwrap()
+}
+
+/// The option buttons of the group `id` belongs to, as the engine groups them.
+fn group(s: &Session, id: u64) -> Vec<u32> {
+    crate::cmd::controls::group_of(s.doc().unwrap().wb.active().unwrap(), id as u32)
+}
+
+/// Sheet A1:A3 holds `apple`, 2 and `pear`: a list's items as shown.
+fn fruit(s: &mut Session) {
+    s.execute("cell.set", json!({"cell": "A1", "input": "apple"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "2"})).unwrap();
+    s.execute("cell.set", json!({"cell": "A3", "input": "pear"})).unwrap();
+}
+
+/// A macro that writes `ran` to H1 when it runs.
+fn ping(s: &mut Session) {
+    s.execute("macro.save", json!({"name": "Ping", "steps": [{"command": "cell.set", "params": {"cell": "H1", "input": "ran"}}]})).unwrap();
+}
+
+#[test]
+fn check_box_writes_true_false_and_mixed_and_follows_its_cell() {
+    let mut s = s();
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1", "text": "Agree"})).unwrap());
+    assert_eq!(at(&s, "B1"), Value::Empty);
+    s.execute("control.setValue", json!({"id": c, "value": true})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Bool(true));
+    assert_eq!(entry(&mut s, c)["value"], json!(true));
+    s.execute("control.setValue", json!({"id": c, "value": false})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Bool(false));
+    s.execute("control.setValue", json!({"id": c, "value": "mixed"})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Error(CellError::NA));
+    assert_eq!(entry(&mut s, c)["value"], json!("mixed"));
+    // The cell moves the box: TRUE checks it again.
+    s.execute("cell.set", json!({"cell": "B1", "input": "TRUE"})).unwrap();
+    assert_eq!(entry(&mut s, c)["value"], json!(true));
+    // Anything but true, false or "mixed" is refused, and the cell keeps its value.
+    assert!(err(s.execute("control.setValue", json!({"id": c, "value": 3}))).contains("true, false or"));
+    assert_eq!(at(&s, "B1"), Value::Bool(true));
+}
+
+#[test]
+fn option_buttons_group_by_their_box_and_write_their_position() {
+    let mut s = s();
+    s.execute("insert.groupBox", json!({"at": "A1", "width": 240.0, "height": 120.0, "text": "Size"})).unwrap();
+    let small = id(&s
+        .execute("insert.optionButton", json!({"at": "A1", "dx": 10.0, "dy": 10.0, "width": 100.0, "height": 18.0, "text": "Small", "link": "$B$1"}))
+        .unwrap());
+    let large = id(&s
+        .execute("insert.optionButton", json!({"at": "A1", "dx": 10.0, "dy": 40.0, "width": 100.0, "height": 18.0, "text": "Large", "link": "$B$1"}))
+        .unwrap());
+    let loose = id(&s.execute("insert.optionButton", json!({"at": "A20", "text": "Outside", "link": "$B$2"})).unwrap());
+    // Inside the box the two form one group; the button outside every box forms a group of its own.
+    assert_eq!(group(&s, small), vec![small as u32, large as u32]);
+    assert_eq!(group(&s, loose), vec![loose as u32]);
+    s.execute("control.setValue", json!({"id": large, "value": true})).unwrap();
+    assert_eq!((entry(&mut s, small)["value"].clone(), entry(&mut s, large)["value"].clone()), (json!(false), json!(true)));
+    assert_eq!(at(&s, "B1"), Value::Number(2.0));
+    s.execute("control.setValue", json!({"id": small, "value": true})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Number(1.0));
+    assert_eq!(entry(&mut s, large)["value"], json!(false));
+    // Choosing the button outside writes its own group's cell and leaves the box alone.
+    s.execute("control.setValue", json!({"id": loose, "value": true})).unwrap();
+    assert_eq!(at(&s, "B2"), Value::Number(1.0));
+    assert_eq!(at(&s, "B1"), Value::Number(1.0));
+    // A group is cleared by choosing another of it, so false is refused.
+    assert!(err(s.execute("control.setValue", json!({"id": small, "value": false}))).contains("chosen"));
+    // The shared cell moves the choice: position 2 chooses Large.
+    s.execute("cell.set", json!({"cell": "B1", "input": "2"})).unwrap();
+    assert_eq!(entry(&mut s, large)["value"], json!(true));
+    assert_eq!(entry(&mut s, small)["value"], json!(false));
+}
+
+#[test]
+fn drop_down_lists_its_source_cells_as_shown_and_writes_a_position() {
+    let mut s = s();
+    fruit(&mut s);
+    let d = id(&s.execute("insert.dropDownControl", json!({"at": "D2", "source": "$A$1:$A$3", "link": "$B$1"})).unwrap());
+    let e = entry(&mut s, d);
+    assert_eq!((e["count"].clone(), e["items"].clone()), (json!(3), json!(["apple", "2", "pear"])));
+    s.execute("control.setValue", json!({"id": d, "value": 2})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Number(2.0));
+    s.execute("control.setValue", json!({"id": d, "value": 0})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Number(0.0));
+    assert!(err(s.execute("control.setValue", json!({"id": d, "value": 4}))).contains("from 0 to 3"));
+    // Typing a position into the cell moves the drop-down to it.
+    s.execute("cell.set", json!({"cell": "B1", "input": "3"})).unwrap();
+    assert_eq!(entry(&mut s, d)["value"], json!(3));
+}
+
+#[test]
+fn a_list_with_several_choices_keeps_them_and_writes_no_cell() {
+    let mut s = s();
+    fruit(&mut s);
+    let m = id(&s.execute("insert.listBox", json!({"at": "F2", "source": "$A$1:$A$3", "selection": "multi", "link": "$B$5"})).unwrap());
+    let r = s.execute("control.setValue", json!({"id": m, "selected": [3, 1, 3]})).unwrap();
+    assert_eq!(r["selected"], json!([1, 3]));
+    let e = entry(&mut s, m);
+    assert_eq!((e["selection"].clone(), e["selected"].clone()), (json!("multi"), json!([1, 3])));
+    assert_eq!(at(&s, "B5"), Value::Empty);
+    assert!(err(s.execute("control.setValue", json!({"id": m, "selected": [4]}))).contains("from 1 to 3"));
+    assert!(err(s.execute("control.setValue", json!({"id": m, "value": 1}))).contains("`selected`"));
+    // A single-choice list box writes its one position into its cell.
+    let one = id(&s.execute("insert.listBox", json!({"at": "F10", "source": "$A$1:$A$3", "link": "$C$1"})).unwrap());
+    s.execute("control.setValue", json!({"id": one, "value": 3})).unwrap();
+    assert_eq!(at(&s, "C1"), Value::Number(3.0));
+}
+
+#[test]
+fn a_list_source_is_bounded_and_a_broken_one_is_refused() {
+    let mut s = s();
+    // The whole sheet is over a million cells: the list shows 500 of them and counts all.
+    let big = id(&s.execute("insert.listBox", json!({"at": "H2", "source": "$A$1:$XFD$1048576", "selection": "multi"})).unwrap());
+    let e = entry(&mut s, big);
+    assert_eq!(e["items"].as_array().unwrap().len(), 500);
+    assert!(e["count"].as_u64().unwrap() > 1_000_000);
+    // A source must name a range of this workbook.
+    assert!(err(s.execute("insert.dropDownControl", json!({"source": "Nowhere!A1:A3"}))).contains("isn't a range of this workbook"));
+    assert!(err(s.execute("insert.dropDownControl", json!({"source": "hello"}))).contains("isn't a range of this workbook"));
+    // Positions past the end, and more of them than one command takes, are refused.
+    assert!(err(s.execute("control.setValue", json!({"id": big, "selected": [1_048_577]}))).contains("from 1 to 1048576"));
+    let many: Vec<u32> = (0..10_001).map(|n| n % 3 + 1).collect();
+    assert!(err(s.execute("control.setValue", json!({"id": big, "selected": many}))).contains("at most 10000"));
+}
+
+#[test]
+fn a_choice_control_refuses_what_its_kind_does_not_have() {
+    let mut s = s();
+    let checked = id(&s.execute("insert.checkBoxControl", json!({"at": "D2"})).unwrap());
+    assert!(err(s.execute("control.format", json!({"id": checked, "min": 0}))).contains("is not a property of this control (Check Box)"));
+    assert!(err(s.execute("control.format", json!({"id": checked, "source": "$A$1:$A$3"}))).contains("`source`"));
+    let label = id(&s.execute("insert.labelControl", json!({"at": "K1", "text": "Totals"})).unwrap());
+    let group_box = id(&s.execute("insert.groupBox", json!({"at": "K5", "text": "Size"})).unwrap());
+    assert!(err(s.execute("control.setValue", json!({"id": label, "value": 1}))).contains("has no value"));
+    assert!(err(s.execute("control.setValue", json!({"id": group_box, "value": true}))).contains("has no value"));
+    assert!(err(s.execute("control.assign", json!({"id": label, "macro": "Ping"}))).contains("does nothing"));
+    // A caption takes new text.
+    s.execute("control.format", json!({"id": label, "text": "Grand total"})).unwrap();
+    assert_eq!(entry(&mut s, label)["text"], json!("Grand total"));
+    // A locked control on a protected sheet is refused, as the other kinds are.
+    s.execute("review.protectSheet", json!({})).unwrap();
+    assert!(err(s.execute("control.format", json!({"id": checked, "text": "x"}))).contains("protected"));
+}
+
+#[test]
+fn a_choice_runs_its_macro_after_its_value_changes_and_not_before() {
+    let mut s = s();
+    ping(&mut s);
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    s.execute("control.assign", json!({"id": c, "macro": "Ping"})).unwrap();
+    s.execute("control.setValue", json!({"id": c, "value": true})).unwrap();
+    assert_ne!(at(&s, "H1"), Value::Empty);
+    // The same value again changes nothing, so nothing runs.
+    s.execute("cell.set", json!({"cell": "H1", "input": ""})).unwrap();
+    s.execute("control.setValue", json!({"id": c, "value": true})).unwrap();
+    assert_eq!(at(&s, "H1"), Value::Empty);
+    s.execute("control.setValue", json!({"id": c, "value": false})).unwrap();
+    assert_ne!(at(&s, "H1"), Value::Empty);
+}
+
+#[test]
+fn a_macro_from_a_file_asks_first_and_the_change_waits_for_the_answer() {
+    let mut s = s();
+    ping(&mut s);
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    s.execute("control.assign", json!({"id": c, "macro": "Ping"})).unwrap();
+    s.doc_mut().unwrap().trust = Trust::FromFile;
+    let before = s.doc().unwrap().undo.len();
+    let Err(EngineError::Approve(question)) = s.execute("control.setValue", json!({"id": c, "value": true})) else {
+        panic!("a macro from a file must ask first");
+    };
+    assert!(question.contains("came with a workbook you opened"), "{question}");
+    // Until it is answered, the box, its cell and the macro's cell are as they were.
+    assert_eq!(entry(&mut s, c)["value"], json!(false));
+    assert_eq!(at(&s, "B1"), Value::Empty);
+    assert_eq!(at(&s, "H1"), Value::Empty);
+    assert_eq!(s.doc().unwrap().undo.len(), before);
+    s.execute("control.setValue", json!({"id": c, "value": true, "approve": true})).unwrap();
+    assert_eq!(at(&s, "B1"), Value::Bool(true));
+    assert_ne!(at(&s, "H1"), Value::Empty);
+}
