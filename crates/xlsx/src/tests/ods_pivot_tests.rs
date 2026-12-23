@@ -280,3 +280,45 @@ fn a_sort_by_a_value_the_table_lacks_is_named_as_not_read() {
     assert_eq!(back.sheets[1].pivots[0].rows[0].sort_by, None);
     assert!(report.warnings.iter().any(|w| w.contains("PivotTables")), "{:?}", report.warnings);
 }
+
+#[test]
+fn a_sort_by_data_that_names_no_value_is_named_as_not_read() {
+    let mut wb = sales();
+    let mut pt = pivot("Sorted", "A4");
+    pt.rows = vec![PivotField { sort: PivotSort::Desc, sort_by: Some("Total".into()), ..field("Region") }];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    add(&mut wb, pt);
+    let bytes = write_ods(&wb).unwrap();
+    // The mode stays "data" but the attribute that names the value is gone: the sort cannot say by
+    // what it sorts, so it must not pass as a sort by labels without a warning.
+    let edited = with_content(&bytes, |c| {
+        assert!(c.contains(r#" table:data-field="Total""#), "the sort names the value");
+        c.replace(r#" table:data-field="Total""#, "")
+    });
+    let (back, report) = read_ods(&edited).unwrap();
+    let row = &back.sheets[1].pivots[0].rows[0];
+    assert_eq!(row.sort, PivotSort::Desc, "the direction is kept");
+    assert_eq!(row.sort_by, None);
+    assert!(report.warnings.iter().any(|w| w.contains("PivotTables")), "{:?}", report.warnings);
+}
+
+#[test]
+fn a_sort_by_an_empty_name_does_not_match_a_value_without_a_caption() {
+    let mut wb = sales();
+    let mut pt = pivot("Sorted", "A4");
+    pt.rows = vec![PivotField { sort: PivotSort::Desc, sort_by: Some("Total".into()), ..field("Region") }];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    add(&mut wb, pt);
+    let bytes = write_ods(&wb).unwrap();
+    // The value loses its caption and the sort names it by "". A value without a caption has an
+    // empty caption in the reader's list, so the empty name must not find it.
+    let edited = with_content(&bytes, |c| {
+        assert!(c.contains(r#"tableooo:display-name="Total" table:orientation="data""#), "the value has a caption");
+        assert!(c.contains(r#" table:data-field="Total""#), "the sort names the value");
+        c.replace(r#"tableooo:display-name="Total" table:orientation="data""#, r#"tableooo:display-name="" table:orientation="data""#)
+            .replace(r#" table:data-field="Total""#, r#" table:data-field="""#)
+    });
+    let (back, report) = read_ods(&edited).unwrap();
+    assert_eq!(back.sheets[1].pivots[0].rows[0].sort_by, None, "the empty name sorts by no value");
+    assert!(report.warnings.iter().any(|w| w.contains("PivotTables")), "{:?}", report.warnings);
+}

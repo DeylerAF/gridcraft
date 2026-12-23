@@ -177,7 +177,7 @@ impl Fields {
             *unread += 1;
             return Ok(());
         };
-        let (sort, sort_by) = sort_of(level)?;
+        let (sort, sort_by) = sort_of(level, unread)?;
         let mut field = PivotField { source_col: name.to_string(), sort, date_group, ..PivotField::default() };
         field.caption = attr(f, "tableooo:display-name")?.filter(|c| !c.is_empty()).map(str::to_string);
         field.repeat_labels = level.is_some_and(|l| l.attr("calcext:repeat-item-labels") == Some("true"));
@@ -297,15 +297,23 @@ fn shown_if_hidden(items: &[Member]) -> Option<Vec<String>> {
 }
 
 /// The sort of an axis field, and the caption of the value a sort by value names. LibreOffice's
-/// "manual" sort is the source order.
-fn sort_of(level: Option<&El>) -> Result<(PivotSort, Option<String>), IoError> {
+/// "manual" sort is the source order. A sort by value with no name, or an empty one (which would
+/// match the empty caption of a value that has none), keeps its direction, sorts by the labels and
+/// is counted in `unread`, as a name that matches no value is.
+fn sort_of(level: Option<&El>, unread: &mut u64) -> Result<(PivotSort, Option<String>), IoError> {
     let Some(info) = level.and_then(|l| l.elements().find(|c| c.name == "table:data-pilot-sort-info")) else {
         return Ok((PivotSort::None, None));
     };
     let dir = if attr(info, "table:order")? == Some("descending") { PivotSort::Desc } else { PivotSort::Asc };
     match attr(info, "table:sort-mode")? {
         Some("name") => Ok((dir, None)),
-        Some("data") => Ok((dir, attr(info, "table:data-field")?.map(str::to_string))),
+        Some("data") => match attr(info, "table:data-field")?.filter(|name| !name.is_empty()) {
+            Some(name) => Ok((dir, Some(name.to_string()))),
+            None => {
+                *unread += 1;
+                Ok((dir, None))
+            }
+        },
         _ => Ok((PivotSort::None, None)),
     }
 }
