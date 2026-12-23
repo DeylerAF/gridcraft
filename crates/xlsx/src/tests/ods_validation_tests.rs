@@ -177,9 +177,10 @@ fn workbook(validations: Vec<Validation>, cells: &[(u32, u32, f64)]) -> gridcraf
     wb.sheets.clear();
     let mut sheet = Sheet::new("S");
     for &(row, col, value) in cells {
-        sheet
-            .cells
-            .set(CellRef::new(row, col), Cell { value: gridcraft_core::Value::Number(value), formula: None, style: StyleId::DEFAULT, py: None });
+        sheet.cells.set(
+            CellRef::new(row, col),
+            Cell { value: gridcraft_core::Value::Number(value), formula: None, style: StyleId::DEFAULT, py: None, rich: None },
+        );
     }
     sheet.validations = validations;
     wb.sheets.push(Arc::new(sheet));

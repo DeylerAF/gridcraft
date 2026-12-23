@@ -77,7 +77,7 @@ fn anchor(cell: &str, width: f32, height: f32) -> Anchor {
 }
 
 fn put(sheet: &mut Sheet, cell: &str, value: Value) {
-    sheet.cells.set(at(cell), Cell { value, formula: None, style: StyleId::DEFAULT, py: None });
+    sheet.cells.set(at(cell), Cell { value, formula: None, style: StyleId::DEFAULT, py: None, rich: None });
 }
 
 fn series(name: &str, categories: &str, values: &str) -> Series {

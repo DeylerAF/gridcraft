@@ -69,8 +69,8 @@ fn an_indent_round_trips_through_the_writer() {
     let three = wb.styles.derive(StyleId::DEFAULT, |s| s.align.indent = 3);
     let deep = wb.styles.derive(StyleId::DEFAULT, |s| s.align.indent = 15);
     let mut sheet = Sheet::new("S");
-    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::text("a"), formula: None, style: three, py: None });
-    sheet.cells.set(CellRef::new(0, 1), Cell { value: Value::text("b"), formula: None, style: deep, py: None });
+    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::text("a"), formula: None, style: three, py: None, rich: None });
+    sheet.cells.set(CellRef::new(0, 1), Cell { value: Value::text("b"), formula: None, style: deep, py: None, rich: None });
     wb.sheets.clear();
     wb.sheets.push(Arc::new(sheet));
     let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();
@@ -106,9 +106,9 @@ fn a_row_default_style_is_written_and_read_back_with_the_cells_that_mask_it() {
     let indented = wb.styles.derive(StyleId::DEFAULT, |s| s.align.indent = 4);
     let mut sheet = Sheet::new("S");
     sheet.rows.insert(1, LineInfo { style: Some(indented), ..Default::default() });
-    sheet.cells.set(CellRef::new(1, 0), Cell { value: Value::text("plain"), formula: None, style: StyleId::DEFAULT, py: None });
-    sheet.cells.set(CellRef::new(1, 1), Cell { value: Value::text("styled"), formula: None, style: indented, py: None });
-    sheet.cells.set(CellRef::new(1, 2), Cell { value: Value::Empty, formula: None, style: StyleId::DEFAULT, py: None });
+    sheet.cells.set(CellRef::new(1, 0), Cell { value: Value::text("plain"), formula: None, style: StyleId::DEFAULT, py: None, rich: None });
+    sheet.cells.set(CellRef::new(1, 1), Cell { value: Value::text("styled"), formula: None, style: indented, py: None, rich: None });
+    sheet.cells.set(CellRef::new(1, 2), Cell { value: Value::Empty, formula: None, style: StyleId::DEFAULT, py: None, rich: None });
     wb.sheets.clear();
     wb.sheets.push(Arc::new(sheet));
     let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();

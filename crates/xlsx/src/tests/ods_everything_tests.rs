@@ -27,7 +27,7 @@ fn at(cell: &str) -> CellRef {
 }
 
 fn put(sheet: &mut Sheet, cell: &str, value: Value, style: StyleId) {
-    sheet.cells.set(at(cell), Cell { value, formula: None, style, py: None });
+    sheet.cells.set(at(cell), Cell { value, formula: None, style, py: None, rich: None });
 }
 
 /// A formula with its value and its style.

@@ -21,7 +21,7 @@ fn at(row: u32, col: u32) -> CellRef {
 }
 
 fn put(sheet: &mut Sheet, row: u32, col: u32, value: Value, style: StyleId) {
-    sheet.cells.set(at(row, col), Cell { value, formula: None, style, py: None });
+    sheet.cells.set(at(row, col), Cell { value, formula: None, style, py: None, rich: None });
 }
 
 fn formula(sheet: &mut Sheet, row: u32, col: u32, text: &str, value: Value) {

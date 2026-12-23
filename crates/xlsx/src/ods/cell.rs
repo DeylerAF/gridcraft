@@ -304,11 +304,11 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
         _ => src.value().map(map_value),
     };
     let mut cell = match cached {
-        Some(value) => Cell { value, formula, style: StyleId::DEFAULT, py: None },
+        Some(value) => Cell { value, formula, style: StyleId::DEFAULT, py: None, rich: None },
         None => {
             cx.counts.unavailable += 1;
             let shown = fallback_text(&text, raw.as_deref(), formula.is_some());
-            Cell { value: Value::Text(Arc::from(shown)), formula, style: StyleId::DEFAULT, py: None }
+            Cell { value: Value::Text(Arc::from(shown)), formula, style: StyleId::DEFAULT, py: None, rich: None }
         }
     };
     let base = cx.styles.id(style_name.as_deref(), cx.wb);

@@ -14,7 +14,7 @@ fn plain_ods() -> Vec<u8> {
     let mut wb = Workbook::new();
     wb.sheets.clear();
     let mut sheet = Sheet::new("Secret");
-    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::text("hidden"), formula: None, style: StyleId::DEFAULT, py: None });
+    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::text("hidden"), formula: None, style: StyleId::DEFAULT, py: None, rich: None });
     wb.sheets.push(Arc::new(sheet));
     write_ods(&wb).expect("the workbook is written")
 }

@@ -28,7 +28,7 @@ fn a_gradient_cell_and_a_gradient_conditional_format_survive_a_save() {
     let mut wb = Workbook::new();
     let cell_style = wb.styles.derive(StyleId::DEFAULT, |s| s.fill = Fill::gradient(cell_gradient.clone()));
     let mut sheet = Sheet::new("Sheet1");
-    sheet.cells.set(at("A1"), Cell { value: Value::Number(1.0), formula: None, style: cell_style, py: None });
+    sheet.cells.set(at("A1"), Cell { value: Value::Number(1.0), formula: None, style: cell_style, py: None, rich: None });
     sheet.cond_formats.push(CondFormat {
         ranges: vec![RangeRef::parse("A2:A3").unwrap()],
         rule: CfRule::Expression { formula: "TRUE".into(), style: Box::new(Style { fill: Fill::gradient(cf_gradient.clone()), ..Style::default() }) },

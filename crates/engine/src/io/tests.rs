@@ -1948,7 +1948,7 @@ fn an_ods_save_returns_the_warnings_of_what_the_file_cannot_hold() {
     // A scientific format is not translated: the value stays, the format is named as lost.
     let scientific = book.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("0.0E+00"));
     let sheet = book.sheet_mut(0).unwrap();
-    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::Number(1500.0), formula: None, style: scientific, py: None });
+    sheet.cells.set(CellRef::new(0, 0), Cell { value: Value::Number(1500.0), formula: None, style: scientific, py: None, rich: None });
     let (bytes, warnings) = save_bytes_report(&book, "book.ods").unwrap();
     assert!(warnings.iter().any(|w| w.contains("number format")), "{warnings:?}");
     let (opened, _) = open_bytes("book.ods", &bytes).unwrap();
@@ -1966,7 +1966,9 @@ fn an_ods_save_keeps_the_spaces_at_the_edges_of_a_text() {
     let mut book = Workbook::new();
     let sheet = book.sheet_mut(0).unwrap();
     for (row, text) in texts.iter().enumerate() {
-        sheet.cells.set(CellRef::new(row as u32, 0), Cell { value: Value::text(*text), formula: None, style: StyleId::DEFAULT, py: None });
+        sheet
+            .cells
+            .set(CellRef::new(row as u32, 0), Cell { value: Value::text(*text), formula: None, style: StyleId::DEFAULT, py: None, rich: None });
     }
     let (bytes, warnings) = save_bytes_report(&book, "book.ods").unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -1995,8 +1997,13 @@ fn encode_workbook_as_ods_reopens_with_its_values() {
 fn an_encrypted_ods_asks_for_its_password_and_opens_with_it() {
     let mut wb = gridcraft_model::Workbook::new();
     let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
-    let cell =
-        gridcraft_model::Cell { value: gridcraft_core::Value::text("hidden"), formula: None, style: gridcraft_model::StyleId::DEFAULT, py: None };
+    let cell = gridcraft_model::Cell {
+        value: gridcraft_core::Value::text("hidden"),
+        formula: None,
+        style: gridcraft_model::StyleId::DEFAULT,
+        py: None,
+        rich: None,
+    };
     sheet.cells.set(gridcraft_core::CellRef::new(0, 0), cell);
     let plain = gridcraft_xlsx::write_ods(&wb).expect("the workbook is written");
     let file = gridcraft_xlsx::testing::encrypt_ods(&plain, "Pass1234");

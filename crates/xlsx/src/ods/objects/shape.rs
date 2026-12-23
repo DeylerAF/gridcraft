@@ -115,8 +115,13 @@ fn line(el: &El, styles: &CellStyles) -> Option<Placed> {
     let flip_h = x2 < x1;
     let flip_v = y2 < y1;
     let line_ends = (!arrow && (head, tail) != ("none", "none")).then(|| (head.to_string(), tail.to_string()));
-    let geometry =
-        (flip_h || flip_v || line_ends.is_some()).then(|| ShapeGeometry { preset: "line".into(), adjust: Vec::new(), flip_h, flip_v, line_ends });
+    let geometry = (flip_h || flip_v || line_ends.is_some()).then(|| ShapeGeometry {
+        preset: "line".into(),
+        flip_h,
+        flip_v,
+        line_ends,
+        ..ShapeGeometry::default()
+    });
     let mut format = ShapeFormat::default();
     outline(&g, &mut format);
     text_format(&g, &styles.drawing(PARAGRAPH, el.attr("draw:text-style-name")), &mut format);

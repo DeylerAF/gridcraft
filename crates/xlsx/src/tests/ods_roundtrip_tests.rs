@@ -33,7 +33,7 @@ fn fixture() -> Workbook {
 
     let mut s1 = Sheet::new("Sheet1");
     let put = |sheet: &mut Sheet, row: u32, col: u32, value: Value, style: StyleId| {
-        sheet.cells.set(at(row, col), gridcraft_model::Cell { value, formula: None, style, py: None });
+        sheet.cells.set(at(row, col), gridcraft_model::Cell { value, formula: None, style, py: None, rich: None });
     };
     for (col, title) in ["Item", "Price", "Qty", "Total"].into_iter().enumerate() {
         put(&mut s1, 0, col as u32, Value::text(title), bold);
