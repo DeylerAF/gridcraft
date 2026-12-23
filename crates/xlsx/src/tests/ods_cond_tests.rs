@@ -1,0 +1,355 @@
+//! Conditional formats of ODS files: every kind of rule written and read back to the same model,
+//! LibreOffice's own spelling read from a fixture, the warnings for what ODS cannot say, and hostile
+//! input (a million ranges, a cyclic style parent, unknown rule names, broken formulas).
+
+use std::sync::Arc;
+
+use gridcraft_core::RangeRef;
+use gridcraft_model::style::DxfStated;
+use gridcraft_model::{
+    Alignment, BorderLine, BorderStyle, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, Fill, Font, HAlign, Sheet, Style, Underline,
+    Workbook,
+};
+
+use super::make_zip;
+use crate::{read_ods, read_xlsx, write_ods, write_ods_report};
+
+const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
+const MANIFEST: &[u8] = br##"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"##;
+const NS: &str = r##"xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0""##;
+
+/// A LibreOffice-saved `calcext:conditional-formats` of a sheet named `Kinds` (blocks picked from a
+/// file LibreOffice wrote from an XLSX with every rule kind; the cell-operator and stop-if-true
+/// pairs are its own separate blocks).
+const LIBREOFFICE_BLOCKS: &str = r##"<calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&gt;5" calcext:base-cell-address="Kinds.A1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.B1:Kinds.B10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="!=5" calcext:base-cell-address="Kinds.B1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.C1:Kinds.C10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&lt;5" calcext:base-cell-address="Kinds.C1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.D1:Kinds.D10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&gt;=5" calcext:base-cell-address="Kinds.D1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.E1:Kinds.E10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&lt;=5" calcext:base-cell-address="Kinds.E1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.F1:Kinds.F10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="=[.$B$1]" calcext:base-cell-address="Kinds.F1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.G1:Kinds.G10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="between(1,10)" calcext:base-cell-address="Kinds.G1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.H1:Kinds.H10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="not-between(1,10)" calcext:base-cell-address="Kinds.H1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.I1:Kinds.I10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="formula-is([.$A2]&gt;3)" calcext:base-cell-address="Kinds.I1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.J1:Kinds.J10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="contains-text(&quot;x&quot;y&quot;)" calcext:base-cell-address="Kinds.J1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.K1:Kinds.K10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="not-contains-text(&quot;zz&quot;)" calcext:base-cell-address="Kinds.K1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.L1:Kinds.L10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="begins-with(&quot;No&quot;)" calcext:base-cell-address="Kinds.L1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.M1:Kinds.M10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="ends-with(&quot;th&quot;)" calcext:base-cell-address="Kinds.M1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.N1:Kinds.N10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="is-error" calcext:base-cell-address="Kinds.N1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.O1:Kinds.O10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="is-no-error" calcext:base-cell-address="Kinds.O1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.P1:Kinds.P10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="duplicate" calcext:base-cell-address="Kinds.P1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.Q1:Kinds.Q10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="unique" calcext:base-cell-address="Kinds.Q1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.R1:Kinds.R10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="top-elements(5)" calcext:base-cell-address="Kinds.R1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.S1:Kinds.S10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="bottom-elements(5)" calcext:base-cell-address="Kinds.S1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.T1:Kinds.T10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="top-percent(10)" calcext:base-cell-address="Kinds.T1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.U1:Kinds.U10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="bottom-percent(10)" calcext:base-cell-address="Kinds.U1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.V1:Kinds.V10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="above-average" calcext:base-cell-address="Kinds.V1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.W1:Kinds.W10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="below-average" calcext:base-cell-address="Kinds.W1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.X1:Kinds.X10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="above-equal-average" calcext:base-cell-address="Kinds.X1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.Y1:Kinds.Y10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="below-equal-average" calcext:base-cell-address="Kinds.Y1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.Z1:Kinds.Z10"><calcext:date-is calcext:style="ConditionalStyle_1" calcext:date="today"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A10"><calcext:date-is calcext:style="ConditionalStyle_1" calcext:date="last-7-days"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.B1:Kinds.B10"><calcext:date-is calcext:style="ConditionalStyle_1" calcext:date="next-month"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.C1:Kinds.C10"><calcext:color-scale><calcext:color-scale-entry calcext:value="0" calcext:type="minimum" calcext:color="#f8696b"/><calcext:color-scale-entry calcext:value="50" calcext:type="percentile" calcext:color="#ffeb84"/><calcext:color-scale-entry calcext:value="0" calcext:type="maximum" calcext:color="#63be7b"/></calcext:color-scale></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.D1:Kinds.D10"><calcext:color-scale><calcext:color-scale-entry calcext:value="0" calcext:type="number" calcext:color="#ffffff"/><calcext:color-scale-entry calcext:value="=[.$A$1]+1" calcext:type="formula" calcext:color="#000000"/></calcext:color-scale></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.E1:Kinds.E10"><calcext:data-bar calcext:min-length="10" calcext:max-length="90" calcext:negative-color="#ff0000" calcext:axis-position="none" calcext:positive-color="#638ec6" calcext:axis-color="#000000"><calcext:formatting-entry calcext:value="0" calcext:type="minimum"/><calcext:formatting-entry calcext:value="0" calcext:type="maximum"/></calcext:data-bar></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.F1:Kinds.F10"><calcext:data-bar calcext:gradient="false" calcext:show-value="false" calcext:min-length="10" calcext:max-length="90" calcext:negative-color="#ff0000" calcext:axis-position="none" calcext:positive-color="#ff0000" calcext:axis-color="#000000"><calcext:formatting-entry calcext:value="1" calcext:type="number"/><calcext:formatting-entry calcext:value="0" calcext:type="maximum"/></calcext:data-bar></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.G1:Kinds.G10"><calcext:icon-set calcext:icon-set-type="3Arrows"><calcext:formatting-entry calcext:value="0" calcext:type="percent"/><calcext:formatting-entry calcext:value="33" calcext:type="percent"/><calcext:formatting-entry calcext:value="67" calcext:type="percent"/></calcext:icon-set></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.H1:Kinds.H10"><calcext:icon-set calcext:icon-set-type="4TrafficLights"><calcext:formatting-entry calcext:show-value="false" calcext:value="0" calcext:type="percent"/><calcext:formatting-entry calcext:value="25" calcext:type="percent"/><calcext:formatting-entry calcext:value="50" calcext:type="percent"/><calcext:formatting-entry calcext:value="75" calcext:type="percent"/></calcext:icon-set></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.I1:Kinds.I10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&gt;3" calcext:base-cell-address="Kinds.I1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.I1:Kinds.I10"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&lt;8" calcext:base-cell-address="Kinds.I1"/></calcext:conditional-format><calcext:conditional-format calcext:target-range-address="Kinds.B2:Kinds.B10 Kinds.D2:Kinds.D2"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="formula-is([.B2]&gt;1)" calcext:base-cell-address="Kinds.B2"/></calcext:conditional-format></calcext:conditional-formats>"##;
+
+/// The two named styles LibreOffice wrote for those blocks, in `styles.xml`.
+const LIBREOFFICE_STYLES: &str = r##"<style:style style:name="ConditionalStyle_5f_1" style:display-name="ConditionalStyle_1" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#ffc7ce"/><style:text-properties fo:font-weight="bold" style:font-weight-asian="bold" style:font-weight-complex="bold"/></style:style>"##;
+
+fn rr(text: &str) -> RangeRef {
+    RangeRef::parse(text).expect("a range")
+}
+
+fn red() -> Style {
+    Style { font: Font { bold: true, ..Font::default() }, fill: Fill::solid(Color::Rgb(0xFFC7CE)), ..Style::default() }
+}
+
+fn format(ranges: &[&str], rule: CfRule, stop_if_true: bool) -> CondFormat {
+    CondFormat { ranges: ranges.iter().map(|r| rr(r)).collect(), rule, priority: 0, stop_if_true }
+}
+
+/// The formats with priorities 1, 2, ... in the order given, as a sheet holds them.
+fn numbered(mut formats: Vec<CondFormat>) -> Vec<CondFormat> {
+    for (i, format) in formats.iter_mut().enumerate() {
+        format.priority = u32::try_from(i + 1).expect("a small count");
+    }
+    formats
+}
+
+fn workbook(formats: Vec<CondFormat>) -> Workbook {
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let mut sheet = Sheet::new("Kinds");
+    sheet.cond_formats = formats;
+    wb.sheets.push(Arc::new(sheet));
+    wb
+}
+
+/// One format of each rule kind, the stop-if-true pair and the two-range expression among them.
+fn every_kind() -> Vec<CondFormat> {
+    let cell = |op, a: &str, b: Option<&str>| CfRule::CellIs { op, a: a.into(), b: b.map(str::to_string), style: Box::new(red()) };
+    let top = |bottom, percent, rank| CfRule::Top10 { bottom, percent, rank, style: Box::new(red()) };
+    let average = |below, equal| CfRule::AboveAverage { below, equal, std_dev: 0, style: Box::new(red()) };
+    let period = |p: &str| CfRule::TimePeriod { period: p.into(), style: Box::new(red()) };
+    let text = |text: &str| text.to_string();
+    numbered(vec![
+        format(&["A1:A10"], cell(CfOperator::Greater, "5", None), false),
+        format(&["B1:B10"], cell(CfOperator::NotEqual, "5", None), false),
+        format(&["C1:C10"], cell(CfOperator::Less, "5", None), false),
+        format(&["D1:D10"], cell(CfOperator::GreaterOrEqual, "5", None), false),
+        format(&["E1:E10"], cell(CfOperator::LessOrEqual, "5", None), false),
+        format(&["F1:F10"], cell(CfOperator::Equal, "$B$1", None), false),
+        format(&["G1:G10"], cell(CfOperator::Between, "1", Some("10")), false),
+        format(&["H1:H10"], cell(CfOperator::NotBetween, "1", Some("10")), false),
+        format(&["I1:I10"], CfRule::Expression { formula: "$A2>3".into(), style: Box::new(red()) }, false),
+        format(&["J1:J10"], CfRule::ContainsText { text: text("x\"y"), style: Box::new(red()) }, false),
+        format(&["K1:K10"], CfRule::NotContainsText { text: text("zz"), style: Box::new(red()) }, false),
+        format(&["L1:L10"], CfRule::BeginsWith { text: text("No"), style: Box::new(red()) }, false),
+        format(&["M1:M10"], CfRule::EndsWith { text: text("th"), style: Box::new(red()) }, false),
+        format(&["N1:N10"], CfRule::Errors { style: Box::new(red()) }, false),
+        format(&["O1:O10"], CfRule::NoErrors { style: Box::new(red()) }, false),
+        format(&["P1:P10"], CfRule::Duplicate { style: Box::new(red()) }, false),
+        format(&["Q1:Q10"], CfRule::Unique { style: Box::new(red()) }, false),
+        format(&["R1:R10"], top(false, false, 5), false),
+        format(&["S1:S10"], top(true, false, 5), false),
+        format(&["T1:T10"], top(false, true, 10), false),
+        format(&["U1:U10"], top(true, true, 10), false),
+        format(&["V1:V10"], average(false, false), false),
+        format(&["W1:W10"], average(true, false), false),
+        format(&["X1:X10"], average(false, true), false),
+        format(&["Y1:Y10"], average(true, true), false),
+        format(&["Z1:Z10"], period("today"), false),
+        format(&["A1:A10"], period("last7Days"), false),
+        format(&["B1:B10"], period("nextMonth"), false),
+        format(
+            &["C1:C10"],
+            CfRule::ColorScale {
+                stops: vec![
+                    (CfValueKind::Min, Color::Rgb(0xF8696B)),
+                    (CfValueKind::Percentile(50.0), Color::Rgb(0xFFEB84)),
+                    (CfValueKind::Max, Color::Rgb(0x63BE7B)),
+                ],
+            },
+            false,
+        ),
+        format(
+            &["D1:D10"],
+            CfRule::ColorScale {
+                stops: vec![(CfValueKind::Number(0.0), Color::Rgb(0xFFFFFF)), (CfValueKind::Formula("$A$1+1".into()), Color::Rgb(0x000000))],
+            },
+            false,
+        ),
+        format(
+            &["E1:E10"],
+            CfRule::DataBar { min: CfValueKind::Min, max: CfValueKind::Max, color: Color::Rgb(0x638EC6), gradient: true, show_value: true },
+            false,
+        ),
+        format(
+            &["F1:F10"],
+            CfRule::DataBar { min: CfValueKind::Number(1.0), max: CfValueKind::Max, color: Color::Rgb(0xFF0000), gradient: false, show_value: false },
+            false,
+        ),
+        format(
+            &["G1:G10"],
+            CfRule::IconSet {
+                set: "3Arrows".into(),
+                thresholds: vec![CfValueKind::Percent(0.0), CfValueKind::Percent(33.0), CfValueKind::Percent(67.0)],
+                reverse: false,
+                show_value: true,
+            },
+            false,
+        ),
+        format(
+            &["H1:H10"],
+            CfRule::IconSet {
+                set: "4TrafficLights".into(),
+                thresholds: vec![CfValueKind::Percent(0.0), CfValueKind::Percent(25.0), CfValueKind::Percent(50.0), CfValueKind::Percent(75.0)],
+                reverse: false,
+                show_value: false,
+            },
+            false,
+        ),
+        format(&["I1:I10"], cell(CfOperator::Greater, "3", None), true),
+        format(&["I1:I10"], cell(CfOperator::Less, "8", None), false),
+        format(&["B2:B10", "D2:D2"], CfRule::Expression { formula: "B2>1".into(), style: Box::new(red()) }, false),
+    ])
+}
+
+/// An ODS package whose one sheet `Kinds` holds `sheet` and whose styles are `styles`.
+fn package(sheet: &str, styles: &str) -> Vec<u8> {
+    let content = format!(
+        r##"<?xml version="1.0"?><office:document-content {NS}><office:body><office:spreadsheet><table:table table:name="Kinds">{sheet}</table:table></office:spreadsheet></office:body></office:document-content>"##
+    );
+    let styles = format!(r##"<?xml version="1.0"?><office:document-styles {NS}><office:styles>{styles}</office:styles></office:document-styles>"##);
+    make_zip(&[("mimetype", MIME), ("META-INF/manifest.xml", MANIFEST), ("content.xml", content.as_bytes()), ("styles.xml", styles.as_bytes())])
+}
+
+/// The warnings of a read, and the conditional formats read.
+fn read(bytes: &[u8]) -> (Vec<CondFormat>, Vec<String>) {
+    let (wb, report) = read_ods(bytes).expect("a readable file");
+    (wb.sheets[0].cond_formats.clone(), report.warnings)
+}
+
+/// One conditional format whose target names `count` ranges, one cell each: a token of three bytes,
+/// so the attribute passes the size limit up to about 349,000 ranges.
+fn many_ranges(count: usize) -> String {
+    let targets = vec!["A1"; count].join(" ");
+    format!(
+        r##"<calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="{targets}"><calcext:condition calcext:apply-style-name="ConditionalStyle_1" calcext:value="&gt;5" calcext:base-cell-address="Kinds.A1"/></calcext:conditional-format></calcext:conditional-formats>"##
+    )
+}
+
+#[test]
+fn every_kind_of_rule_reads_back_as_it_was_written() {
+    let formats = every_kind();
+    let (bytes, warnings) = write_ods_report(&workbook(formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    let (back, _) = read(&bytes);
+    assert_eq!(back.len(), formats.len(), "{back:#?}");
+    for (got, want) in back.iter().zip(&formats) {
+        assert_eq!(got, want);
+    }
+}
+
+#[test]
+fn a_style_keeps_what_the_rule_states_and_nothing_else() {
+    let styled = Style {
+        font: Font { italic: true, strike: true, underline: Underline::Single, size: 14.0, color: Color::Rgb(0x123456), ..Font::default() },
+        fill: Fill::solid(Color::Rgb(0xABCDEF)),
+        borders: Borders { top: BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0) }, ..Borders::default() },
+        align: Alignment { h: HAlign::Center, wrap: true, ..Alignment::default() },
+        ..Style::default()
+    };
+    // A bold the file states off: the default, which a conditional style must still carry.
+    let stated_off = Style { dxf_stated: DxfStated { bold: true, ..DxfStated::default() }, ..Style::default() };
+    let formats = numbered(vec![
+        format(&["A1:A3"], CfRule::Errors { style: Box::new(styled) }, false),
+        format(&["B1:B3"], CfRule::Errors { style: Box::new(stated_off) }, false),
+    ]);
+    let (bytes, _) = write_ods_report(&workbook(formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+    let (back, _) = read(&bytes);
+    assert_eq!(back, formats);
+}
+
+#[test]
+fn a_block_of_conditions_stops_at_its_first_match_and_is_one_block() {
+    let formats = numbered(vec![
+        format(&["A1:A10"], CfRule::Errors { style: Box::new(red()) }, true),
+        format(&["A1:A10"], CfRule::Duplicate { style: Box::new(red()) }, true),
+        format(&["A1:A10"], CfRule::Unique { style: Box::new(red()) }, false),
+    ]);
+    let (bytes, _) = write_ods_report(&workbook(formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+    let (back, _) = read(&bytes);
+    assert_eq!(back, formats);
+}
+
+#[test]
+fn what_ods_cannot_say_is_left_out_and_named_once() {
+    let formats = numbered(vec![
+        format(&["A1:A10"], CfRule::Blanks { style: Box::new(red()) }, false),
+        format(&["B1:B10"], CfRule::AboveAverage { below: false, equal: false, std_dev: 1, style: Box::new(red()) }, false),
+        format(
+            &["C1:C10"],
+            CfRule::IconSet { set: "3Arrows".into(), thresholds: vec![CfValueKind::Percent(0.0)], reverse: true, show_value: true },
+            false,
+        ),
+        format(&["D1:D10"], CfRule::TimePeriod { period: "fortnight".into(), style: Box::new(red()) }, false),
+        format(&["E1:E10"], CfRule::Errors { style: Box::new(red()) }, true),
+        format(&["F1:F10"], CfRule::Expression { formula: "A1+".into(), style: Box::new(red()) }, false),
+        format(&["G1:G10"], CfRule::Errors { style: Box::new(red()) }, false),
+    ]);
+    let (bytes, warnings) = write_ods_report(&workbook(formats), &|_, _| String::new()).expect("a writable workbook");
+    let line = warnings.iter().find(|w| w.starts_with("not written to the file")).expect("a warning naming the losses");
+    for kind in [
+        "blank-cell rules",
+        "averages with a standard deviation",
+        "icon sets in reverse order",
+        "date periods ODS cannot state",
+        "stop-if-true rules",
+        "conditional formulas ODS cannot state",
+    ] {
+        assert_eq!(line.matches(kind).count(), 1, "{kind} in {line}");
+    }
+    let (back, _) = read(&bytes);
+    let kinds: Vec<&CfRule> = back.iter().map(|f| &f.rule).collect();
+    assert_eq!(back.len(), 3, "the reversed icon set and the two plain error rules are written: {back:#?}");
+    assert!(
+        matches!(kinds[0], CfRule::IconSet { reverse: false, .. })
+            && matches!(kinds[1], CfRule::Errors { .. })
+            && matches!(kinds[2], CfRule::Errors { .. }),
+        "{kinds:#?}"
+    );
+}
+
+/// LibreOffice's conversion of the XLSX that `every_kind` writes, read here, gives the rules the XLSX
+/// reader gives. The one difference is the stop flags: LibreOffice writes one block per rule, so no
+/// rule stops at a match.
+#[test]
+fn libreoffice_conversion_of_an_xlsx_reads_as_the_xlsx_reader_reads_it() {
+    let xlsx = crate::write_xlsx(&workbook(every_kind())).expect("a writable workbook");
+    let (from_xlsx, _) = read_xlsx(&xlsx).expect("a readable XLSX");
+    let (from_ods, warnings) = read(&package(LIBREOFFICE_BLOCKS, LIBREOFFICE_STYLES));
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    let expected = &from_xlsx.sheets[0].cond_formats;
+    assert_eq!(from_ods.len(), expected.len(), "{from_ods:#?}");
+    for (got, want) in from_ods.iter().zip(expected) {
+        assert_eq!(got.ranges, want.ranges, "{got:#?}");
+        assert_eq!(got.priority, want.priority, "{got:#?}");
+        assert_eq!(got.rule, want.rule, "{got:#?}");
+        assert!(!got.stop_if_true, "LibreOffice keeps one rule per block: {got:#?}");
+    }
+}
+
+#[test]
+fn a_million_ranges_in_one_attribute_are_refused_by_its_size() {
+    let sheet = many_ranges(1_000_000);
+    let Err(err) = read_ods(&package(&sheet, "")) else { panic!("the attribute limit refuses it") };
+    assert!(matches!(err, crate::IoError::TooLarge(_)), "the size limit names it: {err:?}");
+}
+
+#[test]
+fn many_ranges_keep_their_first_1024_and_count_the_rest() {
+    let (formats, warnings) = read(&package(&many_ranges(300_000), ""));
+    assert_eq!(formats.len(), 1);
+    assert_eq!(formats[0].ranges.len(), 1024);
+    assert!(warnings.iter().any(|w| w.contains("298976 conditional formats")), "{warnings:#?}");
+}
+
+#[test]
+fn a_cyclic_style_parent_reads_without_looping() {
+    let styles = r##"<style:style style:name="Loop1" style:family="table-cell" style:parent-style-name="Loop2" style:display-name="Loop1"/><style:style style:name="Loop2" style:family="table-cell" style:parent-style-name="Loop1" style:display-name="Loop2"/>"##;
+    let sheet = r##"<calcext:conditional-formats><calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3"><calcext:condition calcext:value="is-error" calcext:apply-style-name="Loop1" calcext:base-cell-address="Kinds.A1"/></calcext:conditional-format></calcext:conditional-formats>"##;
+    let (formats, _) = read(&package(sheet, styles));
+    assert_eq!(formats.len(), 1);
+    assert_eq!(formats[0].rule.style(), Some(&Style::default()));
+}
+
+#[test]
+fn unknown_rule_names_are_left_out_and_counted() {
+    let condition = |value: &str| format!(r##"<calcext:condition calcext:value="{value}" calcext:apply-style-name=""/>"##);
+    let body: String = ["bogus(1)", "fancy", "between(1)", "top-elements(x)"]
+        .iter()
+        .map(|v| {
+            format!(r##"<calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3">{}</calcext:conditional-format>"##, condition(v))
+        })
+        .collect();
+    let sheet = format!(
+        r##"<calcext:conditional-formats>{body}<calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3"><calcext:weird/></calcext:conditional-format></calcext:conditional-formats>"##
+    );
+    let (formats, warnings) = read(&package(&sheet, ""));
+    assert!(formats.is_empty(), "{formats:#?}");
+    assert!(warnings.iter().any(|w| w.contains("5 conditional formats")), "{warnings:#?}");
+}
+
+#[test]
+fn broken_formulas_are_left_out_and_counted() {
+    let sheet = r##"<calcext:conditional-formats>
+        <calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3"><calcext:condition calcext:value="=[.$A$1+" calcext:apply-style-name=""/></calcext:conditional-format>
+        <calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3"><calcext:condition calcext:value="formula-is([.$A2]&gt;)" calcext:apply-style-name=""/></calcext:conditional-format>
+        <calcext:conditional-format calcext:target-range-address="Kinds.A1:Kinds.A3"><calcext:condition calcext:value="between(1,[.$A$1)" calcext:apply-style-name=""/></calcext:conditional-format>
+        </calcext:conditional-formats>"##;
+    let (formats, warnings) = read(&package(sheet, ""));
+    assert!(formats.is_empty(), "{formats:#?}");
+    assert!(warnings.iter().any(|w| w.contains("3 conditional formats")), "{warnings:#?}");
+}
+
+/// Needs `soffice` and the environment variables GRIDCRAFT_ODS_SCRATCH (a folder for the files) and
+/// GRIDCRAFT_ODS_PROFILE (LibreOffice's profile). Without them the test says so and passes.
+#[test]
+fn libreoffice_reads_the_conditional_formats_of_a_written_ods() {
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to run the LibreOffice conditional format test");
+        return;
+    };
+    let Some(profile) = std::env::var_os("GRIDCRAFT_ODS_PROFILE").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_PROFILE to run the LibreOffice conditional format test");
+        return;
+    };
+    let _lock = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::create_dir_all(&scratch).expect("a scratch folder");
+    let ods = scratch.join("conditional.ods");
+    std::fs::write(&ods, write_ods(&workbook(every_kind())).expect("a writable workbook")).expect("the ODS file");
+    let status = std::process::Command::new("soffice")
+        .arg(format!("-env:UserInstallation=file://{}", profile.display()))
+        .args(["--headless", "--convert-to", "xlsx", "--outdir"])
+        .arg(&scratch)
+        .arg(&ods)
+        .status();
+    if !status.is_ok_and(|s| s.success()) {
+        eprintln!("skipped: soffice could not convert the file");
+        return;
+    }
+    let bytes = std::fs::read(scratch.join("conditional.xlsx")).expect("LibreOffice's XLSX");
+    let (wb, _) = read_xlsx(&bytes).expect("a readable XLSX");
+    assert!(!wb.sheets[0].cond_formats.is_empty(), "LibreOffice shows the conditional formats");
+}
