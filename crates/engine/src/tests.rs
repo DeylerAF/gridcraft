@@ -11291,6 +11291,60 @@ fn a_path_gradient_copies_its_first_colour_out_to_the_inner_rectangle() {
     assert!(html.contains("background:radial-gradient(ellipse farthest-side at 50% 50%,#FF0000 50%,#0000FF 100%);"), "{html}");
 }
 
+/// A path gradient whose inner rectangle spans the width is copied from the middle out, as print draws
+/// it: the first colour on the middle line and the last at the top and bottom edges.
+#[test]
+fn a_path_gradient_across_the_width_is_copied_from_the_middle_out() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "path"})).unwrap();
+    let insets = json!({"left": 0, "right": 0, "top": 0.5, "bottom": 0.5});
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": insets})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    assert!(html.contains("background:#FF0000;background:linear-gradient(180deg,#0000FF 0%,#FF0000 50%,#0000FF 100%);"), "{html}");
+}
+
+/// A path gradient that CSS cannot copy where print's colours differ is copied as its solid colour alone.
+/// Here print's top edge is blue, and the nearest CSS radial there is still red.
+#[test]
+fn a_path_gradient_css_cannot_copy_faithfully_is_copied_as_its_solid_colour() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "path"})).unwrap();
+    let insets = json!({"left": 0.2, "right": 0.2, "top": 0.1, "bottom": 0.6});
+    s.execute("home.fillGradient", json!({"range": "A1", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": insets})).unwrap();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    assert!(html.contains("background:#FF0000;") && !html.contains("gradient"), "{html}");
+}
+
+/// A session whose A1 holds a gradient with an automatic first stop. A file can hold one, while the
+/// commands refuse it, so the test writes the style with the model.
+fn session_with_an_automatic_first_stop() -> Session {
+    let mut s = s();
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let gradient = gridcraft_model::style::GradientFill::new(
+        gridcraft_model::style::GradientKind::linear(0.0),
+        vec![
+            gridcraft_model::style::GradientStop::new(0.0, gridcraft_model::Color::Auto),
+            gridcraft_model::style::GradientStop::new(1.0, gridcraft_model::Color::Rgb(0x0000FF)),
+        ],
+    );
+    let style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.fill = gridcraft_model::Fill::gradient(gradient.clone()));
+    wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), style);
+    s
+}
+
+/// An automatic first stop is the window's white, and a copy shows it so: the copy has no solid colour
+/// of its own, and its gradient starts white, as print and the grid draw it.
+#[test]
+fn an_automatic_first_stop_copies_as_the_window_white() {
+    let mut s = session_with_an_automatic_first_stop();
+    let copied = s.execute("edit.copy", json!({"range": "A1", "html": true})).unwrap();
+    let html = copied["html"].as_str().expect("HTML copy");
+    assert!(html.contains("background:linear-gradient(90deg,#FFFFFF 0%,#0000FF 100%);"), "{html}");
+}
+
 #[test]
 fn get_data_without_a_file_asks_for_one_with_the_import_options() {
     let mut s = Session::new();

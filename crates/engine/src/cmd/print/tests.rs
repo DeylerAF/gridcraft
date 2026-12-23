@@ -2463,6 +2463,36 @@ fn a_gradient_fill_prints_as_strips_or_a_grid_clipped_to_its_cell() {
     assert!(colours.iter().any(|c| c[0] < 0.1 && c[2] > 0.9), "blue at the end of the first cell");
 }
 
+/// An automatic first stop prints from the window's white, as the copy and the grid show it. Print used to
+/// leave that stop out and paint the cell in the colour of the others.
+#[test]
+fn a_gradient_with_an_automatic_first_stop_prints_from_white() {
+    let mut s = s();
+    let doc = s.doc_mut().unwrap();
+    let wb = std::sync::Arc::make_mut(&mut doc.wb);
+    let gradient = gridcraft_model::style::GradientFill::new(
+        gridcraft_model::style::GradientKind::linear(0.0),
+        vec![
+            gridcraft_model::style::GradientStop::new(0.0, gridcraft_model::Color::Auto),
+            gridcraft_model::style::GradientStop::new(1.0, gridcraft_model::Color::Rgb(0x0000FF)),
+        ],
+    );
+    let style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.fill = gridcraft_model::Fill::gradient(gradient.clone()));
+    wb.sheet_mut(0).unwrap().set_style(gridcraft_core::CellRef::new(0, 0), style);
+    let pages = pdf_pages(&mut s);
+    let colours: Vec<[f64; 3]> = pages[0]
+        .lines()
+        .filter_map(|l| l.strip_suffix(" rg"))
+        .filter_map(|l| {
+            let v: Vec<f64> = l.split(' ').filter_map(|t| t.parse().ok()).collect();
+            (v.len() == 3).then(|| [v[0], v[1], v[2]])
+        })
+        .collect();
+    let first = colours.first().expect("a colour before the first strip");
+    assert!(first.iter().all(|c| *c > 0.9), "first strip {first:?}");
+    assert!(colours.iter().any(|c| c[0] < 0.1 && c[2] > 0.9), "blue at the end of the cell");
+}
+
 /// A gradient in a conditional format prints as a cell's gradient does, before a save and after one.
 #[test]
 fn a_conditional_gradient_prints_as_a_cell_gradient_before_and_after_a_save() {
