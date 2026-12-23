@@ -631,3 +631,19 @@ fn latin_letters_in_shaped_arabic_under_synthetic_bold_are_not_stroked() {
     assert_eq!(letters.0, 0.0, "the letters are drawn in the standard bold, not stroked on top of it: {drawn:?}");
     assert!(drawn.iter().any(|(m, _)| *m == 2.0), "the Arabic glyphs keep the synthetic bold: {drawn:?}");
 }
+
+#[test]
+fn the_widths_of_a_program_are_written_once_however_many_aliases_it_has() {
+    // 200 glyphs are drawn, and 200 more characters draw one of them as an alias each.
+    let base: Vec<(char, u16)> = (0..200u32).map(|i| (char::from_u32(0x100 + i).expect("a letter"), 500 + i as u16)).collect();
+    let shared: Vec<(char, char)> = (0..200u32).map(|i| (char::from_u32(0x400 + i).expect("a letter"), '\u{100}')).collect();
+    let spec = Spec { chars: &base, upem: 1000, fs_type: 0, outlines: true, self_composite: false };
+    let face = register(build_font_sharing(&spec, &shared));
+    let drawn: String = base.iter().map(|(c, _)| *c).chain(shared.iter().map(|(c, _)| *c)).collect();
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, &drawn);
+    let text = text_of(doc);
+    // Each alias is a font of its own; the 200 glyph widths belong to the program and are written once.
+    assert_eq!(text.matches("1 [500 501 502").count(), 1, "the widths are written once, not once per font");
+    assert!(text.len() < 200 * 1024, "{} bytes", text.len());
+}

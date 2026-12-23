@@ -133,14 +133,15 @@ fn write_type0(po: &ProgramObjects, type0: u32, cid_font: u32, to_unicode: u32, 
             "<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [{cid_font} 0 R] /ToUnicode {to_unicode} 0 R >>"
         ),
     )?;
+    // The widths are the program's own object, shared by every font over it (one per alias, too).
     let cid_dict = if po.truetype {
         format!(
-            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{}] /CIDToGIDMap /Identity >>",
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W {} 0 R /CIDToGIDMap /Identity >>",
             po.descriptor, po.widths
         )
     } else {
         format!(
-            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W [{}] >>",
+            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{name} /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor {} 0 R /DW 1000 /W {} 0 R >>",
             po.descriptor, po.widths
         )
     };
@@ -154,7 +155,8 @@ struct ProgramObjects {
     truetype: bool,
     descriptor: u32,
     to_unicode: u32,
-    widths: String,
+    /// The object of the program's `/W` array (the advance of each of its glyphs).
+    widths: u32,
 }
 
 /// Subsets one font program to the glyphs drawn from it and writes its objects.
@@ -182,7 +184,8 @@ fn write_program(program: usize, uses: &ProgramUse, next: &mut u32, out: &mut cr
     let file = *next;
     let descriptor = *next + 1;
     let to_unicode = *next + 2;
-    *next += 3;
+    let widths = *next + 3;
+    *next += 4;
     let tag = subset_tag(program);
     let name = format!("{tag}+{}", snap.name);
     let entries = if truetype { format!("/Length1 {}", subset.len()) } else { "/Subtype /OpenType".to_string() };
@@ -191,7 +194,8 @@ fn write_program(program: usize, uses: &ProgramUse, next: &mut u32, out: &mut cr
     out.object(descriptor, &descriptor_dict(&name, &snap.metrics, file_key, file))?;
     let pairs: Vec<(usize, char)> = uses.glyphs.iter().enumerate().map(|(i, (_, _, c))| (i + 1, *c)).collect();
     out.stream(to_unicode, "", to_unicode_cmap(&pairs).as_bytes())?;
-    let widths = format!("1 [{}]", uses.glyphs.iter().map(|(_, w, _)| w.to_string()).collect::<Vec<_>>().join(" "));
+    let advances = uses.glyphs.iter().map(|(_, w, _)| w.to_string()).collect::<Vec<_>>().join(" ");
+    out.object(widths, &format!("[1 [{advances}]]"))?;
     Ok(ProgramObjects { name, truetype, descriptor, to_unicode, widths })
 }
 
