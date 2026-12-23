@@ -17,6 +17,7 @@ mod text;
 mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::{CellRef, Value};
@@ -46,6 +47,8 @@ pub(super) struct Ctx<'a> {
     cell_validation: BTreeMap<CellRef, String>,
     /// The package parts of the pictures, charts and shapes.
     parts: objects::Parts,
+    /// The `draw:z-index` of each object of the sheet being written (see `objects::ZOrder`).
+    z_order: Arc<objects::ZOrder>,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -82,6 +85,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         validations_written: BTreeSet::new(),
         cell_validation: BTreeMap::new(),
         parts: objects::Parts::default(),
+        z_order: Arc::default(),
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);

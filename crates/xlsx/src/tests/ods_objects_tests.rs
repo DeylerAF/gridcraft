@@ -733,3 +733,26 @@ fn the_stacking_order_of_objects_is_written_and_read_back() {
     let (back, _) = read_ods(&bytes).expect("reads back");
     assert_eq!(texts(back.sheets[0].as_ref()), ["back", "front"], "the order the file gives is the order the save had");
 }
+
+/// Objects anchored in several cells share one stacking order: each keeps its place in the sheet's order
+/// whatever cell it is in, so a save writes and reads back the same order.
+#[test]
+fn objects_in_several_cells_keep_one_stacking_order() {
+    let mut s = Sheet::new("Sheet1");
+    s.set_stacking(vec![3, 1, 2]);
+    s.shapes.push(shape(1, ShapeKind::Rectangle, "A1", Color::rgb(0xF2, 0xC1, 0x2E), "one"));
+    s.shapes.push(shape(2, ShapeKind::Rectangle, "C3", Color::rgb(0x2E, 0x86, 0xC1), "two"));
+    s.shapes.push(shape(3, ShapeKind::Rectangle, "E5", Color::rgb(0x2E, 0x86, 0xC1), "three"));
+    let texts = |sheet: &Sheet| -> Vec<String> {
+        sheet
+            .stacked()
+            .into_iter()
+            .filter(|(o, _)| o.kind == gridcraft_model::ObjKind::Shape)
+            .map(|(_, at)| sheet.shapes[at].text.to_string())
+            .collect()
+    };
+    assert_eq!(texts(&s), ["three", "one", "two"]);
+    let bytes = write_ods(&workbook(vec![s])).expect("written");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    assert_eq!(texts(back.sheets[0].as_ref()), ["three", "one", "two"], "the same order after a save");
+}

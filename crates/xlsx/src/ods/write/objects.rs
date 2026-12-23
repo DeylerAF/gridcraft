@@ -2,7 +2,7 @@
 //! to, and the package parts the frames point to. The reader of the parent module reads each frame
 //! back to the same object, and a kind the file does not hold is left out, with a warning.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
@@ -39,6 +39,27 @@ pub(super) fn anchors(sheet: &Sheet) -> Vec<CellRef> {
     images.chain(sheet.charts.iter().map(|c| c.anchor.cell)).chain(sheet.shapes.iter().map(|s| s.anchor.cell)).collect()
 }
 
+/// The `draw:z-index` of each object of a sheet: its place in the sheet's order, back to front. It is
+/// built once per sheet, since a lookup per object would walk the whole order again.
+#[derive(Default)]
+pub(super) struct ZOrder(HashMap<(ObjKind, u32), usize>);
+
+impl ZOrder {
+    pub(super) fn of(sheet: &Sheet) -> ZOrder {
+        let mut places = HashMap::new();
+        for (at, (o, _)) in sheet.stacked().iter().enumerate() {
+            // The first place wins, as the first object of a kind and id is the one a lookup finds.
+            places.entry((o.kind, o.id)).or_insert(at);
+        }
+        ZOrder(places)
+    }
+
+    /// The place of the object `kind` `id`; 0 for an object the order does not hold.
+    fn get(&self, kind: ObjKind, id: u32) -> usize {
+        self.0.get(&(kind, id)).copied().unwrap_or(0)
+    }
+}
+
 /// The frames of the objects anchored in cell `addr`, in the order the sheet holds them.
 pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
     let here = sheet.images.iter().any(|i| i.anchor.cell == addr)
@@ -48,8 +69,8 @@ pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
         return String::new();
     }
     // Each object keeps its place in the sheet's order, back to front, as its `draw:z-index`.
-    let stacked = sheet.stacked();
-    let z = |kind: ObjKind, id: u32| stacked.iter().position(|(o, _)| o.kind == kind && o.id == id).unwrap_or(0);
+    let order = Arc::clone(&ctx.z_order);
+    let z = |kind: ObjKind, id: u32| order.get(kind, id);
     let mut out = String::new();
     for image in sheet.images.iter().filter(|i| i.anchor.cell == addr) {
         out.push_str(&with_z_index(picture(ctx, image), z(ObjKind::Image, image.id)));

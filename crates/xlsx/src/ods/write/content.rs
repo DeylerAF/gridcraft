@@ -2,6 +2,7 @@
 //! formulas, notes and links, merged ranges, protection, and the names that belong to a sheet.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, Value};
@@ -61,6 +62,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let names = named_expressions(ctx, wb, |n| n.scope == Some(index));
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
+    ctx.z_order = Arc::new(objects::ZOrder::of(sheet));
     let rows = placed_rows(ctx, sheet);
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
