@@ -367,12 +367,14 @@ fn table_offset(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
     Some(u32::from_be_bytes([off[0], off[1], off[2], off[3]]) as usize)
 }
 
-/// Draws one character of a face into a new document and writes it: nothing may panic or hang.
+/// Draws one character of a face into a new document and writes it: a face that is refused is not
+/// drawn, and a registered one must write as a PDF (nothing may panic or hang).
 fn draw_and_write(bytes: Vec<u8>, c: char) {
     let Ok(face) = register_face(Arc::from(bytes), 0) else { return };
     let mut doc = PdfDoc::new();
     doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, &c.to_string());
-    let _ = doc.finish();
+    let pdf = doc.finish().expect("a registered face writes, or its glyph falls back to the standard font");
+    assert!(pdf.starts_with(b"%PDF-"), "a PDF");
 }
 
 #[test]
@@ -393,4 +395,49 @@ fn hostile_font_bytes_are_refused_or_bounded_and_never_panic() {
     let at = table_offset(&short, b"maxp").expect("the test font has maxp");
     short[at + 4..at + 6].copy_from_slice(&be16(1));
     draw_and_write(short, 'B');
+}
+
+/// The `Tm` line of a text written to a PDF, and its skew (the third entry of its matrix).
+fn text_skew(text: &str) -> f32 {
+    let tm = text.lines().find(|line| line.ends_with(" Tm")).expect("the text is positioned with Tm");
+    tm.split_whitespace().nth(2).and_then(|v| v.parse().ok()).expect("the matrix has a skew entry")
+}
+
+#[test]
+fn a_large_face_maps_every_character_to_unicode_in_chunks() {
+    // 150 characters from U+0100: the ToUnicode map is written in chunks of 100 entries.
+    let chars: Vec<(char, u16)> = (0..150u32).map(|i| (char::from_u32(0x100 + i).expect("a letter"), 500)).collect();
+    let face = register(font_bytes(&chars));
+    let text: String = chars.iter().map(|(c, _)| *c).collect();
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, &text);
+    let pdf = text_of(doc);
+    assert!(pdf.contains("100 beginbfchar\n") && pdf.contains("50 beginbfchar\n"), "two chunks of 100 and 50 entries");
+    assert!(pdf.contains("<0065> <0164>"), "CID 101 copies as U+0164");
+    assert!(pdf.contains("<0096> <0195>"), "the last CID copies as U+0195");
+}
+
+#[test]
+fn cids_past_255_are_two_bytes_each() {
+    let chars: Vec<(char, u16)> = (0..300u32).map(|i| (char::from_u32(0x100 + i).expect("a letter"), 500)).collect();
+    let face = register(font_bytes(&chars));
+    let text: String = chars.iter().map(|(c, _)| *c).collect();
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, &text);
+    let pdf = text_of(doc);
+    assert!(pdf.contains("<0100> <01FF>"), "CID 256 copies as U+01FF");
+    assert!(pdf.contains("012B012C>"), "the last two CIDs, 299 and 300, are drawn as four hex digits each");
+}
+
+#[test]
+fn synthetic_italic_skews_the_text_matrix_and_plain_text_is_not_skewed() {
+    let plain = register(font_bytes(&[('x', 500)]));
+    let slanted = emphasized(plain, false, true);
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, slanted, BLACK, "xx");
+    let skew = text_skew(&text_of(doc));
+    assert!((skew - 0.2126).abs() < 0.001, "the skew of 12 degrees: {skew}");
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, plain, BLACK, "xx");
+    assert_eq!(text_skew(&text_of(doc)), 0.0);
 }
