@@ -9,6 +9,7 @@ use gridcraft_math::{MathError, MathList};
 use gridcraft_model::{Anchor, AnchorMode, Color, EquationCache, Shape, ShapeKind};
 use serde_json::{Value as Json, json};
 
+use super::print::fonts::PrintFonts;
 use super::{CommandSpec, EngineError, PROTECTED, Result, Session, bad, cell_param, cmd, edit, f64_param, has_doc, ok, str_param, u32_param};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -164,18 +165,19 @@ pub fn source_excerpt(text: &str) -> &str {
 
 /// The PDF face for a glyph: Symbol for Greek letters and operators, else the Times (or
 /// Helvetica, Courier) face for its style. `None` when no standard font can show `c`.
-fn pdf_font(c: char, face: gridcraft_math::Face) -> Option<gridcraft_pdf::Font> {
+fn pdf_font(c: char, face: gridcraft_math::Face, fonts: &PrintFonts) -> Option<gridcraft_pdf::Font> {
+    use super::print::fonts::{MONO, SANS, SERIF};
     use gridcraft_math::Face;
     use gridcraft_pdf::Font;
     let text = match face {
-        Face::Italic => Font::TimesItalic,
-        Face::Bold => Font::TimesBold,
-        Face::BoldItalic => Font::TimesBoldItalic,
-        Face::Sans => Font::Helvetica,
-        Face::SansBold => Font::HelveticaBold,
-        Face::SansItalic => Font::HelveticaOblique,
-        Face::Mono => Font::Courier,
-        Face::Roman | Face::Large(_) => Font::TimesRoman,
+        Face::Italic => fonts.font(SERIF, false, true),
+        Face::Bold => fonts.font(SERIF, true, false),
+        Face::BoldItalic => fonts.font(SERIF, true, true),
+        Face::Sans => fonts.font(SANS, false, false),
+        Face::SansBold => fonts.font(SANS, true, false),
+        Face::SansItalic => fonts.font(SANS, false, true),
+        Face::Mono => fonts.font(MONO, false, false),
+        Face::Roman | Face::Large(_) => fonts.font(SERIF, false, false),
     };
     // Letters and digits stay in the text face; everything Symbol has goes to Symbol, whose
     // operators (minus, equals, plus) match the maths better than the text faces'.
@@ -190,7 +192,14 @@ fn pdf_font(c: char, face: gridcraft_math::Face) -> Option<gridcraft_pdf::Font> 
 
 /// Draws an equation's layout into the box `(x, y, w, h)` (page points) of a PDF page, with
 /// `pad` points of padding. Glyphs no standard font has are drawn as `[?]` boxes.
-pub(crate) fn draw_pdf(pg: &mut gridcraft_pdf::Page, list: &MathList, rect: (f32, f32, f32, f32), pad: f32, ink: gridcraft_pdf::Rgb) {
+pub(crate) fn draw_pdf(
+    pg: &mut gridcraft_pdf::Page,
+    list: &MathList,
+    rect: (f32, f32, f32, f32),
+    pad: f32,
+    ink: gridcraft_pdf::Rgb,
+    fonts: &PrintFonts,
+) {
     use gridcraft_math::{Face, Item, PathCmd};
     let (x, y, w, h) = rect;
     let (cw, ch) = (list.width.max(0.01), list.total_height().max(0.01));
@@ -221,7 +230,8 @@ pub(crate) fn draw_pdf(pg: &mut gridcraft_pdf::Page, list: &MathList, rect: (f32
                 if !(size.is_finite() && size >= 0.5) {
                     continue;
                 }
-                let pick = pdf_font(g.ch, g.face).map(|f| (g.ch, f)).or_else(|| g.alt.and_then(|a| pdf_font(a, g.face).map(|f| (a, f))));
+                let pick =
+                    pdf_font(g.ch, g.face, fonts).map(|f| (g.ch, f)).or_else(|| g.alt.and_then(|a| pdf_font(a, g.face, fonts).map(|f| (a, f))));
                 match pick {
                     Some((c, font)) => {
                         let text = c.to_string();
@@ -239,8 +249,15 @@ pub(crate) fn draw_pdf(pg: &mut gridcraft_pdf::Page, list: &MathList, rect: (f32
                         let (bw, bh) = ((g.width.max(0.3)) * s, (g.height + g.depth) * s);
                         pg.rect_stroke(gx, base - g.height * s, bw, bh, (0.05 * s).clamp(0.2, 1.0), color);
                         let qs = (bh * 0.6).min(bw * 1.2).max(1.0);
-                        let qw = gridcraft_pdf::text_width(gridcraft_pdf::Font::Helvetica, qs, "?");
-                        pg.text(gx + (bw - qw) / 2.0, base - g.height * s + (bh + qs * 0.7) / 2.0, qs, gridcraft_pdf::Font::Helvetica, color, "?");
+                        let qw = gridcraft_pdf::text_width(fonts.font(super::print::fonts::SANS, false, false), qs, "?");
+                        pg.text(
+                            gx + (bw - qw) / 2.0,
+                            base - g.height * s + (bh + qs * 0.7) / 2.0,
+                            qs,
+                            fonts.font(super::print::fonts::SANS, false, false),
+                            color,
+                            "?",
+                        );
                     }
                 }
             }

@@ -1,6 +1,7 @@
 use super::draw::{Block, PdfMeasure, Xf, draw_prims, rgb_of};
+use super::fonts::MONO;
 use super::text::wrap_lines;
-use super::{Anchor, Baseline, CellRef, Font, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
+use super::{Anchor, Baseline, CellRef, Page, Point, RangeRef, Rect, ShapeKind, Sheet, TextDirection, Value, Workbook};
 use gridcraft_model::{KeptShown, ObjKind};
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -233,10 +234,10 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
                 // As for pictures, each page gets its own copy of the drawing commands.
                 let prims = pics.chart((si, i), || {
                     let data = gridcraft_chart::resolve(wb, si, ch);
-                    gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure)
+                    gridcraft_chart::render(ch, &data, r.2 as f32, r.3 as f32, &PdfMeasure { fonts: b.fonts.clone() })
                 });
                 if let Some(prims) = prims {
-                    draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k });
+                    draw_prims(pg, prims, Xf { ox: x, oy: y, k: b.k }, &b.fonts);
                 }
             }
             ObjKind::Slicer | ObjKind::Control => {}
@@ -260,7 +261,7 @@ fn draw_picture(pg: &mut Page, pics: &mut PicCache, key: PicKey, data: &[u8], (x
 fn draw_equation(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Block, (x, y, w, h): (f32, f32, f32, f32)) {
     let ink = rgb_of(shp.line, wb).unwrap_or([0, 0, 0]);
     match shp.math.get(&shp.text) {
-        Some(Ok(list)) => crate::cmd::equation::draw_pdf(pg, list, (x, y, w, h), crate::cmd::equation::PADDING * b.k, ink),
+        Some(Ok(list)) => crate::cmd::equation::draw_pdf(pg, list, (x, y, w, h), crate::cmd::equation::PADDING * b.k, ink, &b.fonts),
         _ => {
             // No layout (the source does not parse, or the file was past the layout
             // budget): the source, one text run per line, as many as the frame holds.
@@ -269,7 +270,7 @@ fn draw_equation(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: 
             pg.save();
             pg.clip_rect(x, y, w, h);
             for (i, line) in fallback_lines(&shp.text, h, line_h).enumerate() {
-                pg.text(x + 2.0 * b.k, y + line_h * (i + 1) as f32, 10.0 * b.scale, Font::Courier, ink, line);
+                pg.text(x + 2.0 * b.k, y + line_h * (i + 1) as f32, 10.0 * b.scale, b.fonts.font(MONO, false, false), ink, line);
             }
             pg.restore();
         }
@@ -299,7 +300,7 @@ fn draw_sparklines(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, b: &Bloc
                 }
             }
         }
-        draw_prims(pg, &prims, Xf { ox: x, oy: y, k: b.k });
+        draw_prims(pg, &prims, Xf { ox: x, oy: y, k: b.k }, &b.fonts);
     }
 }
 
@@ -371,7 +372,7 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
     let fm = &shp.format;
     let text_box = shp.kind == ShapeKind::TextBox;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * b.scale;
-    let font = Font::styled(Font::family_for(fm.font.as_deref().unwrap_or("")), fm.bold, fm.italic);
+    let font = b.fonts.font(fm.font.as_deref().unwrap_or(""), fm.bold, fm.italic);
     let color = fm.text_color.and_then(|c| rgb_of(c, wb)).unwrap_or([0, 0, 0]);
     let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
     let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });

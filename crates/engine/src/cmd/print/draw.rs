@@ -1,3 +1,4 @@
+use super::fonts::{PrintFonts, SANS};
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
 use super::text::{TextPlacement, draw_text};
@@ -6,8 +7,8 @@ use std::sync::Arc;
 use gridcraft_model::style::{GradientFill, GradientKind};
 
 use super::{
-    BorderLine, BorderStyle, Borders, CellRef, Color, Font, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value,
-    Workbook, split_sheet,
+    BorderLine, BorderStyle, Borders, CellRef, Color, Page, PatternType, Point, RangeRef, Rgb, Sheet, Style, StyleId, Underline, Value, Workbook,
+    split_sheet,
 };
 
 // ---------------------------------------------------------------- drawing
@@ -168,11 +169,13 @@ pub(crate) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
 }
 
 /// PDF measurement for chart layout.
-pub(super) struct PdfMeasure;
+pub(super) struct PdfMeasure {
+    pub(super) fonts: PrintFonts,
+}
 
 impl gridcraft_chart::Measure for PdfMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
-        gridcraft_pdf::text_width(if bold { Font::HelveticaBold } else { Font::Helvetica }, size, text)
+        gridcraft_pdf::text_width(self.fonts.font(SANS, bold, false), size, text)
     }
 
     fn merge_subpixel_marks(&self) -> bool {
@@ -198,7 +201,7 @@ impl Xf {
 }
 
 /// Draws chart primitives onto a page.
-pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf) {
+pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf, fonts: &PrintFonts) {
     use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
     let k = xf.k;
     for p in prims {
@@ -236,7 +239,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation } => {
-                let font = if *bold { Font::HelveticaBold } else { Font::Helvetica };
+                let font = fonts.font(SANS, *bold, false);
                 let size = size * k;
                 let w = gridcraft_pdf::text_width(font, size, text);
                 let dx = match align {
@@ -260,6 +263,8 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf)
 /// Everything needed to draw one page block (a run of rows × a run of columns).
 pub(super) struct Block<'a> {
     pub(super) wb: &'a Workbook,
+    /// The fonts the block's text is drawn in (the print's own).
+    pub(super) fonts: PrintFonts,
     si: usize,
     pub(super) sh: &'a Sheet,
     rows: (u32, u32),
@@ -668,8 +673,15 @@ pub(super) fn draw_headings(pg: &mut Page, b: &Block, col_heads: bool, row_heads
             pg.fill_rect(b.text_x(x0, x1 - x0), y, x1 - x0, size.1, fill);
             pg.rect_stroke(b.text_x(x0, x1 - x0), y, x1 - x0, size.1, lw, line);
             let t = gridcraft_core::col_to_letters(col);
-            let tw = gridcraft_pdf::text_width(Font::Helvetica, fsize, &t);
-            pg.text(b.text_x(x0 + (x1 - x0 - tw) / 2.0, tw), y + size.1 / 2.0 + fsize * 0.35, fsize, Font::Helvetica, [0x40, 0x40, 0x40], &t);
+            let tw = gridcraft_pdf::text_width(b.fonts.font(SANS, false, false), fsize, &t);
+            pg.text(
+                b.text_x(x0 + (x1 - x0 - tw) / 2.0, tw),
+                y + size.1 / 2.0 + fsize * 0.35,
+                fsize,
+                b.fonts.font(SANS, false, false),
+                [0x40, 0x40, 0x40],
+                &t,
+            );
         }
     }
     if row_heads {
@@ -682,8 +694,15 @@ pub(super) fn draw_headings(pg: &mut Page, b: &Block, col_heads: bool, row_heads
             pg.fill_rect(b.text_x(x, size.0), y0, size.0, y1 - y0, fill);
             pg.rect_stroke(b.text_x(x, size.0), y0, size.0, y1 - y0, lw, line);
             let t = (row + 1).to_string();
-            let tw = gridcraft_pdf::text_width(Font::Helvetica, fsize, &t);
-            pg.text(b.text_x(x + (size.0 - tw) / 2.0, tw), y0 + (y1 - y0) / 2.0 + fsize * 0.35, fsize, Font::Helvetica, [0x40, 0x40, 0x40], &t);
+            let tw = gridcraft_pdf::text_width(b.fonts.font(SANS, false, false), fsize, &t);
+            pg.text(
+                b.text_x(x + (size.0 - tw) / 2.0, tw),
+                y0 + (y1 - y0) / 2.0 + fsize * 0.35,
+                fsize,
+                b.fonts.font(SANS, false, false),
+                [0x40, 0x40, 0x40],
+                &t,
+            );
         }
     }
 }
@@ -714,7 +733,7 @@ pub(super) fn make_block<'a>(
         acc += sh.row_height(r) * k;
         ys.push(acc);
     }
-    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w }
+    Block { wb, si, sh, rows, cols, xs, ys, k, scale: lay.scale, mirror_axis: lay.page_w, fonts: lay.fonts.clone() }
 }
 
 #[cfg(test)]
