@@ -20,8 +20,11 @@ pub(crate) mod paste_special;
 mod rich_format;
 mod selection;
 
+pub(crate) use cell::{
+    canonical_formula, canonical_input, check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula, regional_read,
+    typing_region,
+};
 use cell::{cell_set, range_fill, range_set_values};
-pub(crate) use cell::{check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula};
 #[cfg(test)]
 pub(crate) use clipboard::parse_tsv;
 use clipboard::{clear_clipboard, copy, copy_markdown, cut, paste, range_move};
@@ -46,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Enter Cell",
             [],
             None,
-            "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, runs?: [{text, font?}] (the formats of the parts of a text: each a piece of it, with its whole font when it is not the cell's own; taken when they join to the text)}",
+            "{cell?: \"B2\", input: \"text, number or =formula\", sheet?, array?: bool, runs?: [{text, font?}] (the formats of the parts of a text: each a piece of it, with its whole font when it is not the cell's own; taken when they join to the text), regional?: bool (read input in the session's region: 1.234,56, 25/09/2026, =SUMA(1,5;A1); default en-US)}",
             has_doc,
             cell_set
         ),
@@ -64,7 +67,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Values",
             [],
             None,
-            "{range?: \"A1\", values: [[...]] (rows of numbers/strings/bools/null; strings starting with = are formulas), parse?: bool (default true: a string goes through typed input, so \"05.04.2026\" becomes a date and \"2.500\" a number, by en-US rules; false stores every other string as the text it is, so a dd.mm.yyyy date or a thousands separator survives, a leading ' is kept and an empty string clears the cell)} → {cells, convertedCount, converted: [{cell, input, stored}] (up to 20 of the strings typed input read as a number, date, time, boolean or error, so a script can notice)}",
+            "{range?: \"A1\", values: [[...]] (rows of numbers/strings/bools/null; strings starting with = are formulas), regional?: bool (typed strings are read in the session's region, with 1.234,56 and 25/09/2026, instead of en-US; default false), parse?: bool (default true: a string goes through typed input, so \"05.04.2026\" becomes a date and \"2.500\" a number, by en-US rules; false stores every other string as the text it is, so a dd.mm.yyyy date or a thousands separator survives, a leading ' is kept and an empty string clears the cell)} → {cells, convertedCount, converted: [{cell, input, stored}] (up to 20 of the strings typed input read as a number, date, time, boolean or error, so a script can notice)}",
             has_doc,
             range_set_values
         ),
@@ -73,7 +76,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Fill Range With Input",
             [],
             Some("Ctrl+Enter"),
-            "{range?, input}: enters the same input in every selected cell (relative formulas adjust)",
+            "{range?, input, regional?: bool (read input in the session's region; default en-US)}: enters the same input in every selected cell (relative formulas adjust)",
             has_doc,
             range_fill
         ),
@@ -97,7 +100,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.goToSpecial", "Go To Special…", ["Home", "Editing", "Find & Select"], None, "{kind: blanks|constants|formulas|comments|lastCell|currentRegion|currentArray|visible|conditionalFormats|dataValidation|errors|numbers|text, valueTypes?: [numbers|text|logicals|errors]} (valueTypes applies to constants and formulas. Omit it or list all four for all results. An empty array matches nothing. Null counts as omitted.)", has_doc, go_to_special),
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{steps?: 1}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{steps?: 1}", can_redo, redo),
-        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, copy),
+        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{range?, html?: bool, regional?: bool (text reads the cells the way the session's region writes them, for other programs; the paste still takes its own copy back) } → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, copy),
         cmd!(query "edit.copyMarkdown", "Copy as Markdown Table", ["Home", "Clipboard"], None, "{range?} → {range, text} (one range, first visible row is the header)", has_doc, copy_markdown),
         cmd!(noundo "edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{range?, html?: bool} → {range, text, html?} (html: a styled HTML table, only when requested and small enough)", has_doc, cut),
         cmd!(
@@ -169,7 +172,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Replace…",
             ["Home", "Editing", "Find & Select"],
             Some("Ctrl+H"),
-            "{what, with, matchCase?, wholeCell?, all?: true, within?: sheet|workbook|selection} → {replaced, skipped?} (in a Python cell the code is edited; skipped counts Python cells whose code would no longer fit)",
+            "{what, with, matchCase?, wholeCell?, all?: true, within?: sheet|workbook|selection, regional?: bool (search what the cells show in the session's region, and read with the replacement in it; default en-US)} → {replaced, skipped?} (in a Python cell the code is edited; skipped counts Python cells whose code would no longer fit)",
             has_doc,
             replace
         ),

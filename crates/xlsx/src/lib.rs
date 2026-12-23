@@ -290,11 +290,14 @@ pub struct CsvOptions {
     /// Refuse (with [`IoError::TooLarge`], while reading) a file whose used range, from its first to
     /// its last non-empty cell, would pass this many cells; `None` for no limit.
     pub max_used_cells: Option<u64>,
+    /// Read the numbers in this region's syntax (its decimal mark and group separator). With no
+    /// delimiter (0) the list separator is the region's, not sniffed. `None` reads en-US.
+    pub region: Option<&'static gridcraft_core::Region>,
 }
 
 impl Default for CsvOptions {
     fn default() -> Self {
-        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true, max_used_cells: None }
+        CsvOptions { delimiter: b',', quote: b'"', date_system: DateSystem::D1900, parse_values: true, max_used_cells: None, region: None }
     }
 }
 

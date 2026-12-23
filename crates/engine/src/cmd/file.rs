@@ -11,9 +11,9 @@ pub use losses::{SaveLosses, save_losses, xlsx_save_losses};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "file.new", "New Workbook", ["File"], Some("Cmd+N"), "{sample?: \"budget\"|\"sales\"|\"grades\"}", always, new_workbook),
-        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion (xlsx, xlsm, xls import, xlsb import, ods spreadsheets, ots templates as a new document based on them, csv, tsv, txt, json)", always, open),
+        cmd!(noundo "file.open", "Open…", ["File"], Some("Cmd+O"), "{path} | {name, base64}, plus {password} for a password-protected workbook, {modifyPassword} for one with a password to modify (or {readOnly: true} to open it without; Save then asks for a new file), and {csvAsText?: bool} to keep every csv/tsv/txt field as text, with no number or date conversion, and {csvRegional?: bool} to read a csv/tsv/txt in the session's region (its list separator and decimal mark, `1.234,5` and `;` for es-ES; without it the file is read as en-US) (xlsx, xlsm, xls import, xlsb import, ods spreadsheets, ots templates as a new document based on them, csv, tsv, txt, json)", always, open),
         cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?} (xlsx by default; .ods/.csv/.tsv/.json/.html/.pdf by extension) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.save", p, save)),
-        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path} (.xlsx, .ods, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
+        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, csvRegional?: bool (a csv/tsv is written with the session's region's list separator and decimal mark; default en-US)} (.xlsx, .ods, .csv, .tsv, .json, .html, or .pdf: a PDF of the active sheet) → {path, bytes, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported(s, "file.saveAs", p, save_as)),
         cmd!(query "file.saveBytes", "Encode Workbook", [], None, "{format?: xlsx|ods|csv|tsv|json|html} → {base64, warnings?: what the format could not keep}", has_doc, |s, p| losses::reported_bytes(s, p, save_bytes)),
         cmd!(noundo "file.close", "Close", ["File"], Some("Cmd+W"), "{force?: bool, document?: bool} (closes the active window, or with `document` the workbook and all its windows; the workbook closes with its last window)", has_doc, close),
         cmd!(noundo "file.exportCsv", "Export as CSV", ["File", "Export"], None, "{path, sheet?, values?: bool} → {path, bytes}: writes the cells as displayed, like Excel's Save As CSV; `values: true` writes raw values instead (full-precision numbers, ISO 8601 dates and times, TRUE/FALSE)", has_doc, |s, p| export(s, p, "csv")),
@@ -76,7 +76,12 @@ fn open(s: &mut Session, p: &Json) -> Result<Json> {
     let (mut wb, warnings) = if empty_placeholder {
         (gridcraft_model::Workbook::new(), Vec::new())
     } else {
-        crate::io::open_bytes_with(&name, &bytes, str_param(p, "password"), bool_param(p, "csvAsText").unwrap_or(false))?
+        // `csvRegional` reads the numbers of a CSV/TSV/TXT in the session's region (its decimal mark).
+        let csv_read = crate::io::CsvRead {
+            as_text: bool_param(p, "csvAsText").unwrap_or(false),
+            region: (bool_param(p, "csvRegional") == Some(true)).then(|| s.region()),
+        };
+        crate::io::open_bytes_csv(&name, &bytes, str_param(p, "password"), csv_read)?
     };
     // A password to modify: the right one or a read-only open, or the workbook doesn't open.
     let mut read_only = false;
@@ -178,15 +183,20 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     if std::path::Path::new(&path).extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("pdf")) {
         return super::print::export_pdf(s, &json!({"path": path}));
     }
+    // `csvRegional` writes a CSV/TSV with the session's region's separators and decimal mark.
+    let csv_region = (bool_param(p, "csvRegional") == Some(true)).then(|| s.region());
     let d = s.doc_mut()?;
     d.sync_view_selection();
     // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
     let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
     let wb = rebased.as_ref().unwrap_or(&d.wb);
-    let (bytes, warnings) = match kind {
-        Some(kind) => crate::io::save_bytes_as_report(wb, &path, kind)?,
-        None => crate::io::save_bytes_report(wb, &path)?,
+    let (bytes, warnings) = match (kind, csv_region) {
+        (Some(kind @ (crate::io::FileKind::Csv | crate::io::FileKind::Tsv)), Some(region)) => {
+            (crate::io::csv_regional_bytes(wb, kind == crate::io::FileKind::Tsv, region)?, Vec::new())
+        }
+        (Some(kind), _) => crate::io::save_bytes_as_report(wb, &path, kind)?,
+        (None, _) => crate::io::save_bytes_report(wb, &path)?,
     };
     crate::io::write_file(&path, &bytes)?;
     // Only a field the user was not told about yet raises the notice: a known path is no proof,

@@ -1,5 +1,17 @@
-use super::cell::input_to_cell;
+use gridcraft_core::Region;
+use gridcraft_model::{Sheet, Workbook};
+
+use super::cell::{input_to_cell_in, typing_region};
 use super::{Cell, CellRef, EngineError, Json, Result, Session, Value, bad, bool_param, edit, json, str_param};
+
+/// The text `edit.replace` searches in a cell: its en-US input text, or with `regional` what the
+/// person sees in the region, so that `1,5` is found where the region writes 1,5.
+fn searched_text(wb: &Workbook, sh: &Sheet, c: CellRef, region: Option<&Region>) -> String {
+    match region {
+        Some(r) => crate::display::edit_text_in(wb, sh, c, r),
+        None => sh.input_text(c),
+    }
+}
 
 // ---------------------------------------------------------------- find & replace
 
@@ -192,6 +204,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
     let workbook = str_param(p, "within") == Some("workbook");
     let selection = (str_param(p, "within") == Some("selection")).then(|| s.doc().map(|d| d.selection.clone())).transpose()?;
     let active = s.doc()?.selection.active;
+    let region = typing_region(s, p);
     let mut skipped = 0usize;
     let n = edit(s, |cx| {
         let sheets: Vec<usize> = if workbook { (0..cx.wb.sheets.len()).collect() } else { vec![cx.wb.active_sheet()] };
@@ -202,7 +215,7 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                 // A hidden formula's source is not searched: a count or error would reveal its text.
                 cx.wb
                     .sheet(si)
-                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, _)| (c, sh.input_text(c))).collect())
+                    .map(|sh| sh.cells.iter().filter(|(c, cell)| cell.formula.is_none() && cell.py.is_none() || !crate::display::formula_hidden(&cx.wb, sh, *c)).map(|(c, _)| (c, searched_text(&cx.wb, sh, c, region))).collect())
                     .unwrap_or_default();
             for (c, text) in cells {
                 if (!all && c != active) || selection.as_ref().is_some_and(|sel| !sel.contains(c)) {
@@ -257,11 +270,13 @@ pub(super) fn replace(s: &mut Session, p: &Json) -> Result<Json> {
                     continue;
                 }
                 let old = cx.wb.sheet(si).and_then(|sh| sh.cell(c)).cloned();
-                let cell = input_to_cell(&new, si, c, &mut cx.wb).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str())))).map(|mut x| {
-                    // The replaced text keeps the formats of the characters it shares with the old one.
-                    crate::rich::carry_over(old.as_ref(), &mut x);
-                    x
-                });
+                let cell = input_to_cell_in(&new, si, c, &mut cx.wb, region).unwrap_or_else(|_| Some(Cell::value(Value::text(new.as_str())))).map(
+                    |mut x| {
+                        // The replaced text keeps the formats of the characters it shares with the old one.
+                        crate::rich::carry_over(old.as_ref(), &mut x);
+                        x
+                    },
+                );
                 let sh = cx.sheet_mut(si)?;
                 match cell {
                     Some(cell) => sh.set_cell(c, cell),

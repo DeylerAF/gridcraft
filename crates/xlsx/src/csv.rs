@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month_in, serial_from_ymd};
-use gridcraft_core::parse::{Parsed, parse_input};
-use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Value, col_to_letters};
+use gridcraft_core::parse::{Parsed, parse_input, parse_input_in};
+use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, Region, Value, col_to_letters};
 use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
 
 use crate::{CsvOptions, IoError, ReadReport};
@@ -97,21 +97,35 @@ enum DateRule {
     MonthFirst,
     /// A value reads only day first (`31/05/2026`), none reads only month first.
     DayFirst,
-    /// Every date is ambiguous (`03/04/2026`): keep the input parser's month-first reading.
+    /// Every date is ambiguous (`03/04/2026`) and no region gives the order: keep the input
+    /// parser's month-first reading.
     Ambiguous,
     /// Values read only day first and values read only month first: the dates stay text.
     Conflict,
 }
 
 impl DateRule {
-    fn of(day_first: usize, month_first: usize, ambiguous: usize) -> Self {
+    /// The rule of a column from its evidence. A column of ambiguous dates alone takes
+    /// `ambiguous_rule`, see [`ambiguous_rule`].
+    fn of(day_first: usize, month_first: usize, ambiguous: usize, ambiguous_rule: DateRule) -> Self {
         match (day_first > 0, month_first > 0, ambiguous > 0) {
             (true, true, _) => Self::Conflict,
             (true, false, _) => Self::DayFirst,
             (false, true, _) => Self::MonthFirst,
-            (false, false, true) => Self::Ambiguous,
+            (false, false, true) => ambiguous_rule,
             (false, false, false) => Self::NoDates,
         }
+    }
+}
+
+/// The rule for a column whose dates are all ambiguous. A file read in a region was written with
+/// that region's date order (the region shows its dates that way), so the region's order decides;
+/// without a region the input parser's month-first reading stays.
+fn ambiguous_rule(region: Option<&Region>) -> DateRule {
+    match region.map(|r| r.date_order) {
+        Some(gridcraft_core::region::DateOrder::Dmy) => DateRule::DayFirst,
+        Some(gridcraft_core::region::DateOrder::Mdy) => DateRule::MonthFirst,
+        Some(gridcraft_core::region::DateOrder::Ymd) | None => DateRule::Ambiguous,
     }
 }
 
@@ -250,8 +264,8 @@ fn sample_records(text: &str, delim: char, quote: char) -> Vec<Vec<String>> {
     rows
 }
 
-/// The date rule for each column, from the sample.
-fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, DateEvidence)> {
+/// The date rule for each column, from the sample, read in `region` when the file is read in one.
+fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem, region: Option<&Region>) -> Vec<(DateRule, DateEvidence)> {
     let width = rows.iter().map(Vec::len).max().unwrap_or(0).min(MAX_COLS as usize);
     let mut columns = vec![DateEvidence::default(); width];
     for row in rows {
@@ -276,7 +290,8 @@ fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, Dat
             }
         }
     }
-    columns.into_iter().map(|c| (DateRule::of(c.day_first, c.month_first, c.ambiguous), c)).collect()
+    let ambiguous = ambiguous_rule(region);
+    columns.into_iter().map(|c| (DateRule::of(c.day_first, c.month_first, c.ambiguous, ambiguous), c)).collect()
 }
 
 /// Warns when the sample could not choose a date order: an all-ambiguous column keeps the
@@ -300,11 +315,15 @@ fn date_warnings(columns: &[(DateRule, DateEvidence)], report: &mut ReadReport) 
     }
 }
 
-/// Reads one field with the column's date rule; other values go through typed input.
-fn read_field(field: &str, sys: DateSystem, rule: DateRule) -> Parsed {
+/// Reads one field with the column's date rule; other values go through typed input, in `region`
+/// when the file is read in one.
+fn read_field(field: &str, sys: DateSystem, rule: DateRule, region: Option<&Region>) -> Parsed {
     match numeric_date(field, sys) {
         Some(date) if rule != DateRule::NoDates => date.read(field, rule),
-        _ => parse_input(field, sys),
+        _ => match region {
+            Some(r) => parse_input_in(field, sys, r),
+            None => parse_input(field, sys),
+        },
     }
 }
 
@@ -319,8 +338,9 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
     let quote = if opts.quote == 0 { '"' } else { opts.quote as char };
     let mut wb = Workbook::new();
     wb.date_system = opts.date_system;
-    // A detected delimiter: a `sep=` line names it (and isn't data), else the text shows it.
-    let sep = if opts.delimiter == 0 { sep_line(&text, quote) } else { None };
+    // A detected delimiter: a `sep=` line names it (and isn't data), else the text shows it. A
+    // region's list separator is no detection, but a `sep=` line still names the file's own.
+    let sep = if opts.delimiter == 0 || opts.region.is_some() { sep_line(&text, quote) } else { None };
     let (body, delim, quote) = match sep {
         Some((d, skip)) => {
             // Saved again with it only when the text would be read with it again without the line
@@ -333,7 +353,11 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             (body, d, Some(quote).filter(|q| d != Some(*q)))
         }
         None => {
-            let delim = if opts.delimiter == 0 { sniff_delimiter(&text, quote) } else { opts.delimiter } as char;
+            let delim = match opts.region {
+                Some(r) if opts.delimiter == 0 => u8::try_from(r.list_separator).unwrap_or(b','),
+                _ if opts.delimiter == 0 => sniff_delimiter(&text, quote),
+                _ => opts.delimiter,
+            } as char;
             if delim == quote {
                 return Err(IoError::Format("the delimiter and quote character must differ".into()));
             }
@@ -342,7 +366,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
         }
     };
     let (delim, quote) = stand_ins(body, delim, quote)?;
-    let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system) } else { vec![] };
+    let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system, opts.region) } else { vec![] };
     let mut report = ReadReport::default();
     date_warnings(&date_columns, &mut report);
     let mut sheet = Sheet::new("Sheet1");
@@ -375,7 +399,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
             used = Some((r0, c0, row, c1));
             let cell = if opts.parse_values {
                 let rule = date_columns.get(col).map_or(DateRule::NoDates, |(rule, _)| *rule);
-                let p = read_field(&f, opts.date_system, rule);
+                let p = read_field(&f, opts.date_system, rule, opts.region);
                 let style = match p.format {
                     Some(code) => match fmt_cache.iter().find(|(c, _)| *c == code) {
                         Some((_, id)) => *id,

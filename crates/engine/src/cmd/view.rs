@@ -323,6 +323,7 @@ fn default_accounting(s: &mut Session, p: &Json) -> Result<Json> {
 
     if let Some(currency) = str_param(p, "currency") {
         s.prefs.default_accounting_currency = currency.into();
+        s.prefs.default_accounting_currency_chosen = true;
     }
     if let Some(position) = str_param(p, "position") {
         s.prefs.accounting_symbol_position = position.into();

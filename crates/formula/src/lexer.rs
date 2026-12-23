@@ -200,7 +200,9 @@ fn number(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, i: u
         emit(src, chars, out, Tok::Word(word), start, j);
         return Ok(j);
     }
-    if ch(j) == Some(locale.decimal_separator()) {
+    // Where English separators are also read, a comma is a decimal mark only before a digit, so
+    // `SUM(1,)` keeps its comma as an argument separator.
+    if ch(j) == Some(locale.decimal_separator()) && (!locale.english_separators() || ch(j + 1).is_some_and(|c| c.is_ascii_digit())) {
         j += 1;
         while ch(j).is_some_and(|c| c.is_ascii_digit()) {
             j += 1;
@@ -265,6 +267,19 @@ fn word(src: &str, chars: &[(usize, char)], locale: crate::FormulaLocale, array_
         emit(src, chars, out, Tok::Word(value), start, j);
         j
     }
+}
+
+/// Whether the token that ends at `start` is an operand with no space before `start`. A decimal
+/// comma there is the argument separator where English separators are read: `A1,5` is not 1.5 beside
+/// A1, and a number can't follow an operand without an operator.
+fn glued_to_operand(tokens: &[Token], start: usize) -> bool {
+    tokens.last().is_some_and(|t| {
+        t.end == start
+            && matches!(
+                t.tok,
+                Tok::Word(_) | Tok::Number(_) | Tok::Text(_) | Tok::Bool(_) | Tok::Error(_) | Tok::Struct(_) | Tok::RParen | Tok::RBrace
+            )
+    })
 }
 
 /// A bracketed workbook prefix can precede either a sheet or a 3D range. A range whose
@@ -375,7 +390,11 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                     i += 2;
                 }
             }
-            c if c.is_ascii_digit() || (c == locale.decimal_separator() && ch(i + 1).is_some_and(|d| d.is_ascii_digit())) => {
+            c if c.is_ascii_digit()
+                || (c == locale.decimal_separator()
+                    && ch(i + 1).is_some_and(|d| d.is_ascii_digit())
+                    && !(locale.english_separators() && glued_to_operand(&out, start))) =>
+            {
                 i = number(src, &chars, locale, i, start, &mut out)?;
             }
             '(' => {
@@ -396,7 +415,10 @@ pub fn tokenize_locale(src: &str, locale: crate::FormulaLocale) -> Result<Vec<To
                 push(&mut out, Tok::RBrace, i + 1);
                 i += 1;
             }
-            c if (array_depth == 0 && c == locale.list_separator()) || (array_depth > 0 && c == locale.array_column_separator()) => {
+            c if (array_depth == 0 && c == locale.list_separator())
+                || (array_depth > 0 && c == locale.array_column_separator())
+                || (locale.english_separators() && c == ',') =>
+            {
                 push(&mut out, Tok::Comma, i + 1);
                 i += 1;
             }

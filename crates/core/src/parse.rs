@@ -66,11 +66,17 @@ pub fn parse_number_text_in(s: &str, sys: DateSystem) -> Option<f64> {
 /// the formula; a `+` or `-` entry that doesn't parse (`--`) stays text, as in Excel. So does `+`
 /// before a time (`+1:30`), while `-1:30` is a formula (rows 1 to 30), as Excel for the web does.
 pub fn starts_formula(input: &str) -> bool {
+    starts_formula_in(input, DateSystem::D1900, &EN_US)
+}
+
+/// [`starts_formula`] for text typed in `region`: `+1,5` is a number there, so it isn't a formula.
+pub fn starts_formula_in(input: &str, sys: DateSystem, region: &Region) -> bool {
+    let reads_as_number = |t: &str| parse_numeric(t.trim(), sys, region).is_some();
     input.starts_with('=')
         || (input.len() > 1
             && input.starts_with(['+', '-'])
-            && parse_number_text(input).is_none()
-            && !input.strip_prefix('+').is_some_and(|time| time.contains(':') && parse_number_text(time).is_some()))
+            && !reads_as_number(input)
+            && !input.strip_prefix('+').is_some_and(|time| time.contains(':') && reads_as_number(time)))
 }
 
 /// Text that Excel's "Number Stored as Text" check flags: it would be a number if typed (signs,
@@ -692,6 +698,17 @@ mod tests {
         for s in ["+5", "-5", "+5%", "-$5", "-1e3", "+.5", "-1,234.5", "+", "-", " +5+4", "'+5+4", "5+4", "", "a-b", "+1:30", "+0:30:15"] {
             assert!(!starts_formula(s), "{s}");
         }
+    }
+
+    #[test]
+    fn a_regional_signed_number_is_no_formula() {
+        // In a region with a decimal comma `+1,5` is a number, so it is typed as one, not as `=+1,5`.
+        let es = crate::region::find("es-ES").unwrap();
+        assert!(!starts_formula_in("+1,5", DateSystem::D1900, es));
+        assert!(!starts_formula_in("-1.234,5", DateSystem::D1900, es));
+        assert!(starts_formula_in("+5+4", DateSystem::D1900, es), "an entry that reads as a formula still is one");
+        // The en-US reading is unchanged for the same text in the default region.
+        assert!(starts_formula_in("+5+4", DateSystem::D1900, &crate::region::EN_US));
     }
 
     #[test]

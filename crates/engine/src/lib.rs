@@ -552,6 +552,10 @@ pub struct Prefs {
     /// ISO currency code used by Home > Accounting when no symbol is given.
     #[serde(deserialize_with = "lenient_accounting_currency")]
     pub default_accounting_currency: String,
+    /// Whether the person chose the default currency (options.defaultAccounting). USD is also the
+    /// default, so a USD chosen on purpose is told apart by this flag: a region's money sign applies
+    /// only while no currency was chosen.
+    pub default_accounting_currency_chosen: bool,
     /// "auto", "before" or "after" the number.
     #[serde(deserialize_with = "lenient_accounting_position")]
     pub accounting_symbol_position: String,
@@ -618,6 +622,7 @@ impl Default for Prefs {
             default_font_size: gridcraft_model::DEFAULT_FONT_SIZE,
             default_zoom: 100,
             default_accounting_currency: "USD".into(),
+            default_accounting_currency_chosen: false,
             accounting_symbol_position: "auto".into(),
             sheets_in_new_workbook: 1,
             r1c1: false,

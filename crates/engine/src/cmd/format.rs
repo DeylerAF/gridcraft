@@ -246,9 +246,49 @@ fn accounting(s: &mut Session, p: &Json) -> Result<Json> {
             }
             accounting_format(symbol)
         }
-        None => preferred_accounting_format(&s.prefs),
+        None => accounting_format_for(s),
     };
     set_fmt(s, p, &code)
+}
+
+/// The region a person chose (Settings › Region, or the launch override). Its money sign and format
+/// are the Currency and Accounting presets, once the default currency has not been changed. `None`
+/// while no region was chosen, which keeps the saved currency preferences as they were.
+fn chosen_region(s: &Session) -> Option<&'static gridcraft_core::Region> {
+    (s.region_override.is_some() || !s.prefs.region.is_empty()).then(|| s.region())
+}
+
+/// The chosen region whose money sign the presets use: only while the default currency is still
+/// the USD default and nobody chose a currency, so a USD chosen on purpose keeps its own format.
+fn region_money(s: &Session) -> Option<&'static gridcraft_core::Region> {
+    chosen_region(s).filter(|_| s.prefs.default_accounting_currency == "USD" && !s.prefs.default_accounting_currency_chosen)
+}
+
+/// The Accounting format of the session: the chosen region's money sign and position (unless the
+/// accounting position is set), else the saved currency preferences. The format is canonical (its
+/// separators are en-US), so the file keeps the same code in every region.
+pub fn accounting_format_for(s: &Session) -> String {
+    match region_money(s) {
+        Some(r) => {
+            let suffix = match s.prefs.accounting_symbol_position.as_str() {
+                "before" => false,
+                "after" => true,
+                _ => !r.currency_first(),
+            };
+            if suffix { accounting_format_suffix(r.currency) } else { accounting_format(r.currency) }
+        }
+        _ => preferred_accounting_format(&s.prefs),
+    }
+}
+
+/// The Currency preset of the session: the chosen region's money format (its canonical code) while
+/// no default currency was chosen, else the built-in `$` format, as with no region. A chosen default
+/// currency, USD included, keeps the region's money format out, as it does for Accounting.
+pub fn currency_format_for(s: &Session) -> String {
+    match region_money(s) {
+        Some(r) => r.currency_format.to_string(),
+        None => format_code_for("Currency").to_string(),
+    }
 }
 
 fn accounting_format(symbol: &str) -> String {
@@ -1011,8 +1051,11 @@ fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
     let code = str_param(p, "code")
         .map(str::to_string)
         .or_else(|| {
-            str_param(p, "format")
-                .map(|format| if format == "Accounting" { preferred_accounting_format(&s.prefs) } else { format_code_for(format).to_string() })
+            str_param(p, "format").map(|format| match format {
+                "Accounting" => accounting_format_for(s),
+                "Currency" => currency_format_for(s),
+                other => format_code_for(other).to_string(),
+            })
         })
         .ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?;
     set_fmt(s, p, &code)
