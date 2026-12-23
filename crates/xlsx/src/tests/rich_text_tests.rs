@@ -403,3 +403,66 @@ fn a_run_keeps_the_scheme_link_only_in_the_body_face() -> Result<(), Box<dyn std
     assert!(other.contains(r#"<rFont val="Arial"/>"#) && !other.contains("scheme"), "{other}");
     Ok(())
 }
+
+/// A sheet of more elements than a whole part may hold: 250,000 rows with one plain inline string each
+/// (four elements a row), then `last` as the row after them.
+fn sheet_above_the_element_cap(last: &str) -> Vec<u8> {
+    let mut body = String::from("<sheetData>");
+    for r in 1..=250_000u32 {
+        body.push_str(&format!(r#"<row r="{r}"><c r="A{r}" t="inlineStr"><is><t>a{r}</t></is></c></row>"#));
+    }
+    body.push_str(&format!(r#"<row r="250001">{last}</row></sheetData>"#));
+    minimal(&body, &[], "", "")
+}
+
+#[test]
+fn plain_inline_strings_of_a_sheet_above_the_element_cap_are_read_without_a_warning() -> Result<(), Box<dyn std::error::Error>> {
+    // A plain string has one `<t>` and no runs, so craft's text is its own: the sheet is not read
+    // again, and a valid sheet of this size gives no warning about its XML.
+    let bytes = sheet_above_the_element_cap(r#"<c r="A250001" t="inlineStr"><is><t>end</t></is></c>"#);
+    let (wb, rep) = read_xlsx(&bytes)?;
+    assert!(rep.warnings.iter().all(|w| !w.contains("inline")), "{:?}", rep.warnings);
+    let sheet = wb.sheet(0).ok_or("no sheet")?;
+    assert_eq!(sheet.cell(at("A1")).map(|c| c.value.clone()), Some(Value::text("a1")));
+    assert_eq!(sheet.cell(at("A250000")).map(|c| c.value.clone()), Some(Value::text("a250000")));
+    assert_eq!(sheet.cell(at("A250001")).map(|c| c.value.clone()), Some(Value::text("end")));
+    Ok(())
+}
+
+#[test]
+fn a_rich_inline_string_of_a_sheet_above_the_element_cap_keeps_its_text_and_runs() -> Result<(), Box<dyn std::error::Error>> {
+    // The part is read again a row at a time, so its rich strings are read as they are in a small
+    // sheet: a split escape between two runs is one character with its runs, and no warning is given.
+    let last = concat!(
+        r#"<c r="A250001" t="inlineStr"><is><r><rPr><b/></rPr><t>_x00</t></r><r><t>41_</t></r></is></c>"#,
+        r#"<c r="B250001" t="inlineStr"><is><r><rPr><i/></rPr><t>x</t></r><r><t>_x0041_</t></r></is></c>"#,
+    );
+    let (wb, rep) = read_xlsx(&sheet_above_the_element_cap(last))?;
+    assert!(rep.warnings.iter().all(|w| !w.contains("inline")), "{:?}", rep.warnings);
+    let sheet = wb.sheet(0).ok_or("no sheet")?;
+    let a = sheet.cell(at("A250001")).ok_or("no A250001")?;
+    assert_eq!(a.value, Value::text("_x0041_"));
+    assert_eq!(bold_of_runs(a.rich_runs().ok_or("no runs")?), vec![("_x00".to_string(), true), ("41_".to_string(), false)]);
+    let b = sheet.cell(at("B250001")).ok_or("no B250001")?;
+    assert_eq!(b.value, Value::text("xA"));
+    let runs = b.rich_runs().ok_or("no runs")?;
+    assert_eq!(texts(runs), ["x", "A"]);
+    assert!(runs[0].font.as_ref().is_some_and(|f| f.italic) && runs[1].font.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_rich_inline_string_in_a_cell_past_the_element_cap_keeps_craft_reading_and_is_said_so() -> Result<(), Box<dyn std::error::Error>> {
+    // The cell holds more elements than a row may keep, so the re-read drops it and its string keeps
+    // craft's joined text, with a warning; the cell after it is read as usual.
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><b/></rPr><t>_x00</t></r><r><t>41_</t></r></is>{}</c><c r="B1" t="inlineStr"><is><t>ok</t></is></c></row></sheetData>"#,
+        "<pad/>".repeat(1_000_001)
+    );
+    let (wb, rep) = read_xlsx(&minimal(&body, &[], "", ""))?;
+    assert!(rep.warnings.iter().any(|w| w.contains("inline strings of sheet \"Data\" are read joined")), "{:?}", rep.warnings);
+    let sheet = wb.sheet(0).ok_or("no sheet")?;
+    assert_eq!(sheet.cell(at("A1")).map(|c| c.value.clone()), Some(Value::text("A")));
+    assert_eq!(sheet.cell(at("B1")).map(|c| c.value.clone()), Some(Value::text("ok")));
+    Ok(())
+}
