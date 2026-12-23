@@ -869,6 +869,15 @@ impl Workbook {
         }
     }
 
+    /// An empty sheet for this workbook, on the paper of the one in front: somebody who works on A4 gets A4.
+    pub fn blank_sheet(&self, name: impl Into<String>) -> Sheet {
+        let mut sheet = Sheet::new(name);
+        if let Some(front) = self.sheet(self.active_sheet()) {
+            sheet.print.paper.clone_from(&front.print.paper);
+        }
+        sheet
+    }
+
     /// A new workbook with one sheet, "Sheet1".
     pub fn new() -> Workbook {
         Workbook {

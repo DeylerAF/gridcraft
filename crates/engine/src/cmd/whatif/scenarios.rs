@@ -283,7 +283,7 @@ pub(super) fn scenario_summary(s: &mut Session, p: &Json) -> Result<Json> {
     let names: Vec<String> = scenarios.iter().map(|x| x.name.clone()).collect();
     let new_index = edit(s, |cx| {
         let bold = cx.wb.styles.derive(StyleId::DEFAULT, |st| st.font.bold = true);
-        let mut sheet = Sheet::new(name.clone());
+        let mut sheet = cx.wb.blank_sheet(name.clone());
         let put = |sheet: &mut Sheet, row: u32, col: u32, v: Value, style: StyleId| {
             sheet.set_cell(CellRef::new(row, col), Cell { value: v, formula: None, style, py: None, rich: None });
         };

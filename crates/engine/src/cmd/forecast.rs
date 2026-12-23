@@ -342,7 +342,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
         let bold = cx.wb.styles.derive(StyleId::DEFAULT, |st| st.font.bold = true);
         let tstyle = cx.wb.styles.derive(StyleId::DEFAULT, |st| st.num_fmt = tfmt.clone());
         let vstyle = cx.wb.styles.derive(StyleId::DEFAULT, |st| st.num_fmt = vfmt.clone());
-        let mut sheet = Sheet::new(sheet_name.clone());
+        let mut sheet = cx.wb.blank_sheet(sheet_name.clone());
         let put = |sheet: &mut Sheet, row: u32, col: u32, v: Value, style: StyleId| {
             sheet.set_cell(CellRef::new(row, col), Cell { value: v, formula: None, style, py: None, rich: None });
         };

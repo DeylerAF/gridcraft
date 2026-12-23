@@ -362,7 +362,7 @@ pub(super) fn write_reports(cx: &mut Ctx, at: usize, built: Vec<(String, Lines)>
     }
     let bold = cx.wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |st| st.font.bold = true);
     for (i, (name, lines)) in built.into_iter().enumerate() {
-        let mut sheet = Sheet::new(name);
+        let mut sheet = cx.wb.blank_sheet(name);
         for (r, c, v, b) in lines {
             let style = if b { bold } else { gridcraft_model::StyleId::DEFAULT };
             sheet.set_cell(CellRef::new(r, c), Cell { value: v, formula: None, style, py: None, rich: None });
