@@ -507,3 +507,77 @@ fn a_standard_font_takes_the_bold_or_oblique_of_its_family() {
     assert_eq!(emphasized(Font::Symbol, true, true), Font::Symbol, "Symbol has no bold or oblique");
     assert_eq!(emphasized(Font::TimesBold, false, false), Font::TimesBold, "no emphasis asked: unchanged");
 }
+
+/// The text runs of a content stream in order: each run's render mode (`Tr`), its text matrix
+/// (`Tm`, the last one before it) and its string.
+fn runs_of(text: &str) -> Vec<(f32, [f32; 6], String)> {
+    let mut mode = 0.0;
+    let mut matrix = [0.0; 6];
+    let mut runs = Vec::new();
+    for line in text.lines() {
+        if let Some(v) = line.strip_suffix(" Tr") {
+            mode = v.parse().unwrap_or(f32::NAN);
+        } else if let Some(v) = line.strip_suffix(" Tm") {
+            let values: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            matrix = values.try_into().unwrap_or([f32::NAN; 6]);
+        } else if let Some(body) = line.strip_suffix(" Tj") {
+            runs.push((mode, matrix, body.to_string()));
+        }
+    }
+    runs
+}
+
+#[test]
+fn a_fallback_character_under_synthetic_italic_is_slanted_once() {
+    // The face has only 'a', so 'Z' comes from the standard oblique, which is already slanted.
+    let italic = emphasized(register(font_bytes(&[('a', 500)])), false, true);
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, italic, BLACK, "aZa");
+    let runs = runs_of(&text_of(doc));
+    assert_eq!(runs.len(), 3, "one run per face or fallback piece: {runs:?}");
+    let [face_a, fallback_z, face_a_again] = [&runs[0], &runs[1], &runs[2]];
+    assert_eq!(face_a.2, "<0001>");
+    assert!(face_a.1[2] > 0.2, "the face's own 'a' is skewed by the synthetic italic: {:?}", face_a.1);
+    assert_eq!(fallback_z.2, "(Z)");
+    assert_eq!(fallback_z.1[2], 0.0, "'Z' is not skewed a second time: {:?}", fallback_z.1);
+    // 'Z' starts after the 'a' (500 units at 12 points), on the baseline of the line.
+    assert!((fallback_z.1[4] - 78.0).abs() < 0.01 && (fallback_z.1[5] - 720.0).abs() < 0.01, "{:?}", fallback_z.1);
+    assert!(face_a_again.1[2] > 0.2, "the face's 'a' after 'Z' is skewed again: {:?}", face_a_again.1);
+    // 'Z' is 611 units wide in the standard face, so the last 'a' starts 611 units further on.
+    let expected = 72.0 + (500.0 + 611.0) * 12.0 / 1000.0;
+    assert!((face_a_again.1[4] - expected).abs() < 0.01, "{:?}", face_a_again.1);
+}
+
+#[test]
+fn a_fallback_character_under_synthetic_bold_is_not_stroked_on_top_of_bold() {
+    let bold = emphasized(register(font_bytes(&[('a', 500)])), true, false);
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, bold, BLACK, "aZa");
+    let runs = runs_of(&text_of(doc));
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    assert_eq!(runs[0].0, 2.0, "the face's own 'a' is stroked as synthetic bold");
+    assert_eq!(runs[1].2, "(Z)");
+    assert_eq!(runs[1].0, 0.0, "'Z' is drawn by the standard bold, not stroked a second time");
+    assert_eq!(runs[2].0, 2.0, "the face's 'a' after 'Z' is stroked again");
+}
+
+#[test]
+fn a_plain_face_text_keeps_one_matrix_and_no_render_mode_change() {
+    // Without emphasis there is no run to skew or stroke differently: one matrix, render mode 0.
+    let plain = register(font_bytes(&[('a', 500)]));
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, plain, BLACK, "aa");
+    let runs = runs_of(&text_of(doc));
+    assert!(runs.iter().all(|r| r.0 == 0.0 && r.1[2] == 0.0), "{runs:?}");
+}
+
+#[test]
+fn a_cjk_fallback_keeps_the_synthetic_italic_because_its_font_has_no_oblique() {
+    // The CID font is upright, so the face's synthetic skew is the only slant a CJK character gets.
+    let italic = emphasized(register(font_bytes(&[('a', 500)])), false, true);
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, italic, BLACK, "a\u{4e2d}");
+    let runs = runs_of(&text_of(doc));
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[1].1[2] > 0.2, "the CJK character is skewed by the synthetic italic: {:?}", runs[1].1);
+}

@@ -473,6 +473,13 @@ fn font_emphasis(font: Font) -> (bool, bool) {
     }
 }
 
+/// Whether the synthetic emphasis of a registered face applies to a run. The face's glyphs and the
+/// CID font, which has no bold or oblique of its own, take it. A standard font run is drawn in the
+/// bold or oblique its face stands for, so it takes no synthetic skew or stroke on top of that.
+fn takes_synthetic(piece: Piece) -> bool {
+    matches!(piece, Piece::Face(_) | Piece::Alias(..) | Piece::Std(Run::Cid))
+}
+
 /// A text or graphics matrix `a b c d e f` for a content stream.
 fn matrix_string(m: [f32; 6]) -> String {
     m.map(n).join(" ")
@@ -1086,7 +1093,9 @@ impl Page {
         let (ox, oy) = (origin.x, self.y(origin.y));
         // Synthetic italic of a registered face skews its glyphs in text space, before the rotation:
         // (x, y) -> (x + k y, y) composed with the rotation gives these six numbers. Without italic
-        // the skew is zero and these are the rotation alone, which shaped text takes too.
+        // the skew is zero and `skewed` is `plain`, the rotation alone, which shaped text takes too.
+        // A standard font run of a face is already drawn in its own oblique, so it takes `plain`.
+        let plain = [cs, -sn, sn, cs, ox, oy];
         let skew = if font_emphasis(font).1 { SYNTHETIC_SKEW } else { 0.0 };
         let skewed = [cs, -sn, skew * cs + sn, cs - skew * sn, ox, oy];
         let size = size.min(10_000.0);
@@ -1095,7 +1104,7 @@ impl Page {
         if shaping == arabic::Shaping::Shaped {
             self.shaped_text(matrix_string(skewed), size, font, color, text, direction);
         } else {
-            self.standard_text(skewed, size, font, color, text, direction);
+            self.standard_text(plain, skewed, size, font, color, text, direction);
         }
     }
 
@@ -1129,9 +1138,11 @@ impl Page {
         self.text_op(&s);
     }
 
-    /// Text set in a standard font, or in a registered face where one draws its characters. `m` is
-    /// the text matrix of the first run.
-    fn standard_text(&mut self, m: [f32; 6], size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+    /// Text set in a standard font, or in a registered face where one draws its characters. `plain`
+    /// is the text matrix without synthetic italic and `skewed` the one with it. Only the runs that
+    /// take the face's synthetic emphasis (see [`takes_synthetic`]) use `skewed` and stroke; the
+    /// others are drawn in their standard font's own bold or oblique, once.
+    fn standard_text(&mut self, plain: [f32; 6], skewed: [f32; 6], size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
         let visual = match arabic::latin_visual(text, direction) {
             Ok(visual) => visual,
             Err(error) => {
@@ -1151,8 +1162,11 @@ impl Page {
         // goes to that face, or to its own alias when another character already names its glyph; the
         // run then holds the CIDs as hex digits. Otherwise WinAnsi runs use the standard font, and runs
         // it cannot encode the CID font (or the Latin Extended-A face), as before.
-        let mut parts: Vec<(Piece, String)> = Vec::new();
+        // Each run also holds its advance in 1/1000 em, measured as the layout measures it, so a run
+        // that changes the matrix can be placed where the run before it ends.
+        let mut parts: Vec<(Piece, String, u64)> = Vec::new();
         for c in visual.chars() {
+            let width = u64::from(font.char_width(c));
             let (piece, unit) = match primary.and_then(|p| face::glyph_for(p, c)) {
                 Some(glyph) => {
                     let Some(code) = embed::lock(&self.faces).cid(glyph.program, glyph.gid, glyph.width, c) else {
@@ -1165,13 +1179,21 @@ impl Page {
                 None => (Piece::Std(if symbol { Run::Ansi } else { run_kind(c) }), c.to_string()),
             };
             match parts.last_mut() {
-                Some((last, run)) if *last == piece => run.push_str(&unit),
-                _ => parts.push((piece, unit)),
+                Some((last, run, units)) if *last == piece => {
+                    run.push_str(&unit);
+                    *units = units.saturating_add(width);
+                }
+                _ => parts.push((piece, unit, width)),
             }
         }
         let size_text = n(size);
+        let (bold, italic) = font_emphasis(font);
         let mut runs = String::new();
-        for (piece, run) in &parts {
+        // The advance so far, in 1/1000 em, and the matrix and render mode in effect.
+        let mut pen: u64 = 0;
+        let mut slanted: Option<bool> = None;
+        let mut stroked = false;
+        for (piece, run, units) in &parts {
             let (resource, body) = match *piece {
                 Piece::Std(kind) => {
                     let (slot, body) = match kind {
@@ -1194,22 +1216,34 @@ impl Page {
                     (embed::alias_key(program, c), format!("<{run}>"))
                 }
             };
-            let first_run = runs.is_empty();
+            // Synthetic bold of a registered face strokes its glyphs, in the text colour, inside a
+            // graphics state of their own; the render mode is set run by run, so only those runs stroke.
+            let own = takes_synthetic(*piece);
+            let stroke = own && bold;
+            if stroke != stroked {
+                let _ = writeln!(runs, "{} Tr", if stroke { 2 } else { 0 });
+                stroked = stroke;
+            }
             let _ = writeln!(runs, "/{resource} {size_text} Tf");
-            if first_run {
-                let _ = writeln!(runs, "{} Tm", matrix_string(m));
+            let slant = own && italic;
+            if slanted != Some(slant) {
+                // Tm sets the position too: the run starts at the pen, moved along the baseline by the
+                // advance so far. The two matrices differ only in their skew, not in that direction.
+                let m = if slant { skewed } else { plain };
+                let along = pen as f32 * size / 1000.0;
+                let start = [m[0], m[1], m[2], m[3], plain[4] + plain[0] * along, plain[5] + plain[1] * along];
+                let _ = writeln!(runs, "{} Tm", matrix_string(start));
+                slanted = Some(slant);
             }
             let _ = writeln!(runs, "{body} Tj");
+            pen = pen.saturating_add(*units);
         }
-        // Synthetic bold of a registered face: the glyphs are also stroked, in the text colour, inside
-        // a graphics state of their own.
-        let bold = primary.is_some_and(|p| font_emphasis(Font::Face(p)).0);
         let mut s = String::new();
         self.set_fill(&mut s, color);
         if bold {
             let _ = write!(s, "q\n{} w\n", n((size * SYNTHETIC_BOLD_LINE).max(0.2)));
             push_rgb(&mut s, color, true);
-            let _ = write!(s, "\nBT\n2 Tr\n{runs}ET\nQ");
+            let _ = write!(s, "\nBT\n{runs}ET\nQ");
         } else {
             let _ = write!(s, "BT\n{runs}ET");
         }
