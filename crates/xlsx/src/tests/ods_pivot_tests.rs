@@ -261,3 +261,22 @@ fn every_member_of_a_field_is_read_past_the_sixteen_thousandth() {
     assert!(selected.contains(&"ID20000".to_string()), "the item past the cap is shown");
     assert!(!selected.contains(&"ID00001".to_string()), "the hidden item stays hidden");
 }
+
+#[test]
+fn a_sort_by_a_value_the_table_lacks_is_named_as_not_read() {
+    let mut wb = sales();
+    let mut pt = pivot("Sorted", "A4");
+    pt.rows = vec![PivotField { sort: PivotSort::Desc, sort_by: Some("Total".into()), ..field("Region") }];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Total")];
+    add(&mut wb, pt);
+    let bytes = write_ods(&wb).unwrap();
+    let (intact, _) = read_ods(&bytes).unwrap();
+    assert_eq!(intact.sheets[1].pivots[0].rows[0].sort_by.as_deref(), Some("Total"), "the sort by the value reads back");
+    let edited = with_content(&bytes, |c| {
+        assert!(c.contains(r#"table:data-field="Total""#), "the sort names the value");
+        c.replace(r#"table:data-field="Total""#, r#"table:data-field="Gone""#)
+    });
+    let (back, report) = read_ods(&edited).unwrap();
+    assert_eq!(back.sheets[1].pivots[0].rows[0].sort_by, None);
+    assert!(report.warnings.iter().any(|w| w.contains("PivotTables")), "{:?}", report.warnings);
+}

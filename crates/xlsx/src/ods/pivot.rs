@@ -94,7 +94,7 @@ fn table_of(el: &El, sheets: &SheetMap, finals: &[String], unread: &mut u64) -> 
     // The output starts `pages + 1` rows below the area: a blank row after the report filters.
     // LibreOffice adds one more row, its "Filter" caption, unless the filter button is off.
     let pages = read.pages;
-    read.finish(&mut pt);
+    read.finish(&mut pt, unread);
     let filter_row = u32::from(pages > 0 && attr(el, "table:show-filter-button")? != Some("false"));
     let above = if pages == 0 { 0 } else { pages.saturating_add(1).saturating_add(filter_row) };
     pt.anchor = CellRef::new(area.start.row.saturating_add(above), area.start.col);
@@ -230,7 +230,7 @@ impl Fields {
 
     /// Places the fields into the table. The sort-by captions name a value; one that names none is
     /// counted and the field sorts by its labels.
-    fn finish(self, pt: &mut PivotTable) {
+    fn finish(self, pt: &mut PivotTable, unread: &mut u64) {
         let table_subtotals = self.axis.first().is_some_and(|a| a.2);
         pt.subtotals = table_subtotals;
         if let Some((layout, top)) = self.layout {
@@ -241,6 +241,9 @@ impl Fields {
             field.subtotal = (own != table_subtotals).then_some(own);
             if let Some(caption) = sort_by {
                 let found = self.values.iter().find(|(_, captions)| captions.contains(&caption));
+                if found.is_none() {
+                    *unread += 1;
+                }
                 field.sort_by = found.map(|(v, _)| v.name.clone());
             }
             if is_row {
