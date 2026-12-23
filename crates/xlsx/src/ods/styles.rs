@@ -23,6 +23,9 @@ const CELL_PROPS: &str = "style:table-cell-properties";
 /// The cell styles of the document, each mapped once on first use and interned in the table.
 pub(super) struct CellStyles {
     styles: Styles,
+    /// The styles of `styles.xml` alone. A master page and the text styles of its header and footer
+    /// belong to that part, so the page setup reads them from here (see [`CellStyles::page_styles`]).
+    page: Styles,
     cache: HashMap<String, StyleId>,
 }
 
@@ -30,12 +33,19 @@ impl CellStyles {
     /// The document's styles: `styles.xml` when there is one, and the font declarations and
     /// automatic styles of `content`, an `office:document-content` holding only those.
     pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
-        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
+        CellStyles { styles: Styles::read(styles_xml, Some(content)), page: Styles::read(styles_xml, styles_xml), cache: HashMap::new() }
     }
 
-    /// The document's styles as craft-odf reads them, for the page layouts and master pages.
+    /// The document's styles as craft-odf reads them with the content: the cell, table and page styles.
     pub(super) fn styles(&self) -> &Styles {
         &self.styles
+    }
+
+    /// The styles of `styles.xml` for a master page and its header and footer, which name their text
+    /// styles among the automatic styles of that part (craft-odf reads them when the part is passed
+    /// as both parts; the content's own automatic styles do not belong to a master page).
+    pub(super) fn page_styles(&self) -> &Styles {
+        &self.page
     }
 
     /// Whether the table row or column style `name` (of `family`, `table-row` or `table-column`)

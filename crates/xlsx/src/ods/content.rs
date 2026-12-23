@@ -180,7 +180,7 @@ impl<'a> Reader<'a> {
         let attr_of = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         let mut sheet = Sheet::new(name);
         let master = print::master_name(self.styles.styles(), attr_of("table:style-name"));
-        print::page_setup(self.styles.styles(), &master, &mut sheet.print, &mut self.report);
+        print::page_setup(self.styles.page_styles(), &master, &mut sheet.print, &mut self.report);
         sheet.print.excluded = attr_of("table:print") == Some("false");
         let props = self.styles.sheet_props(attr_of("table:style-name"));
         sheet.tab_color = props.tab_color.map(Color::Rgb);

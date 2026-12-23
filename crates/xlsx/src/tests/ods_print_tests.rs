@@ -291,3 +291,20 @@ fn libreoffice_keeps_a_print_area_on_a_sheet_whose_name_has_a_space() {
     let (back, _) = read_ods(&fs::read(&ods).expect("the ods")).expect("the ods reads");
     assert_eq!(back.sheets[0].print.print_area, RangeRef::parse("A1:B2"));
 }
+
+#[test]
+fn header_fonts_come_back_through_a_write_and_a_read_and_a_second_round() {
+    let header = "&\"Arial,Bold\"&12Title &\"Verdana\"&I&U&K1A2B3CItalic";
+    let print = PrintSettings { header: header.into(), footer: "&\"Courier New\"&10Page &P".into(), ..PrintSettings::default() };
+    let (first, report) = read_ods(&write_ods(&sheet_with(print)).unwrap()).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    let text = first.sheets[0].print.header.clone();
+    for code in ["&\"Arial\"", "&12", "&B", "&\"Verdana\"", "&I", "&U", "&K1A2B3C", "Title ", "Italic"] {
+        assert!(text.contains(code), "{code} is not in {text:?}");
+    }
+    assert!(first.sheets[0].print.footer.contains("&\"Courier New\"&10"), "{:?}", first.sheets[0].print.footer);
+    // Written and read again, the codes are the same: nothing is lost or moved.
+    let (second, _) = read_ods(&write_ods(&first).unwrap()).unwrap();
+    assert_eq!(second.sheets[0].print.header, text);
+    assert_eq!(second.sheets[0].print.footer, first.sheets[0].print.footer);
+}
