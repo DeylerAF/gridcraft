@@ -29,7 +29,7 @@ mod layout;
 mod objects;
 mod text;
 
-use draw::{Block, PrintedBlock, draw_block, draw_block_links, draw_headings, make_block, printed_target};
+use draw::{Block, GradientBudget, PrintedBlock, draw_block, draw_block_links, draw_headings, make_block, printed_target};
 use header_footer::draw_header_footer;
 pub use header_footer::{
     HF_FIELDS, HfContext, HfSection, codes_to_fields, expand_header_footer, fields_to_codes, hf_date_time, join_header_footer, split_header_footer,
@@ -52,6 +52,11 @@ fn chart_cost(prims: &[gridcraft_chart::Prim]) -> usize {
 
 /// Most chart cost units (primitives and path points, see [`chart_cost`]) one render draws across all pages.
 const MAX_CHART_PRIMS: usize = 4_000_000;
+
+/// Most gradient pieces (strips or grid rectangles, see `pieces_of` in `draw`) one render draws across
+/// all pages. A gradient cell is 64 or 144 pieces, so without a bound a sheet of them grows the PDF
+/// without limit; past it a gradient cell prints in its first colour alone.
+const MAX_GRADIENT_PIECES: usize = 200_000;
 
 #[cfg(test)]
 use layout::bands;
@@ -119,23 +124,34 @@ pub(crate) const PX_TO_PT: f32 = 0.75;
 /// Most pages one export produces.
 pub const MAX_PAGES: usize = 2000;
 
-/// A rendered PDF and whether some of its Arabic text was set without an Arabic face.
+/// A rendered PDF, whether some of its Arabic text was set without an Arabic face, and whether some
+/// gradient cells were printed in their first colour alone for want of gradient pieces.
 pub struct RenderedPdf {
     pub bytes: Vec<u8>,
     pub pages: usize,
     pub missing_arabic_font: bool,
+    pub gradients_solid: bool,
 }
 
 const MISSING_ARABIC_FONT: &str = "Some Arabic text could not be drawn in this PDF because no Noto Sans Arabic face was found for it.";
+const GRADIENT_BUDGET: &str = "Some gradient fills were printed in their first colour only: this print reached its limit of gradient pieces.";
 
 /// Renders laid-out sheets to a PDF.
 pub fn render_pdf(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str) -> Result<RenderedPdf> {
-    render_pdf_with_image_budget(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES)
+    render_pdf_with_budgets(wb, layouts, file, path, gridcraft_pdf::MAX_DOC_IMAGE_BYTES, MAX_GRADIENT_PIECES)
 }
 
-/// [`render_pdf`] keeping at most `image_bytes` of picture data in the document (tests lower it
-/// to exercise the cap without building gigabytes of pictures).
-fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &str, path: &str, image_bytes: u64) -> Result<RenderedPdf> {
+/// [`render_pdf`] keeping at most `image_bytes` of picture data in the document and at most
+/// `gradient_pieces` gradient pieces (tests lower them to exercise the caps without building
+/// gigabytes of pictures or hundreds of thousands of pieces).
+fn render_pdf_with_budgets(
+    wb: &Workbook,
+    layouts: &[SheetLayout],
+    file: &str,
+    path: &str,
+    image_bytes: u64,
+    gradient_pieces: usize,
+) -> Result<RenderedPdf> {
     let mut doc = PdfDoc::new();
     doc.set_image_budget(image_bytes);
     doc.info.title = if wb.props.title.is_empty() { file.to_string() } else { wb.props.title.clone() };
@@ -149,6 +165,8 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
     let mut pics = PicCache::default();
+    // Gradient pieces are counted over the whole render, as the chart budget is.
+    let mut gradients = GradientBudget::new(gradient_pieces);
     for lay in layouts {
         let Some(sh) = wb.sheet(lay.sheet) else { continue };
         let mut cf = crate::cf::CfCache::new();
@@ -173,7 +191,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
                 let mut x = ox + lay.heading_w * k;
                 for (csi, cs) in csegs.iter().enumerate() {
                     let b = make_block(wb, lay.sheet, sh, *rs, *cs, (x, y), lay);
-                    draw_block(pg, &b, gridlines, &mut cf, &mut pics);
+                    draw_block(pg, &b, gridlines, &mut cf, &mut pics, &mut gradients);
                     draw_block_links(pg, &b, page_index, &mut pending_links);
                     printed_blocks.push(PrintedBlock {
                         page: page_index,
@@ -229,7 +247,7 @@ fn render_pdf_with_image_budget(wb: &Workbook, layouts: &[SheetLayout], file: &s
     let pages = doc.page_count();
     let missing_arabic_font = doc.missing_arabic_font();
     let bytes = doc.finish().map_err(|error| EngineError::Other(error.to_string()))?;
-    Ok(RenderedPdf { bytes, pages, missing_arabic_font })
+    Ok(RenderedPdf { bytes, pages, missing_arabic_font, gradients_solid: gradients.solid })
 }
 
 // ---------------------------------------------------------------- commands
@@ -242,6 +260,9 @@ fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
     let pdf = render_pdf(&d.wb, &lays, &d.display_title(), &path)?;
     if pdf.missing_arabic_font {
         s.ui_requests.push(crate::UiRequest::Message(MISSING_ARABIC_FONT.into()));
+    }
+    if pdf.gradients_solid {
+        s.ui_requests.push(crate::UiRequest::Message(GRADIENT_BUDGET.into()));
     }
     Ok((pdf.bytes, pdf.pages))
 }

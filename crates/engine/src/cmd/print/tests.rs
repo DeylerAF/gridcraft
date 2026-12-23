@@ -1270,7 +1270,7 @@ fn picture_copies_across_pages_stay_within_the_image_budget() {
 
     // 64×64 RGB is 12,288 bytes: a 64 KiB budget holds a handful of page copies, not one per page.
     let budget = 64 * 1024;
-    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_image_budget(&d.wb, &lays, "t", "", budget).unwrap();
+    let RenderedPdf { bytes: capped, pages: capped_pages, .. } = render_pdf_with_budgets(&d.wb, &lays, "t", "", budget, MAX_GRADIENT_PIECES).unwrap();
     assert_eq!(capped_pages, pages, "pages past the budget still print, without the pictures");
     let capped_draws = draws(&capped);
     assert!((1..full_draws / 2).contains(&capped_draws), "{capped_draws} of {full_draws} picture draws kept with a {budget}-byte budget");
@@ -2340,4 +2340,26 @@ fn a_zero_inset_path_gradient_copies_as_it_prints() {
         }
     }
     assert_eq!(pieces, 144);
+}
+
+/// The gradient pieces of one render are bounded by its budget: the cells that fit are painted in full,
+/// and the rest print in their first colour alone, which the render reports. With room for every cell
+/// nothing is left solid.
+#[test]
+fn gradient_pieces_stop_at_the_print_budget_and_the_print_says_so() {
+    let mut s = s();
+    // Forty path cells of 144 pieces each.
+    s.execute("home.fillGradient", json!({"range": "A1:A40", "stops": [[0, "#FF0000"], [1, "#0000FF"]], "path": {}})).unwrap();
+    let d = s.doc().unwrap();
+    let lays = layouts(&d.wb, &PrintOptions::from_params(&json!({}), "file.exportPdf").unwrap());
+    let pieces = |bytes: &[u8]| String::from_utf8_lossy(bytes).matches(" re f\n").count();
+    // Room for one cell's pieces: the first cell is painted, and each of the 39 after it is one solid rectangle.
+    let RenderedPdf { bytes, gradients_solid, .. } = render_pdf_with_budgets(&d.wb, &lays, "t", "", gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 144).unwrap();
+    assert_eq!(pieces(&bytes), 144 + 39);
+    assert!(gradients_solid, "the render reports the cells it left solid");
+    // Room for every cell: all 40 are painted and none is solid.
+    let RenderedPdf { bytes, gradients_solid, .. } =
+        render_pdf_with_budgets(&d.wb, &lays, "t", "", gridcraft_pdf::MAX_DOC_IMAGE_BYTES, 40 * 144).unwrap();
+    assert_eq!(pieces(&bytes), 40 * 144);
+    assert!(!gradients_solid);
 }

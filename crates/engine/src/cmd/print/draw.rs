@@ -22,13 +22,47 @@ fn blend(fg: [u8; 4]) -> Rgb {
     [mix(fg[0]), mix(fg[1]), mix(fg[2])]
 }
 
+/// Strips a linear gradient at a multiple of 90 degrees is painted in, across the cell.
+const STRIPS: usize = 64;
+/// Rectangles per side of the grid any other gradient is painted in.
+const GRID: usize = 12;
+
+/// The gradient pieces one print may still draw. A gradient past the budget is printed in its first
+/// colour alone, and `solid` records that one was, so the print can say so.
+pub(super) struct GradientBudget {
+    left: usize,
+    pub(super) solid: bool,
+}
+
+impl GradientBudget {
+    pub(super) fn new(pieces: usize) -> GradientBudget {
+        GradientBudget { left: pieces, solid: false }
+    }
+
+    /// Takes `pieces` from the budget, or refuses them when they do not fit.
+    fn take(&mut self, pieces: usize) -> bool {
+        if pieces > self.left {
+            self.solid = true;
+            return false;
+        }
+        self.left -= pieces;
+        true
+    }
+}
+
+/// The pieces `g` is painted in: its strips, or its grid. The same test `draw_gradient` makes.
+fn pieces_of(g: &GradientFill) -> usize {
+    match g.kind {
+        GradientKind::Linear { degree } if degree % 90_000 == 0 => STRIPS,
+        _ => GRID * GRID,
+    }
+}
+
 /// Paints a gradient over the cell rectangle `(x, y, w, h)` in page points, clipped to it. The PDF
 /// layer has no shading, so a linear gradient at a multiple of 90 degrees is up to 64 strips across
 /// the cell, and any other gradient a grid of up to 12 by 12 rectangles. Each piece takes the colour
 /// at its centre.
 fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &GradientFill, wb: &Workbook) {
-    const STRIPS: usize = 64;
-    const GRID: usize = 12;
     if w <= 0.0 || h <= 0.0 {
         return;
     }
@@ -379,7 +413,14 @@ impl<'a> Covered<'a> {
 }
 
 /// Draws the cells of a block: fills, gridlines, data bars, borders and text.
-pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut crate::cf::CfCache, pics: &mut PicCache) {
+pub(super) fn draw_block(
+    pg: &mut Page,
+    b: &Block,
+    gridlines: bool,
+    cf: &mut crate::cf::CfCache,
+    pics: &mut PicCache,
+    gradients: &mut GradientBudget,
+) {
     let (bx, by) = (b.xs.first().copied().unwrap_or(0.0), b.ys.first().copied().unwrap_or(0.0));
     let (bw, bh) = (b.xs.last().copied().unwrap_or(bx) - bx, b.ys.last().copied().unwrap_or(by) - by);
     if bw <= 0.0 || bh <= 0.0 {
@@ -454,7 +495,15 @@ pub(super) fn draw_block(pg: &mut Page, b: &Block, gridlines: bool, cf: &mut cra
             continue;
         }
         match (&l.gradient, l.fill) {
-            (Some(g), _) => draw_gradient(pg, (b.text_x(x, w), y, w, h), g, b.wb),
+            (Some(g), fill) => {
+                let rect = (b.text_x(x, w), y, w, h);
+                if gradients.take(pieces_of(g)) {
+                    draw_gradient(pg, rect, g, b.wb);
+                } else if let Some(f) = fill {
+                    // Past the print's gradient budget the cell keeps its first colour alone.
+                    pg.fill_rect(rect.0, rect.1, rect.2, rect.3, f);
+                }
+            }
             (None, Some(f)) => pg.fill_rect(b.text_x(x, w), y, w, h, f),
             (None, None) if merged && gridlines => pg.fill_rect(b.text_x(x, w), y, w, h, [255, 255, 255]),
             (None, None) => {}
