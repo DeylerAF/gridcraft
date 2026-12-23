@@ -170,18 +170,23 @@ fn iso_date_text(sys: gridcraft_core::date::DateSystem, n: f64) -> Option<String
 
 /// A fraction shown as a percentage in `region`: `7%` for 0.07. The percentage is the value times
 /// 100 rounded to 15 significant digits, when reading it back gives the same value; otherwise the
-/// fraction itself, or the scaled value with its sign.
+/// fraction itself, or the scaled value with its sign when that reads back. A value whose
+/// percentage is past the largest number, or reads back as another, is written in scientific
+/// notation: that reads back as the same number, and is not divided by 100 on commit as a bare
+/// number of 1 or more is.
 fn percent_text(n: f64, region: &Region) -> String {
-    let dec = region.decimal.to_string();
     let scaled = n * 100.0;
     let rounded: f64 = format!("{scaled:.14e}").parse().unwrap_or(scaled);
-    if rounded / 100.0 == n {
-        return format!("{rounded}").replace('.', &dec) + "%";
-    }
-    if n.abs() < 1.0 {
-        return format!("{n}").replace('.', &dec);
-    }
-    format!("{scaled}").replace('.', &dec) + "%"
+    let shown = if rounded / 100.0 == n {
+        format!("{rounded}") + "%"
+    } else if n.abs() < 1.0 {
+        format!("{n}")
+    } else if scaled / 100.0 == n {
+        format!("{scaled}") + "%"
+    } else {
+        format!("{n:e}")
+    };
+    shown.replace('.', &region.decimal.to_string())
 }
 
 /// Whether `c` has a formula or Python code that must not be shown: its cell is formatted

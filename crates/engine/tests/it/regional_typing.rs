@@ -432,3 +432,26 @@ fn a_comma_after_a_reference_is_an_argument_separator_not_a_decimal_mark() {
     s.execute("cell.set", json!({"cell": "B2", "input": "=SUM(A1,5)", "regional": true})).unwrap();
     assert_eq!(formula_text(&s, "B2").as_deref(), Some("SUM(A1,5)"));
 }
+
+#[test]
+fn a_huge_number_under_a_percent_format_keeps_its_value_on_commit() {
+    // 1e307 as a percentage is 1e309, past the largest number, so the editor shows it in scientific
+    // notation: that reads back as the same number, and a committed scientific number is not taken
+    // as a percentage (a bare number of 1 or more would be).
+    let samples = [1e307, -1e307, 1.7976931348623157e308, 1.7976931348623157e306, 2.5e306];
+    for tag in REGIONS {
+        for n in samples {
+            let mut s = session(tag);
+            s.execute("cell.set", json!({"cell": "A1", "input": n})).unwrap();
+            s.execute("home.numberFormat", json!({"range": "A1", "code": "0%"})).unwrap();
+            let before = snapshot(&s, "A1");
+            let text = {
+                let d = s.doc().unwrap();
+                let sh = d.wb.active().unwrap();
+                gridcraft_engine::display::edit_text_in(&d.wb, sh, CellRef::parse("A1").unwrap(), region_of(tag))
+            };
+            s.execute("cell.set", json!({"cell": "A1", "input": text, "regional": true})).unwrap();
+            assert_eq!(snapshot(&s, "A1"), before, "{tag} {n:e}: committed {text:?}");
+        }
+    }
+}
