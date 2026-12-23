@@ -1,0 +1,396 @@
+//! Registered faces: reading and refusing, measuring, fallbacks, embedding and emphasis. The test
+//! fonts are built here, glyph by glyph (rectangles), so no font file is kept in the repository.
+
+use std::sync::Arc;
+
+use crate::{Font, PdfDoc, Rgb, emphasized, register_face, set_fallback_faces};
+
+/// One table of a test font.
+struct Table {
+    tag: [u8; 4],
+    data: Vec<u8>,
+}
+
+/// What a test font has: characters with their advances (in font units), the units per em, the
+/// OS/2 `fsType`, and whether it has outlines.
+struct Spec<'a> {
+    chars: &'a [(char, u16)],
+    upem: u16,
+    fs_type: u16,
+    outlines: bool,
+    /// The first character's glyph is a compound glyph made of itself.
+    self_composite: bool,
+}
+
+fn be16(v: u16) -> [u8; 2] {
+    v.to_be_bytes()
+}
+
+fn pad4(v: &mut Vec<u8>) {
+    while !v.len().is_multiple_of(4) {
+        v.push(0);
+    }
+}
+
+/// A TrueType (sfnt) file with the given tables, sorted by tag as the format asks.
+fn sfnt(mut tables: Vec<Table>) -> Vec<u8> {
+    tables.sort_by_key(|t| t.tag);
+    let count = tables.len() as u16;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    let entry_selector = 15 - count.leading_zeros() as u16;
+    let search = (1u16 << entry_selector) * 16;
+    out.extend_from_slice(&be16(count));
+    out.extend_from_slice(&be16(search));
+    out.extend_from_slice(&be16(entry_selector));
+    out.extend_from_slice(&be16(count * 16 - search));
+    let mut offset = 12 + 16 * tables.len();
+    for t in &tables {
+        out.extend_from_slice(&t.tag);
+        out.extend_from_slice(&0u32.to_be_bytes());
+        out.extend_from_slice(&(offset as u32).to_be_bytes());
+        out.extend_from_slice(&(t.data.len() as u32).to_be_bytes());
+        offset += t.data.len().div_ceil(4) * 4;
+    }
+    for t in &tables {
+        out.extend_from_slice(&t.data);
+        pad4(&mut out);
+    }
+    out
+}
+
+/// The glyph of one character: a rectangle `advance` wide, with an empty notdef at glyph 0.
+fn glyph(advance: u16) -> Vec<u8> {
+    let w = i16::try_from(advance).unwrap_or(i16::MAX);
+    let (x0, x1) = (50i16, w - 50);
+    let mut g = Vec::new();
+    for v in [1i16, x0, 0, x1, 700] {
+        g.extend_from_slice(&v.to_be_bytes());
+    }
+    g.extend_from_slice(&be16(3));
+    g.extend_from_slice(&be16(0));
+    g.extend_from_slice(&[1, 1, 1, 1]);
+    // Points (x0,0), (x1,0), (x1,700), (x0,700) as deltas.
+    for d in [x0, x1 - x0, 0, x0 - x1] {
+        g.extend_from_slice(&d.to_be_bytes());
+    }
+    for d in [0i16, 0, 700, -700] {
+        g.extend_from_slice(&d.to_be_bytes());
+    }
+    g
+}
+
+fn build_font(spec: &Spec) -> Vec<u8> {
+    let mut mapped: Vec<(u32, u16)> = Vec::new();
+    let mut glyphs: Vec<Vec<u8>> = vec![Vec::new()];
+    let mut advances: Vec<u16> = vec![spec.upem / 2];
+    for (i, (c, adv)) in spec.chars.iter().enumerate() {
+        if spec.self_composite && i == 0 {
+            // numberOfContours -1, a zero bounding box, then one component: glyph 1 at offset (0, 0).
+            let mut g = Vec::new();
+            for v in [-1i16, 0, 0, 0, 0] {
+                g.extend_from_slice(&v.to_be_bytes());
+            }
+            g.extend_from_slice(&be16(0x0003));
+            g.extend_from_slice(&be16(1));
+            g.extend_from_slice(&0i16.to_be_bytes());
+            g.extend_from_slice(&0i16.to_be_bytes());
+            glyphs.push(g);
+        } else {
+            glyphs.push(glyph(*adv));
+        }
+        advances.push(*adv);
+        mapped.push((*c as u32, (i + 1) as u16));
+    }
+    let n = glyphs.len() as u16;
+    let mut tables = Vec::new();
+    // head
+    let mut head = vec![0u8; 54];
+    head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+    head[18..20].copy_from_slice(&be16(spec.upem));
+    head[36..38].copy_from_slice(&be16(0));
+    head[38..40].copy_from_slice(&be16(0));
+    head[40..42].copy_from_slice(&be16(spec.upem));
+    head[42..44].copy_from_slice(&be16(800));
+    head[50..52].copy_from_slice(&be16(1));
+    tables.push(Table { tag: *b"head", data: head });
+    // hhea
+    let mut hhea = vec![0u8; 36];
+    hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    hhea[4..6].copy_from_slice(&be16(800));
+    hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes());
+    hhea[34..36].copy_from_slice(&be16(n));
+    tables.push(Table { tag: *b"hhea", data: hhea });
+    // maxp
+    let mut maxp = vec![0u8; 32];
+    maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+    maxp[4..6].copy_from_slice(&be16(n));
+    tables.push(Table { tag: *b"maxp", data: maxp });
+    // hmtx
+    let mut hmtx = Vec::new();
+    for a in &advances {
+        hmtx.extend_from_slice(&be16(*a));
+        hmtx.extend_from_slice(&50i16.to_be_bytes());
+    }
+    tables.push(Table { tag: *b"hmtx", data: hmtx });
+    if spec.outlines {
+        let mut glyf = Vec::new();
+        let mut loca = Vec::new();
+        for g in &glyphs {
+            loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
+            glyf.extend_from_slice(g);
+            if glyf.len() % 2 == 1 {
+                glyf.push(0);
+            }
+        }
+        loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
+        tables.push(Table { tag: *b"glyf", data: glyf });
+        tables.push(Table { tag: *b"loca", data: loca });
+    }
+    // cmap, format 4 with one segment per character
+    let mut segments = mapped.clone();
+    segments.sort_by_key(|(c, _)| *c);
+    let mut end = Vec::new();
+    let mut start = Vec::new();
+    let mut delta = Vec::new();
+    for (c, gid) in &segments {
+        end.extend_from_slice(&be16(*c as u16));
+        start.extend_from_slice(&be16(*c as u16));
+        delta.extend_from_slice(&be16(gid.wrapping_sub(*c as u16)));
+    }
+    end.extend_from_slice(&be16(0xFFFF));
+    start.extend_from_slice(&be16(0xFFFF));
+    delta.extend_from_slice(&be16(1));
+    let seg_count = (segments.len() + 1) as u16;
+    let mut sub = Vec::new();
+    sub.extend_from_slice(&be16(4));
+    sub.extend_from_slice(&be16(16 + 8 * seg_count));
+    sub.extend_from_slice(&be16(0));
+    sub.extend_from_slice(&be16(seg_count * 2));
+    sub.extend_from_slice(&[0; 6]);
+    sub.extend_from_slice(&end);
+    sub.extend_from_slice(&be16(0));
+    sub.extend_from_slice(&start);
+    sub.extend_from_slice(&delta);
+    sub.extend_from_slice(&vec![0u8; 2 * seg_count as usize]);
+    let mut cmap = Vec::new();
+    cmap.extend_from_slice(&be16(0));
+    cmap.extend_from_slice(&be16(1));
+    cmap.extend_from_slice(&be16(3));
+    cmap.extend_from_slice(&be16(1));
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend_from_slice(&sub);
+    tables.push(Table { tag: *b"cmap", data: cmap });
+    // name: family (1) and PostScript (6)
+    let family: Vec<u8> = "Test Sans".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+    let ps: Vec<u8> = "TestSans-Regular".encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
+    let mut name = Vec::new();
+    name.extend_from_slice(&be16(0));
+    name.extend_from_slice(&be16(2));
+    name.extend_from_slice(&be16(6 + 12 * 2));
+    for (id, len, off) in [(1u16, family.len(), 0usize), (6, ps.len(), family.len())] {
+        name.extend_from_slice(&be16(3));
+        name.extend_from_slice(&be16(1));
+        name.extend_from_slice(&be16(0x0409));
+        name.extend_from_slice(&be16(id));
+        name.extend_from_slice(&be16(len as u16));
+        name.extend_from_slice(&be16(off as u16));
+    }
+    name.extend_from_slice(&family);
+    name.extend_from_slice(&ps);
+    tables.push(Table { tag: *b"name", data: name });
+    // OS/2 (version 0), with weight class and fsType
+    let mut os2 = vec![0u8; 78];
+    os2[4..6].copy_from_slice(&be16(400));
+    os2[8..10].copy_from_slice(&be16(spec.fs_type));
+    tables.push(Table { tag: *b"OS/2", data: os2 });
+    // post (version 3: no glyph names)
+    let mut post = vec![0u8; 32];
+    post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    tables.push(Table { tag: *b"post", data: post });
+    sfnt(tables)
+}
+
+fn font_bytes(chars: &[(char, u16)]) -> Vec<u8> {
+    build_font(&Spec { chars, upem: 1000, fs_type: 0, outlines: true, self_composite: false })
+}
+
+fn register(bytes: Vec<u8>) -> Font {
+    register_face(Arc::from(bytes), 0).expect("the test font registers")
+}
+
+const BLACK: Rgb = [0, 0, 0];
+
+fn text_of(doc: PdfDoc) -> String {
+    String::from_utf8_lossy(&doc.finish().expect("the document writes")).into_owned()
+}
+
+#[test]
+fn a_registry_keeps_at_most_its_limit_of_faces() {
+    let mut reg = crate::face::TestRegistry::new(2);
+    assert!(reg.register(Arc::from(font_bytes(&[('A', 600)])), 0).is_ok());
+    assert!(reg.register(Arc::from(font_bytes(&[('A', 700)])), 0).is_ok());
+    let err = reg.register(Arc::from(font_bytes(&[('A', 800)])), 0).expect_err("the third face is refused");
+    assert!(err.to_string().contains("at most 2 faces"), "{err}");
+    // Identical bytes are the face already kept, so they need no room.
+    assert!(reg.register(Arc::from(font_bytes(&[('A', 600)])), 0).is_ok());
+}
+
+#[test]
+fn a_face_without_a_character_map_is_refused() {
+    let mut bytes = font_bytes(&[('A', 600)]);
+    // Renamed to a tag that sorts in the same place, so the directory stays valid and only the map is gone.
+    let at = table_record(&bytes, b"cmap").expect("the test font has a cmap");
+    bytes[at..at + 4].copy_from_slice(b"cmaq");
+    let err = register_face(Arc::from(bytes), 0).expect_err("no character map");
+    assert!(err.to_string().contains("character map"), "{err}");
+}
+
+#[test]
+fn the_same_bytes_give_the_same_face() {
+    let bytes = font_bytes(&[('A', 600), ('B', 620)]);
+    let a = register(bytes.clone());
+    let b = register(bytes);
+    assert_eq!(a, b);
+    assert!(matches!(a, Font::Face(_)));
+}
+
+#[test]
+fn faces_the_licence_or_the_subsetter_forbids_are_refused() {
+    for fs_type in [0x0002u16, 0x0100, 0x0200] {
+        let bytes = build_font(&Spec { chars: &[('A', 600)], upem: 1000, fs_type, outlines: true, self_composite: false });
+        let err = register_face(Arc::from(bytes), 0).expect_err("a forbidden embedding is refused");
+        assert!(err.to_string().contains("fsType"), "{err}");
+    }
+    // Preview and print: embedding for reading is allowed.
+    let bytes = build_font(&Spec { chars: &[('A', 600)], upem: 1000, fs_type: 0x0004, outlines: true, self_composite: false });
+    assert!(register_face(Arc::from(bytes), 0).is_ok());
+}
+
+#[test]
+fn unreadable_fonts_and_fonts_without_outlines_are_refused() {
+    assert!(register_face(Arc::from(b"not a font".to_vec()), 0).is_err());
+    assert!(register_face(Arc::from(Vec::new()), 0).is_err());
+    let bytes = build_font(&Spec { chars: &[('A', 600)], upem: 1000, fs_type: 0, outlines: false, self_composite: false });
+    let err = register_face(Arc::from(bytes), 0).expect_err("no outlines");
+    assert!(err.to_string().contains("outlines"), "{err}");
+    assert!(register_face(Arc::from(font_bytes(&[('A', 600)])), 7).is_err(), "no face at index 7");
+}
+
+#[test]
+fn advances_are_the_face_s_in_thousandths_of_an_em() {
+    let bytes = build_font(&Spec { chars: &[('A', 1366), ('B', 500)], upem: 2048, fs_type: 0, outlines: true, self_composite: false });
+    let face = register(bytes);
+    assert_eq!(face.char_width('A'), 667);
+    assert_eq!(face.char_width('B'), 244);
+    assert!(face.can_encode('A'));
+    let width = crate::text_width(face, 10.0, "AB");
+    assert!((width - 9.11).abs() < 0.01, "{width}");
+}
+
+#[test]
+fn a_missing_character_comes_from_a_fallback_face_or_the_standard_font() {
+    let primary = register(font_bytes(&[('a', 500)]));
+    let fallback = register(build_font(&Spec { chars: &[('Ж', 800)], upem: 1000, fs_type: 0, outlines: true, self_composite: false }));
+    set_fallback_faces(&[fallback]);
+    assert_eq!(primary.char_width('Ж'), 800);
+    assert!(primary.can_encode('Ж'));
+    set_fallback_faces(&[]);
+    // Without a fallback, the character is measured as the standard font of the face draws it.
+    assert_eq!(primary.char_width('Ж'), Font::Helvetica.char_width('Ж'));
+    assert!(!primary.can_encode('Ж'));
+    // A WinAnsi character the face lacks is measured by the standard font, as before.
+    assert_eq!(primary.char_width('Z'), Font::Helvetica.char_width('Z'));
+}
+
+#[test]
+fn a_page_of_text_embeds_its_subset_once_for_every_page() {
+    let face = register(font_bytes(&[('H', 700), ('e', 500), ('l', 250), ('o', 560)]));
+    let mut doc = PdfDoc::new();
+    for _ in 0..200 {
+        doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, "Hello");
+    }
+    let bytes = doc.finish().expect("writes");
+    let text = String::from_utf8_lossy(&bytes);
+    assert_eq!(text.matches("/FontFile2 ").count(), 1, "one font program");
+    assert_eq!(text.matches("/Subtype /Type0").count(), 1, "one Type0 font");
+    assert!(text.contains("/Encoding /Identity-H"));
+    assert!(text.contains("/Subtype /CIDFontType2"));
+    assert!(text.contains("/ToUnicode"));
+    assert!(bytes.len() < 200 * 1024, "{} bytes", bytes.len());
+}
+
+#[test]
+fn a_page_of_text_stays_small_and_its_glyphs_are_numbered_in_first_use_order() {
+    let face = register(font_bytes(&[('a', 500), ('b', 520), ('c', 540)]));
+    let mut doc = PdfDoc::new();
+    let long: String = "abc".repeat(100);
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, &long);
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, "cba");
+    let text = text_of(doc);
+    // 'a' is CID 1, 'b' CID 2 and 'c' CID 3, in the order they were first drawn.
+    assert!(text.contains("<000100020003000100020003"), "the first page's codes");
+    assert!(text.contains("<000300020001>"), "the second page reuses the same CIDs");
+    assert!(text.contains("<0001> <0061>"), "ToUnicode maps CID 1 to a");
+    assert!(text.contains("<0003> <0063>"), "ToUnicode maps CID 3 to c");
+    assert!(text.len() < 100 * 1024, "{} bytes", text.len());
+}
+
+#[test]
+fn emphasis_strokes_bold_and_skews_italic_without_a_second_program() {
+    let plain = register(font_bytes(&[('x', 500)]));
+    let bold = emphasized(plain, true, false);
+    let both = emphasized(plain, true, true);
+    assert_ne!(plain, bold);
+    assert_ne!(bold, both);
+    assert_eq!(emphasized(Font::Helvetica, true, true), Font::Helvetica, "standard fonts are not emphasised");
+    let mut doc = PdfDoc::new();
+    let pg = doc.add_page(612.0, 792.0);
+    pg.text(72.0, 72.0, 12.0, both, BLACK, "xx");
+    let text = text_of(doc);
+    assert!(text.contains("2 Tr"), "render mode 2 for synthetic bold");
+    assert!(text.contains(" RG"), "the stroke colour is set");
+    assert_eq!(text.matches("/FontFile2 ").count(), 1, "the emphasised variant shares the program");
+}
+
+/// The position of a table's record in an sfnt file's directory.
+fn table_record(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let count = usize::from(u16::from_be_bytes([*font.get(4)?, *font.get(5)?]));
+    (0..count).map(|i| 12 + 16 * i).find(|rec| font.get(*rec..*rec + 4) == Some(tag))
+}
+
+/// The byte offset of a table in an sfnt file, from its directory.
+fn table_offset(font: &[u8], tag: &[u8; 4]) -> Option<usize> {
+    let rec = table_record(font, tag)?;
+    let off = font.get(rec + 8..rec + 12)?;
+    Some(u32::from_be_bytes([off[0], off[1], off[2], off[3]]) as usize)
+}
+
+/// Draws one character of a face into a new document and writes it: nothing may panic or hang.
+fn draw_and_write(bytes: Vec<u8>, c: char) {
+    let Ok(face) = register_face(Arc::from(bytes), 0) else { return };
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, &c.to_string());
+    let _ = doc.finish();
+}
+
+#[test]
+fn hostile_font_bytes_are_refused_or_bounded_and_never_panic() {
+    let good = font_bytes(&[('A', 600), ('B', 600)]);
+    // Every truncation point: refused or accepted, never a panic.
+    for cut in (0..good.len()).step_by(7) {
+        let _ = register_face(Arc::from(good[..cut].to_vec()), 0);
+    }
+    // Zero units per em is refused.
+    let zero = build_font(&Spec { chars: &[('A', 600)], upem: 0, fs_type: 0, outlines: true, self_composite: false });
+    assert!(register_face(Arc::from(zero), 0).is_err());
+    // A glyph that is a compound of itself: the closure stops at the glyph it already has.
+    let looped = build_font(&Spec { chars: &[('A', 600)], upem: 1000, fs_type: 0, outlines: true, self_composite: true });
+    draw_and_write(looped, 'A');
+    // A cmap that maps past the glyphs the maxp table declares.
+    let mut short = font_bytes(&[('A', 600), ('B', 600)]);
+    let at = table_offset(&short, b"maxp").expect("the test font has maxp");
+    short[at + 4..at + 6].copy_from_slice(&be16(1));
+    draw_and_write(short, 'B');
+}

@@ -47,16 +47,17 @@ pub(crate) fn needed(text: &str) -> bool {
     text.chars().any(|ch| matches!(ch as u32, 0x0600..=0x06ff | 0x0750..=0x077f | 0x0870..=0x089f | 0x08a0..=0x08ff | 0xfb50..=0xfdff | 0xfe70..=0xfefc | 0x10e60..=0x10e7f | 0x1ee00..=0x1eeff))
 }
 
+/// Arabic is shaped with the standard face of a registered face (its Latin runs are drawn in it).
 fn bold(font: Font) -> bool {
     matches!(
-        font,
+        font.standard(),
         Font::HelveticaBold | Font::HelveticaBoldOblique | Font::TimesBold | Font::TimesBoldItalic | Font::CourierBold | Font::CourierBoldOblique
     )
 }
 
 fn italic(font: Font) -> bool {
     matches!(
-        font,
+        font.standard(),
         Font::HelveticaOblique
             | Font::HelveticaBoldOblique
             | Font::TimesItalic
@@ -225,6 +226,7 @@ pub(crate) struct Layout {
 
 /// Positions are in 1/1000 em, matching the Type3 font matrix.
 pub(crate) fn layout(font: Font, text: &str, direction: TextDirection) -> Result<Layout, Error> {
+    let font = font.standard();
     if text.len() > MAX_TEXT_BYTES {
         return Err(Error("Arabic PDF text exceeds the 128 KiB per-line limit".into()));
     }
@@ -482,6 +484,7 @@ impl Subset {
     }
 
     pub(crate) fn text(&mut self, font: Font, text: &str, size: f32, direction: TextDirection) -> Result<String, Error> {
+        let font = font.standard();
         let layout = layout(font, text, direction)?;
         let mut out = format!("/Span << /ActualText {} >> BDC\nBT\n", unicode_string(text, true));
         for item in layout.items {

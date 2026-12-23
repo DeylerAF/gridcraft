@@ -19,9 +19,14 @@
 #![forbid(unsafe_code)]
 
 mod arabic;
+mod embed;
+mod face;
+#[cfg(test)]
+mod face_tests;
 mod metrics;
 mod symbol;
 
+pub use face::{FaceId, MAX_FACES, emphasized, register_face, set_fallback_faces};
 pub use symbol::{symbol_code, symbol_width};
 
 /// Paragraph base direction. Context follows spreadsheet reading order: the first
@@ -73,10 +78,11 @@ impl From<craft_pdf::classic::Error> for Error {
     }
 }
 
-use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 /// RGB colour, 0–255 per channel.
 pub type Rgb = [u8; 3];
@@ -134,10 +140,17 @@ pub enum Font {
     CourierBoldOblique,
     /// Greek letters and mathematical symbols, in the font's own encoding.
     Symbol,
+    /// A face registered with [`register_face`], embedded in the PDF (its glyphs only). Characters
+    /// it lacks come from the fallback faces, then from the standard face it stands in for.
+    Face(FaceId),
 }
 
 /// How many fonts a document can use.
 const FONT_COUNT: usize = 13;
+/// Skew of synthetic italic (x + k·y), the tangent of about 12 degrees (as the Arabic faces use).
+const SYNTHETIC_SKEW: f32 = 0.212_556_56;
+/// Stroke width of synthetic bold, in units of the font size.
+const SYNTHETIC_BOLD_LINE: f32 = 0.03;
 
 /// A font family for [`Font::styled`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -165,9 +178,10 @@ impl Font {
         Font::Symbol,
     ];
 
-    /// PostScript base font name.
+    /// PostScript base font name. For a registered face, that of the standard face it stands in for.
     pub fn base_name(self) -> &'static str {
         match self {
+            Font::Face(_) => self.standard().base_name(),
             Font::Helvetica => "Helvetica",
             Font::HelveticaBold => "Helvetica-Bold",
             Font::HelveticaOblique => "Helvetica-Oblique",
@@ -185,7 +199,17 @@ impl Font {
     }
 
     fn index(self) -> usize {
-        Font::ALL.iter().position(|f| *f == self).unwrap_or(0)
+        let standard = self.standard();
+        Font::ALL.iter().position(|f| *f == standard).unwrap_or(0)
+    }
+
+    /// The standard font this font draws as where it has no glyph of its own: itself for a standard
+    /// font, the standard face of the same style for a registered face.
+    pub(crate) fn standard(self) -> Font {
+        match self {
+            Font::Face(id) => face::standard_of(id),
+            other => other,
+        }
     }
 
     /// The face of `family` with the given weight and slant.
@@ -224,6 +248,9 @@ impl Font {
     /// Whether this font can show `c` by itself (in its own encoding; for the text faces,
     /// without the CID fallback).
     pub fn can_encode(self, c: char) -> bool {
+        if let Font::Face(id) = self {
+            return face::glyph_for(id, c).is_some() || self.standard().can_encode(c);
+        }
         match self {
             Font::Symbol => symbol_code(c).is_some(),
             _ => c == '?' || win_ansi(c) != b'?',
@@ -232,6 +259,12 @@ impl Font {
 
     /// Advance width of a character in 1/1000 em.
     pub fn char_width(self, c: char) -> u16 {
+        if let Font::Face(id) = self {
+            return match face::glyph_for(id, c) {
+                Some(glyph) => glyph.width,
+                None => self.standard().char_width(c),
+            };
+        }
         if self == Font::Symbol {
             return symbol_code(c).and_then(symbol_width).unwrap_or(500);
         }
@@ -367,9 +400,10 @@ fn write_ext_font(out: &mut craft_pdf::classic::Writer, id: u32, face: Font) -> 
 /// The font descriptor of a standard face (values from its Adobe AFM), for a resource that states
 /// its own widths.
 fn font_descriptor(face: Font) -> String {
-    // (flags, bbox, italic angle, ascent, descent, cap height, StemV)
-    let (flags, bbox, italic, ascent, descent, cap, stem) = match face {
-        Font::Helvetica => (32, "-166 -225 1000 931", 0.0, 718, -207, 718, 88),
+    // (flags, bbox, italic angle, ascent, descent, cap height, StemV). Only standard faces get one
+    // here: registered faces are described by their own font program (see `embed`).
+    let (flags, bbox, italic, ascent, descent, cap, stem) = match face.standard() {
+        Font::Helvetica | Font::Face(_) => (32, "-166 -225 1000 931", 0.0, 718, -207, 718, 88),
         Font::HelveticaOblique => (96, "-170 -225 1116 931", -12.0, 718, -207, 718, 88),
         Font::HelveticaBold => (32, "-170 -228 1003 962", 0.0, 718, -207, 718, 140),
         Font::HelveticaBoldOblique => (96, "-174 -228 1114 962", -12.0, 718, -207, 718, 140),
@@ -419,6 +453,27 @@ enum Run {
     Ansi,
     Ext,
     Cid,
+}
+
+/// The font resource a run of text is drawn with: a standard font's run, or a registered face's
+/// (by entry, so runs of one emphasis and one face share a resource).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Piece {
+    Std(Run),
+    Face(FaceId),
+}
+
+/// The synthetic emphasis (bold, italic) of a font: a registered face's own, else none.
+fn font_emphasis(font: Font) -> (bool, bool) {
+    match font {
+        Font::Face(id) => face::emphasis(id),
+        _ => (false, false),
+    }
+}
+
+/// A text or graphics matrix `a b c d e f` for a content stream.
+fn matrix_string(m: [f32; 6]) -> String {
+    m.map(n).join(" ")
 }
 
 fn run_kind(c: char) -> Run {
@@ -634,6 +689,10 @@ pub struct Page {
     arabic: arabic::Subset,
     error: Option<Error>,
     missing_arabic_font: bool,
+    /// The document's registered-face glyphs, shared by its pages (see [`embed::FaceUse`]).
+    faces: Arc<Mutex<embed::FaceUse>>,
+    /// Registered faces this page draws from, by resource name.
+    face_entries: BTreeSet<FaceId>,
 }
 
 /// Most bytes of content per page before further drawing is dropped (keeps hostile inputs from
@@ -981,7 +1040,10 @@ impl Page {
     /// Arabic ink extents with an explicit paragraph base direction.
     pub fn text_vertical_extents_with_direction(&mut self, font: Font, size: f32, text: &str, direction: TextDirection) -> Option<(f32, f32)> {
         if !arabic::shaped(font, text) {
-            return None;
+            // A registered face has its own ascent and descent; a standard font has none.
+            let Font::Face(id) = font else { return None };
+            let m = face::metrics_of(id)?;
+            return Some((m.ascent * size / 1000.0, m.descent * size / 1000.0));
         }
         match arabic::vertical_extents(font, text, direction) {
             Ok((ascent, descent)) => Some((ascent * size / 1000.0, descent * size / 1000.0)),
@@ -1017,18 +1079,23 @@ impl Page {
         let direction = if direction == TextDirection::Context { direction.resolve(text) } else { direction };
         let (sn, cs) = if angle.is_finite() { angle.sin_cos() } else { (0.0, 1.0) };
         // Clockwise in y-down = counter-clockwise negated in PDF's y-up space.
-        let matrix = format!("{} {} {} {} {} {}", n(cs), n(-sn), n(sn), n(cs), n(origin.x), n(self.y(origin.y)));
+        let (ox, oy) = (origin.x, self.y(origin.y));
+        let plain = [cs, -sn, sn, cs, ox, oy];
+        // Synthetic italic of a registered face skews its glyphs in text space, before the rotation:
+        // (x, y) -> (x + k y, y) composed with the rotation gives these six numbers.
+        let skew = if font_emphasis(font).1 { SYNTHETIC_SKEW } else { 0.0 };
+        let skewed = [cs, -sn, skew * cs + sn, cs - skew * sn, ox, oy];
         let size = size.min(10_000.0);
         let shaping = arabic::shaping(font, text);
         self.missing_arabic_font |= shaping == arabic::Shaping::NoFont;
         if shaping == arabic::Shaping::Shaped {
-            self.shaped_text(&matrix, size, font, color, text, direction);
+            self.shaped_text(matrix_string(plain), size, font, color, text, direction);
         } else {
-            self.standard_text(&matrix, size, font, color, text, direction);
+            self.standard_text(skewed, size, font, color, text, direction);
         }
     }
 
-    fn shaped_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+    fn shaped_text(&mut self, matrix: String, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
         if self.saved.len() >= MAX_SAVE_DEPTH {
             return;
         }
@@ -1053,7 +1120,9 @@ impl Page {
         self.text_op(&s);
     }
 
-    fn standard_text(&mut self, matrix: &str, size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+    /// Text set in a standard font, or in a registered face where one draws its characters. `m` is
+    /// the text matrix of the first run.
+    fn standard_text(&mut self, m: [f32; 6], size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
         let visual = match arabic::latin_visual(text, direction) {
             Ok(visual) => visual,
             Err(error) => {
@@ -1061,40 +1130,90 @@ impl Page {
                 return;
             }
         };
-        let fi = font.index();
-        let size = n(size);
-        let mut runs = String::new();
-        // Runs of WinAnsi text use `font`; runs it cannot encode use the CID font. Each `Tj`
-        // advances the text position, so the runs follow each other on the baseline.
+        let std = font.standard();
+        let fi = std.index();
         // Symbol text is one run in Symbol's own encoding (the CID font has no maths symbols).
-        let symbol = font == Font::Symbol;
-        let kind_of = |c: char| if symbol { Run::Ansi } else { run_kind(c) };
-        let mut rest: &str = &visual;
-        while let Some(first) = rest.chars().next() {
-            let kind = kind_of(first);
-            let end = rest.char_indices().find(|(_, c)| kind_of(*c) != kind).map_or(rest.len(), |(i, _)| i);
-            let (run, tail) = rest.split_at(end);
-            let (slot, string) = match kind {
-                Run::Cid => (CID_FONT, pdf_utf16_string(run)),
-                Run::Ext => (EXT_FONT + fi, pdf_ext_string(run)),
-                Run::Ansi => (fi, pdf_string_in(run, symbol)),
+        let symbol = std == Font::Symbol;
+        let primary = match font {
+            Font::Face(id) => Some(id),
+            _ => None,
+        };
+        // Runs: consecutive characters drawn by one font resource. A character a registered face draws
+        // goes to that face; otherwise WinAnsi runs use the standard font, and runs it cannot encode the
+        // CID font (or the Latin Extended-A face), as before.
+        let mut parts: Vec<(Piece, String)> = Vec::new();
+        for c in visual.chars() {
+            let piece = match primary.and_then(|p| face::glyph_for(p, c)) {
+                Some(glyph) => Piece::Face(glyph.entry),
+                None => Piece::Std(if symbol { Run::Ansi } else { run_kind(c) }),
             };
-            if let Some(f) = self.fonts.get_mut(slot) {
-                *f = true;
+            match parts.last_mut() {
+                Some((last, run)) if *last == piece => run.push(c),
+                _ => parts.push((piece, c.to_string())),
             }
-            let first_run = runs.is_empty();
-            let _ = writeln!(runs, "/F{} {} Tf", slot + 1, size);
-            if first_run {
-                let _ = writeln!(runs, "{matrix} Tm");
-            }
-            let _ = writeln!(runs, "{string} Tj");
-            rest = tail;
         }
+        let size_text = n(size);
+        let mut runs = String::new();
+        for (piece, run) in &parts {
+            let (resource, body) = match *piece {
+                Piece::Std(kind) => {
+                    let (slot, body) = match kind {
+                        Run::Cid => (CID_FONT, pdf_utf16_string(run)),
+                        Run::Ext => (EXT_FONT + fi, pdf_ext_string(run)),
+                        Run::Ansi => (fi, pdf_string_in(run, symbol)),
+                    };
+                    if let Some(f) = self.fonts.get_mut(slot) {
+                        *f = true;
+                    }
+                    (format!("F{}", slot + 1), body)
+                }
+                Piece::Face(entry) => {
+                    let Some(primary) = primary else { continue };
+                    let Some(body) = self.face_codes(primary, run) else {
+                        self.error.get_or_insert_with(|| Error("PDF text uses more glyphs than a font can hold".into()));
+                        return;
+                    };
+                    embed::lock(&self.faces).note_face(entry);
+                    self.face_entries.insert(entry);
+                    (embed::resource_key(entry), body)
+                }
+            };
+            let first_run = runs.is_empty();
+            let _ = writeln!(runs, "/{resource} {size_text} Tf");
+            if first_run {
+                let _ = writeln!(runs, "{} Tm", matrix_string(m));
+            }
+            let _ = writeln!(runs, "{body} Tj");
+        }
+        // Synthetic bold of a registered face: the glyphs are also stroked, in the text colour, inside
+        // a graphics state of their own.
+        let bold = primary.is_some_and(|p| font_emphasis(Font::Face(p)).0);
         let mut s = String::new();
         self.set_fill(&mut s, color);
-        let _ = write!(s, "BT\n{runs}ET");
+        if bold {
+            let _ = write!(s, "q\n{} w\n", n((size * SYNTHETIC_BOLD_LINE).max(0.2)));
+            push_rgb(&mut s, color, true);
+            let _ = write!(s, "\nBT\n2 Tr\n{runs}ET\nQ");
+        } else {
+            let _ = write!(s, "BT\n{runs}ET");
+        }
         let s = if visual != text { format!("/Span << /ActualText {} >> BDC\n{s}\nEMC", arabic::unicode_string(text, true)) } else { s };
         self.text_op(&s);
+    }
+
+    /// The hex string of `text`'s CIDs in `primary` (the glyphs each character is drawn with), or
+    /// `None` when a character has no glyph or the font program is full.
+    fn face_codes(&mut self, primary: FaceId, text: &str) -> Option<String> {
+        let mut uses = embed::lock(&self.faces);
+        let mut hex = String::with_capacity(text.len() * 4 + 2);
+        hex.push('<');
+        for c in text.chars() {
+            let glyph = face::glyph_for(primary, c)?;
+            let cid = uses.cid(glyph.program, glyph.gid, glyph.width, &c.to_string())?;
+            let _ = write!(hex, "{cid:04X}");
+        }
+        hex.push('>');
+        Some(hex)
     }
 
     fn text_op(&mut self, s: &str) {
@@ -1202,6 +1321,8 @@ pub struct PdfDoc {
     /// The page last handed out by [`PdfDoc::add_page`] or [`PdfDoc::page_mut`], whose images
     /// may have grown since; its bytes are folded into `image_used` when another page is handed out.
     open_page: Option<usize>,
+    /// The glyphs drawn from registered faces, by every page of the document.
+    faces: Arc<Mutex<embed::FaceUse>>,
 }
 
 /// PackBits-style run-length encoding (PDF `RunLengthDecode`).
@@ -1258,6 +1379,8 @@ impl PdfDoc {
             arabic: arabic::Subset::default(),
             error: None,
             missing_arabic_font: false,
+            faces: Arc::clone(&self.faces),
+            face_entries: BTreeSet::new(),
         });
         let i = self.pages.len() - 1;
         &mut self.pages[i]
@@ -1390,12 +1513,20 @@ impl PdfDoc {
                 out.object(*id, &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name}{enc} >>"))?;
             }
         }
+        // The registered faces the document drew: subset programs, then a Type0 font per face.
+        let face_fonts = std::mem::take(&mut *embed::lock(&self.faces)).write(&mut next, &mut out)?;
         // Images already written, by content hash: (page, image, object id). A hash match is
         // confirmed by comparing the pixels before an object is shared.
         let mut written: HashMap<u64, Vec<(usize, usize, u32)>> = HashMap::new();
         for (pi, ((page, content), links)) in self.pages.iter().zip(contents).zip(page_links).enumerate() {
             let arabic_fonts = page.arabic.write_objects(&mut next, &mut out)?;
-            let page_fonts = format!("{font_dict}{arabic_fonts}");
+            let mut face_resources = String::new();
+            for entry in &page.face_entries {
+                if let Some(font) = face_fonts.get(entry) {
+                    let _ = write!(face_resources, "/{} {font} 0 R ", embed::resource_key(*entry));
+                }
+            }
+            let page_fonts = format!("{font_dict}{arabic_fonts}{face_resources}");
             let mut xobjects = String::new();
             for (k, img) in page.images.iter().enumerate() {
                 let known = written.get(&img.hash).and_then(|c| {
