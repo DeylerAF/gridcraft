@@ -365,6 +365,8 @@ impl Reader<'_> {
             return if dotted.is_some() { text() } else { (parsed.value, parsed.format.map(Cow::Borrowed)) };
         };
         let value = Value::Number(n);
+        // the spaces around a number are not in its format
+        let field = field.trim();
         let is_time = parsed.format.is_some_and(|code| code.contains('h'));
         let is_day = parsed.format.is_some_and(|code| code.contains('y'));
         match parsed.format {
