@@ -635,7 +635,7 @@ pub(crate) struct CondCopy<'a> {
     /// Whether the tiles are transposed.
     pub transpose: bool,
     /// Whether the copy is on the sheet it was copied from. Its rule joins the rule it copies even
-    /// when that rule's priority has moved since the copy (see [`join_copied_rule`]).
+    /// when that rule's priority has moved since the copy (see [`join_target`]).
     pub same_sheet: bool,
     /// The rows a filter hides, which keep what they have.
     pub skip_rows: &'a BTreeSet<u32>,
@@ -784,22 +784,39 @@ fn reads_as(rule: &gridcraft_model::features::CfRule, from: CellRef, live: &grid
     moved == live.rule
 }
 
-/// Joins a copied rule into the live rule it is the same as, so that one rule holds all its ranges.
-/// The same rule has the same rule and stop flag, and, when the copy goes to another sheet, the same
-/// priority. On its own sheet the source's priority may have moved since the copy was made (a rule
-/// added or moved after it), so the priority is not compared there. Returns the copy when no rule
-/// takes it, for the caller to add; `None` when it joined a rule (or had no cells to add).
-fn join_copied_rule(
-    rules: &mut [gridcraft_model::CondFormat],
-    copy: gridcraft_model::CondFormat,
-    same_sheet: bool,
-) -> Option<gridcraft_model::CondFormat> {
+/// A copy placed by a paste, for the copies after it: its cells and the priority it ended with
+/// (`u32::MAX` when it was added after the sheet's own rules).
+struct Placed {
+    ranges: Vec<RangeRef>,
+    priority: u32,
+}
+
+/// Whether any range of `a` shares a cell with any range of `b`, with a box test first.
+fn overlaps(a: &[RangeRef], b: &[RangeRef]) -> bool {
+    let bounds = |r: &[RangeRef]| r.iter().copied().reduce(|x, y| x.union(&y));
+    let (Some(box_a), Some(box_b)) = (bounds(a), bounds(b)) else { return false };
+    box_a.intersects(&box_b) && a.iter().any(|x| b.iter().any(|y| x.intersects(y)))
+}
+
+/// The live rule a copy joins, if any: the first one the copy is the same as, and that keeps the
+/// precedence of the copies placed before it. The same rule has the same rule and stop flag, and,
+/// when the copy goes to another sheet, the same priority. On its own sheet the source's priority
+/// may have moved since the copy was made (a rule added or moved after it), so the priority is not
+/// compared there. A join must not reorder copies that overlap: a copy takes the priority of the
+/// rule it joins, so every placed copy that shares a cell with it must sit above that priority (or
+/// be the same rule). The cut before the copies has left no other rule over their cells.
+fn join_target(rules: &[gridcraft_model::CondFormat], copy: &gridcraft_model::CondFormat, same_sheet: bool, placed: &[Placed]) -> Option<usize> {
     let from = RangeRef::top_left(&copy.ranges)?;
-    let same = rules.iter().position(|live| {
-        (same_sheet || live.priority == copy.priority) && live.stop_if_true == copy.stop_if_true && reads_as(&copy.rule, from, live)
-    });
-    let Some(i) = same else { return Some(copy) };
-    let live = &mut rules[i];
+    rules.iter().position(|live| {
+        (same_sheet || live.priority == copy.priority)
+            && live.stop_if_true == copy.stop_if_true
+            && reads_as(&copy.rule, from, live)
+            && placed.iter().all(|p| p.priority <= live.priority || !overlaps(&p.ranges, &copy.ranges))
+    })
+}
+
+/// Joins a copied rule into the live rule `live`, so that one rule holds all its ranges.
+fn join_into(live: &mut gridcraft_model::CondFormat, copy: gridcraft_model::CondFormat) {
     let before = RangeRef::top_left(&live.ranges);
     live.ranges = join_touching(join_touching(std::mem::take(&mut live.ranges).into_iter().chain(copy.ranges).collect(), false), true);
     if let (Some(before), Some(after)) = (before, RangeRef::top_left(&live.ranges))
@@ -809,7 +826,6 @@ fn join_copied_rule(
             *f = super::super::data::move_rule_formula(f, before, after);
         }
     }
-    None
 }
 
 /// Copies the conditional formats of the block `plan.src`, held by the source sheet's `rules`, onto
@@ -877,11 +893,29 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
     };
     let sh = cx.sheet_mut(dest_sheet)?;
     crate::cmd::data::remove_rule_cells(&mut sh.cond_formats, &cut);
-    let added: Vec<gridcraft_model::CondFormat> =
-        copies.into_iter().filter_map(|copy| join_copied_rule(&mut sh.cond_formats, copy, plan.same_sheet)).collect();
-    // A copied rule that joins no rule comes after the sheet's own rules, in the order it was copied
-    // from: the sheet's rules keep their precedence, and the copies cannot overlap them (the cells
-    // they cover were cut from those rules above).
+    // The copies are placed in the order they were copied from, so that the ones that overlap keep
+    // their precedence: a copy joins a live rule only where that keeps the copies placed before it
+    // above it (see [`join_target`]). A copy that joins no rule is added after the sheet's own
+    // rules, in the order it was copied: the sheet's rules keep their precedence, and the copies
+    // cannot overlap them (the cells they cover were cut from those rules above).
+    let mut placed: Vec<Placed> = Vec::new();
+    let mut added: Vec<gridcraft_model::CondFormat> = Vec::new();
+    for copy in copies {
+        if copy.ranges.is_empty() {
+            continue;
+        }
+        let ranges = copy.ranges.clone();
+        match join_target(&sh.cond_formats, &copy, plan.same_sheet, &placed) {
+            Some(i) => {
+                placed.push(Placed { ranges, priority: sh.cond_formats[i].priority });
+                join_into(&mut sh.cond_formats[i], copy);
+            }
+            None => {
+                placed.push(Placed { ranges, priority: u32::MAX });
+                added.push(copy);
+            }
+        }
+    }
     let mut next = sh.cond_formats.iter().map(|cf| cf.priority).max().unwrap_or(0);
     for mut copy in added {
         next += 1;

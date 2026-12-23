@@ -1727,6 +1727,27 @@ fn the_format_painter_brings_the_rule_to_another_sheet() {
     assert_eq!(cf_rules(&s, 0), ["1 A1:A2 A1>0"]);
 }
 
+fn expression_rule_filled(s: &mut Session, range: &str, formula: &str, fill: &str) {
+    s.execute("home.conditionalFormat", json!({"range": range, "rule": {"type": "expression", "formula": formula}, "style": {"fill": fill}}))
+        .unwrap();
+}
+
+#[test]
+fn a_same_sheet_paste_of_two_overlapping_rules_keeps_their_precedence_beside_a_same_rule() {
+    // A1 holds a red rule above a blue one. D1 holds a blue rule of the same shape above a red rule
+    // at C1: a copy that joined the blue rule at D1 would outrank the red copy at B1.
+    let mut s = cf_book();
+    expression_rule_filled(&mut s, "A1", "=A1>5", "#0000FF");
+    expression_rule_filled(&mut s, "A1", "=A1>0", "#FF0000");
+    expression_rule_filled(&mut s, "C1", "=C1>0", "#FF0000");
+    expression_rule_filled(&mut s, "D1", "=D1>5", "#0000FF");
+    s.execute("edit.copy", json!({"range": "A1"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "formats", "at": "B1"})).unwrap();
+    // The red copy joins the red rule at C1 and the blue copy the blue rule at A1, below it.
+    assert_eq!(cf_rules(&s, 0), ["1 D1 D1>5", "2 B1:C1 B1>0", "3 A1 A1>0", "4 A1:B1 A1>5"]);
+    assert_eq!(saved_rules(&mut s, 0), cf_rules(&s, 0));
+}
+
 // ---------------------------------------------------------------- Each sheet opens at its own cell
 
 /// A workbook of two sheets, "Sheet1" and "Two", where "Two" was last left on `active` and scrolled
