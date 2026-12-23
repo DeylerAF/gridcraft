@@ -159,9 +159,10 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         None => s.doc()?.selection.active,
     };
     // Both spellings take a string, number or boolean, as typed (#697).
-    let input = p.get("input").or_else(|| p.get("value")).map(json_to_input).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let raw = p.get("input").or_else(|| p.get("value")).ok_or_else(|| bad("cell.set", "missing `input` (or `value`)"))?;
+    let input = json_to_input(raw);
     let array = bool_param(p, "array").unwrap_or(false);
-    let region = typing_region(s, p);
+    let region = regional_read(raw, typing_region(s, p));
     let d = s.doc()?;
     if let Some(sh) = d.wb.sheet(sheet)
         && sh.is_protected()
@@ -298,6 +299,14 @@ fn clipped(text: &str) -> String {
 /// the en-US way, which is what the file, agents and macros get by default.
 pub(crate) fn typing_region(s: &Session, p: &Json) -> Option<&'static Region> {
     (bool_param(p, "regional") == Some(true)).then(|| s.region())
+}
+
+/// The region a JSON argument is read in, given the region its command asks for. A JSON number is
+/// already a number, written the way the file keeps it (`1.5`, never the regional `1,5`), so it is
+/// read en-US whatever the region: the regional reader would take `1.5` for a date in es-ES. Only
+/// text is read in `region`.
+pub(crate) fn regional_read<'a>(v: &Json, region: Option<&'a Region>) -> Option<&'a Region> {
+    if matches!(v, Json::Number(_)) { None } else { region }
 }
 
 /// Text typed in `region` as the en-US text the file keeps: a number, date or time becomes its

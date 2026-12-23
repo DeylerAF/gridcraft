@@ -256,10 +256,12 @@ fn criterion_param(p: &Json, sys: DateSystem, region: Option<&gridcraft_core::Re
         let blanks = bool_param(p, "blanks").unwrap_or(false);
         Ok(Some(FilterCriterion::Values { values: vec![], blanks, identities: vec![], dates, calendar_type: None }))
     } else if let Some(c) = p.get("custom") {
-        // A value typed in the session's region (`regional: true`) is compared as its en-US number or text.
+        // A value typed in the session's region (`regional: true`) is compared as its en-US number or text;
+        // a JSON number is already en-US (see `regional_read`).
         let value = |key: &str| {
-            let text = c.get(key).map(crate::cmd::edit::json_to_input).unwrap_or_default();
-            match region {
+            let v = c.get(key);
+            let text = v.map(crate::cmd::edit::json_to_input).unwrap_or_default();
+            match v.and_then(|v| crate::cmd::edit::regional_read(v, region)) {
                 Some(r) => crate::cmd::edit::canonical_input(&text, sys, r),
                 None => text,
             }

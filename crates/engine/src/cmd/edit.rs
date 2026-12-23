@@ -21,7 +21,8 @@ mod rich_format;
 mod selection;
 
 pub(crate) use cell::{
-    canonical_formula, canonical_input, check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula, typing_region,
+    canonical_formula, canonical_input, check_arg_counts, input_to_cell, is_formula_input, json_to_input, parse_typed_formula, regional_read,
+    typing_region,
 };
 use cell::{cell_set, range_fill, range_set_values};
 #[cfg(test)]

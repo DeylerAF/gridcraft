@@ -297,3 +297,35 @@ fn the_accounting_preset_uses_the_chosen_regions_money_sign() {
     plain.execute("home.accounting", json!({"range": "A1"})).unwrap();
     assert!(snapshot(&plain, "A1").2.contains('$'), "{}", snapshot(&plain, "A1").2);
 }
+
+#[test]
+fn a_json_number_is_a_number_in_every_region() {
+    // A JSON number is already the en-US text the file keeps: the regional reader would take `1.5`
+    // for a date in Spanish and German, so it is never read regionally.
+    let numbers = [("A1", 1.5), ("A2", 1234.5), ("A3", -0.1), ("A4", 2.25), ("A5", 100.0)];
+    for tag in ["es-ES", "de-DE", "es-MX"] {
+        let mut s = session(tag);
+        for (a, n) in numbers {
+            s.execute("cell.set", json!({"cell": a, "input": n, "regional": true})).unwrap();
+            assert_eq!(value(&s, a), Value::Number(n), "{tag} cell.set {a}");
+        }
+        for (a, n) in numbers {
+            let cell = a.replace('A', "B");
+            s.execute("range.setValues", json!({"range": cell, "values": [[n]], "regional": true})).unwrap();
+            assert_eq!(value(&s, &cell), Value::Number(n), "{tag} range.setValues {cell}");
+        }
+    }
+}
+
+#[test]
+fn a_json_number_filter_value_is_compared_as_a_number() {
+    let mut s = session("es-ES");
+    s.execute("range.setValues", json!({"range": "A1", "values": [["n"], [1], [2], [3]]})).unwrap();
+    s.execute("selection.set", json!({"range": "A1:A4"})).unwrap();
+    s.execute("data.filter", json!({})).unwrap();
+    s.execute("data.filterBy", json!({"column": 0, "custom": {"op": ">", "value": 1.5}, "regional": true})).unwrap();
+    let d = s.doc().unwrap();
+    let sh = d.wb.active().unwrap();
+    let hidden: Vec<u32> = (1..4u32).filter(|r| sh.rows.get(r).is_some_and(|i| i.hidden)).collect();
+    assert_eq!(hidden, vec![1], "only the 1 is not greater than 1.5");
+}
