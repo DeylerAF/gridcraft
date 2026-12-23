@@ -971,9 +971,10 @@ fn build_craft_cell(input: CellWriteInput<'_>, sid: &dyn Fn(gridcraft_model::Sty
         Value::Number(n) => CraftValue::Number(*n),
         Value::Text(t) if extra.is_some() => CraftValue::Text(t.as_ref().into()),
         Value::Text(t) => {
-            // The runs of the cell's own text, when that is the text written (a header or a spilled
-            // value is other text and keeps none).
-            let rich = if ov.is_none() && extra.is_none() { cell.filter(|x| x.rich_runs().is_some()).and_then(|x| x.rich.as_ref()) } else { None };
+            // The runs of the cell's own text. A header written with its column name keeps them when
+            // the name is the cell's own text; Sst::index drops runs that do not join to the text
+            // written, and a spilled value is other text, so it keeps none.
+            let rich = if extra.is_none() { cell.filter(|x| x.rich_runs().is_some()).and_then(|x| x.rich.as_ref()) } else { None };
             CraftValue::Shared(out.sst.index(t, rich))
         }
         Value::Bool(b) => CraftValue::Bool(*b),

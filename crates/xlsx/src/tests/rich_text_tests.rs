@@ -1,8 +1,8 @@
 //! Rich text cells: the formats of some parts of a cell's text (one word bold, one superscript)
 //! are read from shared and inline strings, kept, and written back as runs.
 
-use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Cell, Color, RichRun, RichText, VertAlign};
+use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_model::{Cell, Color, Font, RichRun, RichText, Table, TableColumn, TotalsFn, VertAlign, Workbook};
 
 use super::minimal;
 use crate::package::Package;
@@ -166,5 +166,82 @@ fn a_cell_whose_runs_no_longer_join_its_value_is_saved_plain() -> Result<(), Box
     let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
     assert!(sst.contains("<si><t>xyz</t></si>"), "{sst}");
     assert!(!sst.contains("<rPr>"), "{sst}");
+    Ok(())
+}
+
+fn bold() -> Option<Font> {
+    Some(Font { bold: true, ..Font::default() })
+}
+
+/// The text of each run with whether it is bold, so a font that comes back equal still compares.
+fn bold_of_runs(runs: &[RichRun]) -> Vec<(String, bool)> {
+    runs.iter().map(|r| (r.text.clone(), r.font.as_ref().is_some_and(|f| f.bold))).collect()
+}
+
+/// A table with one column per name, over `range`.
+fn table(columns: &[&str], range: &str) -> Table {
+    Table {
+        id: 1,
+        name: "Data".into(),
+        range: RangeRef::parse(range).unwrap(),
+        header_row: true,
+        totals_row: false,
+        columns: columns
+            .iter()
+            .map(|name| TableColumn {
+                name: (*name).into(),
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+            })
+            .collect(),
+        style: "TableStyleLight1".into(),
+        banded_rows: true,
+        banded_cols: false,
+        first_col: false,
+        last_col: false,
+        filter_button: true,
+        filter: vec![],
+        table_type: None,
+        connection_id: None,
+        query_table: None,
+    }
+}
+
+#[test]
+fn a_table_header_keeps_the_runs_of_its_own_name() -> Result<(), Box<dyn std::error::Error>> {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).ok_or("no sheet")?;
+    let mut head = Cell::value(Value::text("Name"));
+    head.rich = RichText::from_runs(vec![RichRun { text: "Na".into(), font: bold() }, RichRun { text: "me".into(), font: None }]);
+    sheet.cells.set(at("A1"), head);
+    sheet.cells.set(at("B1"), Cell::value(Value::text("Score")));
+    sheet.cells.set(at("A2"), Cell::value(Value::Number(1.0)));
+    sheet.cells.set(at("B2"), Cell::value(Value::Number(2.0)));
+    sheet.tables.push(table(&["Name", "Score"], "A1:B2"));
+    let (back, _) = read_xlsx(&write_xlsx(&wb)?)?;
+    let head = back.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(head.value, Value::text("Name"));
+    assert_eq!(bold_of_runs(head.rich_runs().ok_or("header lost its runs")?), vec![("Na".to_string(), true), ("me".to_string(), false)]);
+    Ok(())
+}
+
+#[test]
+fn a_table_header_whose_text_is_not_its_column_name_is_saved_plain() -> Result<(), Box<dyn std::error::Error>> {
+    // The column name is written, not the cell's text: the cell's runs do not describe it.
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).ok_or("no sheet")?;
+    let mut head = Cell::value(Value::text("Other"));
+    head.rich = RichText::from_runs(vec![RichRun { text: "Ot".into(), font: bold() }, RichRun { text: "her".into(), font: None }]);
+    sheet.cells.set(at("A1"), head);
+    sheet.cells.set(at("A2"), Cell::value(Value::Number(1.0)));
+    sheet.tables.push(table(&["Name"], "A1:A2"));
+    let (back, _) = read_xlsx(&write_xlsx(&wb)?)?;
+    let head = back.sheet(0).and_then(|s| s.cell(at("A1"))).ok_or("no A1")?;
+    assert_eq!(head.value, Value::text("Name"));
+    assert!(head.rich_runs().is_none());
     Ok(())
 }
