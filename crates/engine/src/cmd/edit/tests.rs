@@ -1681,6 +1681,30 @@ fn a_colour_scale_and_an_icon_set_copied_next_door_each_stay_one_rule() {
 }
 
 #[test]
+fn the_format_painter_over_whole_lines_brings_a_rule_from_one_cell() {
+    // A column holds 1,048,576 cells and a row 16,384: the copy must not make a piece for each.
+    for (target, expected) in [("A:H", "1 A:H A1>0"), ("1:20000", "1 1:20000 A1>0")] {
+        let mut s = cf_book();
+        expression_rule(&mut s, "A1", "=A1>0");
+        s.execute("selection.set", json!({"range": "A1"})).unwrap();
+        s.execute("edit.formatPainter", json!({})).unwrap();
+        s.execute("edit.formatPainter", json!({"apply": target})).unwrap();
+        assert_eq!(cf_rules(&s, 0), [expected], "{target}");
+    }
+}
+
+#[test]
+fn a_tiled_copy_of_a_part_that_leaves_gaps_makes_a_piece_per_tile() {
+    // A1 is one row of its two-row block, so each tile's copy is a cell of its own: C1, C3 and C5.
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1", "=A1>0");
+    s.execute("edit.copy", json!({"range": "A1:A2"})).unwrap();
+    s.execute("selection.set", json!({"range": "C1:C6"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1,C1,C3,C5 A1>0"]);
+}
+
+#[test]
 fn the_format_painter_brings_the_rule_to_another_sheet() {
     let mut s = cf_book();
     expression_rule(&mut s, "A1:A2", "=A1>0");
@@ -1840,3 +1864,4 @@ fn leaving_a_sheet_keeps_its_selected_range_without_making_the_file_dirty() {
     s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
     assert_eq!(s.doc().unwrap().selection.ranges, vec![gridcraft_core::RangeRef::parse("B2:C3").unwrap()]);
 }
+

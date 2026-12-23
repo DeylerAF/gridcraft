@@ -615,8 +615,9 @@ fn paste_validations(
     Ok(())
 }
 
-/// Most copied conditional-format pieces one copy writes before they are joined: a block tiled
-/// over a large area makes a piece per tile.
+/// Most copied conditional-format pieces one copy writes before they are joined. A part makes a
+/// piece per tile unless it fills its tiles' rows or columns (see [`tile_spans`]), so a block tiled
+/// over a large area makes a piece per tile only where it leaves gaps.
 const MAX_CF_COPY_PIECES: u64 = 8_000_000;
 const TOO_MANY_CF_AREAS: &str = "Too many separate conditional-format areas to copy at once.";
 
@@ -821,7 +822,6 @@ fn join_copied_rule(
 /// whether a copied rule has a formula.
 pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rules: &[gridcraft_model::CondFormat], plan: &CondCopy) -> Result<bool> {
     let (h, w) = tile_size(plan.src, plan.transpose);
-    let tiles = tile_count(&plan.rows).saturating_mul(tile_count(&plan.cols));
     let sources: Vec<(&gridcraft_model::CondFormat, Vec<RangeRef>)> = rules
         .iter()
         .filter_map(|cf| {
@@ -840,9 +840,9 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
         ),
         _ => None,
     };
-    let parts_total = sources.iter().map(|(_, parts)| parts.len() as u64).sum::<u64>();
+    let pieces = sources.iter().map(|(_, parts)| piece_count(parts, plan, (h, w))).fold(0u64, u64::saturating_add);
     let keep_len = keep.as_ref().map_or(1, |k| k.len().max(1) as u64);
-    if parts_total.saturating_mul(tiles).saturating_mul(keep_len) > MAX_CF_COPY_PIECES {
+    if pieces.saturating_mul(keep_len) > MAX_CF_COPY_PIECES {
         return Err(EngineError::Other(TOO_MANY_CF_AREAS.into()));
     }
     let mut copies: Vec<gridcraft_model::CondFormat> = Vec::new();
@@ -895,20 +895,19 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
 
 /// The destination runs one source rule's parts make over every tile: each part is translated into
 /// each tile and clipped to the cells written, cut to the populated cells under Skip Blanks, without
-/// the hidden rows, and the pieces that stack are joined.
+/// the hidden rows, and the pieces that stack are joined. A part's pieces are the products of its row
+/// spans and column spans (see [`tile_spans`]).
 fn copied_runs(parts: &[RangeRef], plan: &CondCopy, keep: Option<&[RangeRef]>, (h, w): (i64, i64)) -> Vec<RangeRef> {
     let mut joiner = RunJoiner::default();
-    for tr in plan.rows.clone() {
-        for tc in plan.cols.clone() {
-            let top = i64::from(plan.anchor.row) + tr * h;
-            let left = i64::from(plan.anchor.col) + tc * w;
-            for part in parts {
-                let (r0, c0, r1, c1) = tile_offsets(*part, plan.src, plan.transpose);
+    for part in parts {
+        let (r0, c0, r1, c1) = tile_offsets(*part, plan.src, plan.transpose);
+        for (top, bottom) in tile_spans(plan.anchor.row, &plan.rows, h, r0, r1) {
+            for (left, right) in tile_spans(plan.anchor.col, &plan.cols, w, c0, c1) {
                 // In i64, so that tiles off the sheet drop out, clipped to the cells written.
-                let r_lo = (top + r0).max(i64::from(plan.area.start.row));
-                let r_hi = (top + r1).min(i64::from(plan.area.end.row));
-                let c_lo = (left + c0).max(i64::from(plan.area.start.col));
-                let c_hi = (left + c1).min(i64::from(plan.area.end.col));
+                let r_lo = top.max(i64::from(plan.area.start.row));
+                let r_hi = bottom.min(i64::from(plan.area.end.row));
+                let c_lo = left.max(i64::from(plan.area.start.col));
+                let c_hi = right.min(i64::from(plan.area.end.col));
                 if r_lo > r_hi || c_lo > c_hi {
                     continue;
                 }
@@ -927,6 +926,35 @@ fn copied_runs(parts: &[RangeRef], plan: &CondCopy, keep: Option<&[RangeRef]>, (
         }
     }
     join_touching(join_touching(joiner.runs, false), true)
+}
+
+/// The sheet rows (or columns) a part covers over the tiles `tiles`, of `step` cells each from
+/// `anchor`, as (first, last) pairs. Where the part fills each tile's rows (or columns), the tiles
+/// touch, so they make one span; otherwise each tile makes its own span. `lo` and `hi` are the
+/// part's first and last offsets in a tile.
+fn tile_spans(anchor: u32, tiles: &std::ops::RangeInclusive<i64>, step: i64, lo: i64, hi: i64) -> Vec<(i64, i64)> {
+    if tiles.is_empty() {
+        return Vec::new();
+    }
+    let origin = i64::from(anchor);
+    if lo == 0 && hi == step - 1 {
+        return vec![(origin + tiles.start() * step, origin + tiles.end() * step + step - 1)];
+    }
+    tiles.clone().map(|t| (origin + t * step + lo, origin + t * step + hi)).collect()
+}
+
+/// How many spans [`tile_spans`] gives the same arguments, without making them.
+fn span_count(tiles: &std::ops::RangeInclusive<i64>, step: i64, lo: i64, hi: i64) -> u64 {
+    if lo == 0 && hi == step - 1 { u64::from(!tiles.is_empty()) } else { tile_count(tiles) }
+}
+
+/// The pieces a copy of `parts` makes before they are joined: one for each row span and column span
+/// of each part (see [`tile_spans`]).
+fn piece_count(parts: &[RangeRef], plan: &CondCopy, (h, w): (i64, i64)) -> u64 {
+    parts.iter().fold(0u64, |total, part| {
+        let (r0, c0, r1, c1) = tile_offsets(*part, plan.src, plan.transpose);
+        total.saturating_add(span_count(&plan.rows, h, r0, r1).saturating_mul(span_count(&plan.cols, w, c0, c1)))
+    })
 }
 
 fn push_piece(joiner: &mut RunJoiner, piece: RangeRef, skip_rows: &BTreeSet<u32>) {
