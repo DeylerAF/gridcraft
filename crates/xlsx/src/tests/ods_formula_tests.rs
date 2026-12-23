@@ -68,7 +68,7 @@ fn errors_and_missing_arguments_translate() {
 
 #[test]
 fn references_to_other_documents_are_refused_as_external() {
-    assert_eq!(engine("of:=['file:///home/x/other.ods'#$Sheet1.A1]"), Err(Refused::External));
+    assert_eq!(engine("of:=['file:///shared/other.ods'#$Sheet1.A1]"), Err(Refused::External));
     assert_eq!(engine("of:=['../other.ods'#$Sheet1.A1:.B2]"), Err(Refused::External));
 }
 
