@@ -155,7 +155,7 @@ fn date_text_in(wb: &Workbook, cell: &gridcraft_model::Cell, n: f64, code: &str,
 }
 
 /// The ISO form of a serial: `yyyy-mm-dd`, `hh:mm:ss` for a time alone, both for a date-time.
-fn iso_date_text(sys: gridcraft_core::date::DateSystem, n: f64) -> Option<String> {
+pub(crate) fn iso_date_text(sys: gridcraft_core::date::DateSystem, n: f64) -> Option<String> {
     let dt = gridcraft_core::date::datetime_from_serial(sys, n)?;
     let time = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);

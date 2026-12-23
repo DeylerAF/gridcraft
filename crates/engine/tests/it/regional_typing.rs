@@ -503,3 +503,20 @@ fn a_conditional_format_bound_given_as_a_formula_reads_in_the_region() {
     assert_eq!(cell_is_value(&regional).as_deref(), Some("ROUND(C1,2)"), "the bound is stored in the file's en-US syntax");
     assert_eq!(cell_is_value(&regional), cell_is_value(&en));
 }
+
+#[test]
+fn a_regional_list_of_dates_is_stored_as_the_days_it_reads() {
+    let mut s = session("es-ES");
+    // In es-ES these are 5 and 6 April 2026, day first. The list is stored as dates the file reads
+    // the same way in every region, not as the serial numbers they become.
+    s.execute("data.validation", json!({"range": "A1:A3", "type": "list", "formula1": "5/4/2026;6/4/2026", "regional": true})).unwrap();
+    // The file keeps the same list as en-US keeps the same days typed as ISO dates.
+    let mut en = session("en-US");
+    en.execute("data.validation", json!({"range": "A1:A3", "type": "list", "formula1": "2026-04-05,2026-04-06"})).unwrap();
+    let stored = |s: &Session| {
+        let d = s.doc().unwrap();
+        d.wb.active().unwrap().validations[0].f1.clone()
+    };
+    assert_eq!(stored(&s), stored(&en));
+    assert!(stored(&s).contains("2026-04-05,2026-04-06"), "{}", stored(&s));
+}

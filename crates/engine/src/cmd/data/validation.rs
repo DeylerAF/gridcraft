@@ -261,7 +261,7 @@ fn regional_rule_text(text: &str, kind: ValidationKind, sys: gridcraft_core::dat
             let items = text
                 .split(region.list_separator)
                 .map(|item| {
-                    let canonical = crate::cmd::edit::canonical_input(item.trim(), sys, region);
+                    let canonical = regional_list_item(item.trim(), sys, region);
                     if canonical.contains(',') {
                         Err(bad(
                             "data.validation",
@@ -276,6 +276,19 @@ fn regional_rule_text(text: &str, kind: ValidationKind, sys: gridcraft_core::dat
         }
         _ if is_formula => crate::cmd::edit::canonical_formula(text, region),
         _ => Ok(crate::cmd::edit::canonical_input(text.trim(), sys, region)),
+    }
+}
+
+/// A list item typed in `region`, as the file keeps it: a number as its en-US text, a date or time
+/// as the ISO form of the same serial (the day is the same in every region, where a region's own
+/// order is not), and other text as typed.
+fn regional_list_item(item: &str, sys: gridcraft_core::date::DateSystem, region: &gridcraft_core::Region) -> String {
+    let parsed = gridcraft_core::parse::parse_input_in(item, sys, region);
+    match (parsed.value, parsed.format) {
+        (Value::Number(n), Some(code)) if crate::display::parsed(code).is_date() => {
+            crate::display::iso_date_text(sys, n).unwrap_or_else(|| gridcraft_core::number_to_text(n))
+        }
+        _ => crate::cmd::edit::canonical_input(item, sys, region),
     }
 }
 
