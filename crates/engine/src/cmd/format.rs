@@ -1,7 +1,7 @@
 //! Formatting: Home › Font, Alignment, Number, Styles, Cells › Format.
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
+use gridcraft_model::style::{GradientFill, GradientKind, GradientStop, MAX_GRADIENT_STOPS};
 use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
 use serde_json::{Value as Json, json};
 
@@ -740,7 +740,7 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(fill) = patch.get_mut("fill").and_then(Json::as_object_mut) {
         fill.entry("gradient").or_insert(Json::Null);
     }
-    check_patch_gradient(&patch)?;
+    check_patch_gradient(s, &patch)?;
     if let Some(fields) = patch.as_object_mut() {
         if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
             if !id
@@ -796,12 +796,13 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// What `home.formatCells` refuses in a gradient the patch states: what `home.fillGradient` refuses in
-/// its own gradient ([`gradient_param`]). That is 2 to 10 stops, each at a position from 0 to 1 with a
-/// colour that is not automatic, a path's insets from 0 to 1, a degree from 0 to 360, and one kind of
-/// gradient, not a degree and a path together. The patch's own JSON is checked, because the stored
-/// gradient clamps the values it refuses. Only a gradient in the patch is checked: a file's gradient
-/// that the dialog leaves alone is not refused.
-fn check_patch_gradient(patch: &Json) -> Result<()> {
+/// its own gradient ([`gradient_param`]). That is 2 to 10 stops, or more when the workbook already holds
+/// the gradient ([`stored_gradient`]), each at a position from 0 to 1 with a colour that is not
+/// automatic, a path's insets from 0 to 1, a degree from 0 to 360, and one kind of gradient, not a degree
+/// and a path together. The patch's own JSON is checked, because the stored gradient clamps the values it
+/// refuses. Only a gradient in the patch is checked: a file's gradient that the dialog leaves alone is not
+/// refused.
+fn check_patch_gradient(s: &Session, patch: &Json) -> Result<()> {
     const CMD: &str = "home.formatCells";
     let Some(gradient) = patch.pointer("/fill/gradient").filter(|g| g.is_object()) else { return Ok(()) };
     let is_fraction = |v: &Json| v.as_f64().is_some_and(|v| (0.0..=1.0).contains(&v));
@@ -818,7 +819,11 @@ fn check_patch_gradient(patch: &Json) -> Result<()> {
         return Err(bad(CMD, "a path inset is a number from 0 to 1"));
     }
     let stops = gradient.get("stops").and_then(Json::as_array).map_or(&[][..], Vec::as_slice);
-    if !GRADIENT_STOPS.contains(&stops.len()) {
+    // A cell's style, copied whole from cell.get, carries a gradient the file or the model holds, which may
+    // have up to the model's cap. Any other gradient is one the command states, and takes 2 to 10 stops.
+    let stated = GRADIENT_STOPS.contains(&stops.len());
+    let held = stops.len() > *GRADIENT_STOPS.end() && stops.len() <= MAX_GRADIENT_STOPS && stored_gradient(s, gradient);
+    if !(stated || held) {
         return Err(bad(CMD, "`stops` takes 2 to 10 colours"));
     }
     if stops.iter().any(|stop| !stop.get("position").is_some_and(is_fraction)) {
@@ -829,6 +834,15 @@ fn check_patch_gradient(patch: &Json) -> Result<()> {
         return Err(bad(CMD, "a gradient's stops need colours, none automatic"));
     }
     Ok(())
+}
+
+/// Whether the workbook already holds `gradient`: some cell style carries exactly this gradient, as the
+/// model stores it (its stops sorted and within the cap). A gradient a patch states is never held, so it
+/// does not get past the command's stop limit.
+fn stored_gradient(s: &Session, gradient: &Json) -> bool {
+    let Ok(wanted) = serde_json::from_value::<GradientFill>(gradient.clone()) else { return false };
+    let Ok(doc) = s.doc() else { return false };
+    doc.wb.styles.iter().any(|(_, style)| style.fill.gradient.as_deref() == Some(&wanted))
 }
 
 /// Merges a style patch into a style's JSON. A gradient in the patch replaces the style's gradient as
@@ -1637,6 +1651,33 @@ mod gradient_tests {
         // One stop is no gradient, so Format Cells refuses it.
         let one = json!({"fill": {"gradient": {"stops": [{"position": 0, "color": {"Rgb": 0}}]}}});
         assert!(s.execute("home.formatCells", json!({"range": "A1", "style": one})).is_err());
+    }
+
+    /// A gradient the workbook holds with more stops than a command states (up to the model's cap, as an
+    /// imported file gives it) is a whole style that `cell.get` reports and a copy sends back. The copy
+    /// must write it unchanged, while a new gradient of the same size is still refused.
+    #[test]
+    fn a_stored_gradient_with_more_than_ten_stops_is_copied_back_by_format_cells() {
+        let mut s = session();
+        let stops: Vec<GradientStop> = (0..12u32).map(|i| GradientStop::new(f64::from(i) / 11.0, Color::Rgb(i * 0x0001_0101))).collect();
+        let gradient = GradientFill::new(GradientKind::linear(45.0), stops);
+        let doc = s.doc_mut().unwrap();
+        let wb = std::sync::Arc::make_mut(&mut doc.wb);
+        let style = wb.styles.derive(StyleId::DEFAULT, |st| st.fill = Fill::gradient(gradient.clone()));
+        wb.sheet_mut(0).unwrap().set_style(CellRef::new(0, 0), style);
+        assert_eq!(fill(&mut s, "A1")["gradient"]["stops"].as_array().map(Vec::len), Some(12));
+        let copied = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+        s.execute("home.formatCells", json!({"range": "B1", "style": copied})).unwrap();
+        assert_eq!(fill(&mut s, "B1")["gradient"], fill(&mut s, "A1")["gradient"]);
+        // A gradient the command states is refused past ten stops, even one of the same size as the stored
+        // gradient, because the workbook does not hold it. A refused patch writes nothing.
+        let eleven: Vec<Json> = (0..11).map(|i| json!({"position": f64::from(i) / 10.0, "color": {"Rgb": 0}})).collect();
+        let stated = json!({"fill": {"gradient": {"stops": eleven}}});
+        assert!(s.execute("home.formatCells", json!({"range": "C1", "style": stated})).is_err());
+        let other_twelve: Vec<Json> = (0..12).map(|i| json!({"position": f64::from(i) / 11.0, "color": {"Rgb": 0x123456}})).collect();
+        let stated = json!({"fill": {"gradient": {"degree": 45.0, "stops": other_twelve}}});
+        assert!(s.execute("home.formatCells", json!({"range": "C1", "style": stated})).is_err());
+        assert!(fill(&mut s, "C1")["gradient"].is_null(), "a refused patch writes nothing");
     }
 
     #[test]
