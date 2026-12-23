@@ -377,6 +377,28 @@ fn draw_and_write(bytes: Vec<u8>, c: char) {
     assert!(pdf.starts_with(b"%PDF-"), "a PDF");
 }
 
+/// Points the outline of glyph `gid` past the end of the glyf table. The font still reads and its
+/// trial subset passes (that reads no glyph), but the subsetter cannot take this glyph.
+fn damage_glyph(font: &mut [u8], gid: usize) {
+    let loca = table_offset(font, b"loca").expect("the test font has loca");
+    // The test fonts use long loca entries: glyph `gid` ends at entry `gid + 1`.
+    let at = loca + 4 * (gid + 1);
+    font[at..at + 4].copy_from_slice(&0x0FFF_FFFFu32.to_be_bytes());
+}
+
+#[test]
+fn a_glyph_the_subsetter_cannot_take_falls_back_instead_of_failing_the_export() {
+    let mut bytes = font_bytes(&[('A', 600), ('B', 600)]);
+    damage_glyph(&mut bytes, 2);
+    let face = register(bytes);
+    assert_eq!(face.char_width('A'), 600, "the intact glyph keeps its advance");
+    assert_eq!(face.char_width('B'), Font::Helvetica.char_width('B'), "the damaged glyph is measured as the standard font draws it");
+    let mut doc = PdfDoc::new();
+    doc.add_page(612.0, 792.0).text(72.0, 72.0, 12.0, face, BLACK, "AB A");
+    let text = text_of(doc);
+    assert!(text.contains("/FontFile2 "), "the intact glyphs are embedded");
+}
+
 #[test]
 fn hostile_font_bytes_are_refused_or_bounded_and_never_panic() {
     let good = font_bytes(&[('A', 600), ('B', 600)]);

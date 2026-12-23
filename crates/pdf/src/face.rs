@@ -89,7 +89,9 @@ fn registry() -> MutexGuard<'static, Registry> {
 /// The same buffer (or identical bytes) and index give the same font. A face is refused, with the
 /// reason, when it cannot be read, has no Unicode character map or no outlines, forbids embedding
 /// in its OS/2 `fsType` (restricted licence, bitmap-only, or no subsetting), or the subsetter
-/// cannot take it. At most [`MAX_FACES`] faces are kept.
+/// cannot take it. A single glyph the subsetter cannot take is not drawn from the face: its
+/// characters fall back to the fallback faces or the standard font, and the export still succeeds.
+/// At most [`MAX_FACES`] faces are kept.
 pub fn register_face(data: Arc<[u8]>, index: u32) -> Result<Font, Error> {
     register_into(&mut registry(), data, index)
 }
@@ -301,8 +303,23 @@ fn measure_uncached(program: &Program, c: char) -> (u32, u16) {
     let Some(advance) = font.glyph_metrics(Size::unscaled(), LocationRef::default()).advance_width(GlyphId::new(gid.to_u32())) else {
         return (0, 0);
     };
+    if !takes_glyph(program, gid.to_u32()) {
+        return (0, 0);
+    }
     let width = (advance * 1000.0 / upem).round().clamp(0.0, f32::from(u16::MAX)) as u16;
     (gid.to_u32(), width)
+}
+
+/// Whether the subsetter takes glyph `gid` of the program on its own, as the writer will take it.
+/// A glyph it cannot read (a damaged outline, say) is not drawn from the face: its characters fall
+/// back to the fallback faces or the standard font, instead of failing the export at write time.
+fn takes_glyph(program: &Program, gid: u32) -> bool {
+    let Ok(gid) = u16::try_from(gid) else { return false };
+    let mut remapper = subsetter::GlyphRemapper::new();
+    remapper.remap(gid);
+    // A panic inside the subsetter refuses the glyph, as it refuses the face at registration.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| subsetter::subset_with_variations(&program.data[..], program.index, &[], &remapper)))
+        .is_ok_and(|subset| subset.is_ok())
 }
 
 /// The standard face a registered face stands in for where a character has no glyph in any face.
