@@ -537,6 +537,15 @@ fn rows_hidden_by_a_filter_are_written_as_filtered_and_the_others_as_collapsed()
 }
 
 #[test]
+fn an_autofilter_whose_buttons_are_hidden_is_named_as_read_with_them_shown() {
+    let ranges = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="false"><table:filter><table:filter-and><table:filter-condition table:value="North" table:operator="=" table:field-number="0"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
+    let (wb, warnings) = read(&lo_sheets(), ranges);
+    let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert_eq!(lists.criteria.len(), 1, "the criterion is kept");
+    assert!(warnings.iter().any(|w| w.contains("filter buttons") && w.contains("shown")), "{warnings:?}");
+}
+
+#[test]
 fn a_million_set_items_and_groups_nested_deeply_are_bounded_and_left_out() {
     let items: String = (0..1_000_000).map(|i| format!(r#"<table:filter-set-item table:value="v{i}"/>"#)).collect();
     let million = format!(

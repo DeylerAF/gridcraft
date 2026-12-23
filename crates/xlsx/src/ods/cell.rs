@@ -31,6 +31,8 @@ pub(super) struct Counts {
     pub(super) lines_left_out: bool,
     /// Hyperlinks not kept: a second link in a cell, or a location GridCraft cannot read.
     pub(super) links_unread: u64,
+    /// AutoFilters whose filter buttons the file hides: they are shown here and in a saved copy.
+    pub(super) hidden_buttons: u64,
 }
 
 /// What the read has taken in and stored so far, against the limits.

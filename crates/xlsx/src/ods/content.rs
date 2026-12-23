@@ -588,7 +588,7 @@ impl Reader<'_> {
                 Arc::make_mut(sheet).validations = sheet_validations;
             }
         }
-        database::apply(&mut self.wb, std::mem::take(&mut self.database), &mut self.counts.unread_blocks);
+        database::apply(&mut self.wb, std::mem::take(&mut self.database), &mut self.counts.unread_blocks, &mut self.counts.hidden_buttons);
         pivot::apply(&mut self.wb, std::mem::take(&mut self.pivots), &mut self.counts.unread_blocks);
         let c = &self.counts;
         if c.external > 0 {
@@ -614,6 +614,12 @@ impl Reader<'_> {
             self.report.warn(format!(
                 "{} named expressions, database ranges, validations, conditional formats or PivotTables were not read.",
                 c.unread_blocks
+            ));
+        }
+        if c.hidden_buttons > 0 {
+            self.report.warn(format!(
+                "The filter buttons of {} AutoFilter(s) are hidden in the file; they are shown here and in a saved copy.",
+                c.hidden_buttons
             ));
         }
         if c.links_unread > 0 {

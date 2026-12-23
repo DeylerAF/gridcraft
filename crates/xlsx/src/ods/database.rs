@@ -278,13 +278,14 @@ fn flag(el: &El, name: &str, default: bool) -> Result<bool, IoError> {
 }
 
 /// Puts the database ranges into the workbook: an anonymous range becomes the AutoFilter of its
-/// sheet, a named one a table. What does not fit is counted in `unread`.
-pub(super) fn apply(wb: &mut Workbook, ranges: Vec<Range>, unread: &mut u64) {
+/// sheet, a named one a table. What does not fit is counted in `unread`, and an AutoFilter whose
+/// buttons were hidden in `hidden_buttons`.
+pub(super) fn apply(wb: &mut Workbook, ranges: Vec<Range>, unread: &mut u64, hidden_buttons: &mut u64) {
     let mut names = Names::default();
     let mut next_id = 1u32;
     for r in ranges {
         if r.name.starts_with(ANONYMOUS_PREFIX) {
-            set_autofilter(wb, r, unread);
+            set_autofilter(wb, r, unread, hidden_buttons);
         } else {
             add_table(wb, r, &mut next_id, &mut names, unread);
         }
@@ -292,8 +293,9 @@ pub(super) fn apply(wb: &mut Workbook, ranges: Vec<Range>, unread: &mut u64) {
 }
 
 /// The AutoFilter of a sheet. A range with no buttons and no criteria is a sort range, which has
-/// nothing to show, so it is passed over.
-fn set_autofilter(wb: &mut Workbook, r: Range, unread: &mut u64) {
+/// nothing to show, so it is passed over. The model has no flag for hidden buttons, so an AutoFilter
+/// read with its buttons hidden is counted in `hidden_buttons`, and its buttons show again.
+fn set_autofilter(wb: &mut Workbook, r: Range, unread: &mut u64, hidden_buttons: &mut u64) {
     if !r.buttons && r.criteria.is_empty() {
         return;
     }
@@ -305,6 +307,9 @@ fn set_autofilter(wb: &mut Workbook, r: Range, unread: &mut u64) {
     if sheet.autofilter.is_some() || !r.header {
         *unread += 1;
         return;
+    }
+    if !r.buttons {
+        *hidden_buttons += 1;
     }
     sheet.autofilter = Some(AutoFilter { range: r.range, criteria: r.criteria });
 }
