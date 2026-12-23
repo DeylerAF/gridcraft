@@ -46,6 +46,24 @@ fn the_operations_a_protected_sheet_allows_read_back() {
 }
 
 #[test]
+fn every_operation_the_file_holds_reads_back() {
+    let mut wb = Workbook::new();
+    wb.sheet_mut(0).unwrap().protection = Some(SheetProtection {
+        select_locked: true,
+        select_unlocked: true,
+        insert_columns: true,
+        insert_rows: true,
+        delete_columns: true,
+        delete_rows: true,
+        autofilter: true,
+        ..Default::default()
+    });
+    let (back, warnings) = round_trip(&wb);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(back.sheets[0].protection, wb.sheets[0].protection);
+}
+
+#[test]
 fn a_protected_sheet_that_allows_nothing_reads_back_protected() {
     let mut wb = Workbook::new();
     wb.sheet_mut(0).unwrap().protection = Some(SheetProtection::default());

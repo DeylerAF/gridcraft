@@ -31,6 +31,7 @@ mod locale_numfmt;
 mod malformed;
 mod multilevel_category_roundtrip;
 mod note_box;
+mod ods_audit_tests;
 mod ods_encrypted_tests;
 mod ods_everything_tests;
 mod ods_formula_tests;
