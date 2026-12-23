@@ -5,7 +5,7 @@ use gridcraft_core::CellRef;
 use gridcraft_model::{Color, Visibility};
 
 use super::make_zip;
-use crate::{IoError, read_ods};
+use crate::{IoError, read_ods, write_ods};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const MANIFEST: &[u8] = br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"#;
@@ -161,4 +161,59 @@ fn a_repeated_cell_whose_copies_would_exceed_the_text_limit_is_refused_before_it
         r##"<table:table table:name="A"><table:table-row><table:table-cell table:number-columns-repeated="16000" office:value-type="string"><text:p>{long}</text:p></table:table-cell></table:table-row></table:table>"##
     );
     assert!(matches!(read_ods(&package("", &body, None)), Err(IoError::TooLarge(_))));
+}
+
+/// Needs `soffice` and the environment variables GRIDCRAFT_ODS_SCRATCH and GRIDCRAFT_ODS_PROFILE.
+/// Without them the test says so and passes.
+#[test]
+fn libreoffice_keeps_the_tab_colour_direction_and_visibility_of_written_sheets() {
+    use std::sync::Arc;
+
+    use gridcraft_model::{Sheet, Workbook};
+
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to run the LibreOffice sheet test");
+        return;
+    };
+    let Some(profile) = std::env::var_os("GRIDCRAFT_ODS_PROFILE").map(std::path::PathBuf::from) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_PROFILE to run the LibreOffice sheet test");
+        return;
+    };
+    let _lock = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let mut plain = Sheet::new("Plain");
+    plain.tab_color = Some(Color::Rgb(0x3366cc));
+    let mut rtl = Sheet::new("Right");
+    rtl.right_to_left = true;
+    rtl.tab_color = Some(Color::Theme(5, 0));
+    let mut hidden = Sheet::new("Hidden");
+    hidden.visibility = Visibility::Hidden;
+    for sheet in [plain, rtl, hidden] {
+        wb.sheets.push(Arc::new(sheet));
+    }
+    std::fs::create_dir_all(&scratch).expect("a scratch folder");
+    let ods = scratch.join("sheets.ods");
+    std::fs::write(&ods, write_ods(&wb).expect("a writable workbook")).expect("the ODS file");
+    let out = scratch.join("sheets-resaved");
+    std::fs::create_dir_all(&out).expect("a folder for LibreOffice's copies");
+    for (format, name) in [("ods", "sheets.ods"), ("xlsx", "sheets.xlsx")] {
+        let status = std::process::Command::new("soffice")
+            .arg(format!("-env:UserInstallation=file://{}", profile.display()))
+            .args(["--headless", "--convert-to", format, "--outdir"])
+            .arg(&out)
+            .arg(&ods)
+            .status();
+        if !status.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: soffice could not convert the file to {format}");
+            return;
+        }
+        let bytes = std::fs::read(out.join(name)).expect("LibreOffice's copy");
+        let back = if format == "ods" { read_ods(&bytes).expect("a readable ODS").0 } else { crate::read_xlsx(&bytes).expect("a readable XLSX").0 };
+        let shape: Vec<_> = back.sheets.iter().map(|s| (s.name.clone(), s.right_to_left, s.visibility, s.tab_color)).collect();
+        assert_eq!(shape[0], ("Plain".into(), false, Visibility::Visible, Some(Color::Rgb(0x3366cc))), "{format}: {shape:?}");
+        assert!(shape[1].1, "{format}: the right-to-left sheet stays right to left: {shape:?}");
+        assert_eq!(shape[1].2, Visibility::Visible, "{format}: {shape:?}");
+        assert_eq!(shape[2].2, Visibility::Hidden, "{format}: the hidden sheet stays hidden: {shape:?}");
+    }
 }

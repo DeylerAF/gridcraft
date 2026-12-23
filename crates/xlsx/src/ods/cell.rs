@@ -25,12 +25,20 @@ pub(super) struct Counts {
     pub(super) refused: u64,
     /// Values with no readable result, shown as their text.
     pub(super) unavailable: u64,
-    /// Named expressions, database ranges, validations and conditional formats: not read yet.
+    /// Named expressions, database ranges and validations: not read yet.
     pub(super) unread_blocks: u64,
+    /// Conditional formats, or a part of one, that are not read.
+    pub(super) unread_conditional: u64,
+    /// Ranges of conditional formats not read: past the limit of one format, or not a cell range.
+    pub(super) unread_conditional_ranges: u64,
     /// Row or column sizes past the line limit, not kept.
     pub(super) lines_left_out: bool,
     /// Hyperlinks not kept: a second link in a cell, or a location GridCraft cannot read.
     pub(super) links_unread: u64,
+    /// Sparklines, or parts of a sparkline group, that are not read.
+    pub(super) unread_sparklines: u64,
+    /// Sparkline groups that state a setting the model does not hold; the setting is left out.
+    pub(super) sparkline_settings: u64,
 }
 
 /// What the read has taken in and stored so far, against the limits.
@@ -54,6 +62,8 @@ pub(super) struct Budget {
     pub(super) blank_dropped: u64,
     /// Pieces placed, each once on every row it repeats on, over the whole read.
     pub(super) placements: u64,
+    /// Sparklines kept so far, over all sheets.
+    pub(super) sparklines: u64,
 }
 
 /// The borrows a row's cells need.

@@ -2,13 +2,15 @@
 //! they use. Each distinct style is written once; a cell refers to its style by name.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use craft_xml::esc_attr;
+use gridcraft_model::style::{GradientFill, GradientStop, Theme};
 use gridcraft_model::{Alignment, BorderLine, BorderStyle, Color, Font, HAlign, PatternType, Style, StyleId, Underline, VAlign, VertAlign, Workbook};
 
-use super::Losses;
 use super::numfmt::{self, DataStyle, Piece, ValueKind};
-use crate::ods::styles::MAX_INDENT;
+use super::{Ctx, Losses};
+use crate::ods::styles::{MAX_INDENT, MAX_NAMED_STYLES};
 
 /// The automatic styles written into `content.xml`, and what they refer to.
 #[derive(Default)]
@@ -58,8 +60,9 @@ impl Autos {
 
     /// The name of the automatic text style of a run of rich text in `font`: its face, size, emphasis, colour
     /// and position, as a span of a cell's text states them.
-    pub(super) fn run(&mut self, font: &Font) -> String {
-        let body = text_props(font, &mut self.fonts);
+    pub(super) fn run(&mut self, font: &Font, theme: &Theme) -> String {
+        let color = font.color.resolve(theme).map_or(font.color, |[r, g, b]| Color::rgb(r, g, b));
+        let body = text_props(&Font { color, ..font.clone() }, &mut self.fonts);
         self.style("text", "", "", &body)
     }
 
@@ -69,7 +72,7 @@ impl Autos {
         if let Some(name) = self.cells.get(&id) {
             return name.clone();
         }
-        let style = wb.styles.get(id).clone();
+        let style = with_rgb(wb.styles.get(id), &wb.theme);
         let data = self.data_style(style.num_fmt.as_str(), losses).map(|(name, _)| name);
         let attrs = data.map_or(String::new(), |name| format!(" style:data-style-name=\"{name}\""));
         let body = cell_body(&style, &mut self.fonts, losses);
@@ -100,16 +103,57 @@ impl Autos {
         let n = self.counts.entry("N").or_insert(0);
         *n += 1;
         let name = format!("N{n}");
-        let mut maps = String::new();
-        let mut clauses = Vec::with_capacity(d.clauses.len());
-        for (i, (cond, piece)) in d.clauses.iter().enumerate() {
-            let clause = format!("{name}P{i}");
-            maps.push_str(&format!("<style:map style:condition=\"{}\" style:apply-style-name=\"{clause}\"/>", esc_attr(cond)));
-            clauses.push(data_style_xml(&clause, piece, " style:volatile=\"true\"", ""));
-        }
-        self.list.push(data_style_xml(&name, &d.main, "", &maps));
-        self.list.extend(clauses);
+        self.list.extend(data_style_parts(&name, &d));
         (name, d.kind)
+    }
+}
+
+/// The elements of a data style: the main one, which maps each condition to its volatile clause, and the clauses.
+fn data_style_parts(name: &str, d: &DataStyle) -> Vec<String> {
+    let mut maps = String::new();
+    let mut clauses = Vec::with_capacity(d.clauses.len());
+    for (i, (cond, piece)) in d.clauses.iter().enumerate() {
+        let clause = format!("{name}P{i}");
+        maps.push_str(&format!("<style:map style:condition=\"{}\" style:apply-style-name=\"{clause}\"/>", esc_attr(cond)));
+        clauses.push(data_style_xml(&clause, piece, " style:volatile=\"true\"", ""));
+    }
+    let mut parts = vec![data_style_xml(name, &d.main, "", &maps)];
+    parts.extend(clauses);
+    parts
+}
+
+/// The number formats of the styles of `styles.xml`, which cannot name a data style of `content.xml`: each code is
+/// written once, as `NS{n}`.
+#[derive(Default)]
+pub(super) struct Numbers {
+    list: Vec<String>,
+    names: HashMap<String, Option<String>>,
+}
+
+impl Numbers {
+    /// The data styles, one after another.
+    pub(super) fn xml(&self) -> String {
+        self.list.concat()
+    }
+
+    /// The attribute that names the data style of a number format code. `General` has none, nor has a code that is not
+    /// translated, which the losses name.
+    pub(super) fn attr(&mut self, code: &str, losses: &mut Losses) -> String {
+        if code.is_empty() || code == "General" {
+            return String::new();
+        }
+        if !self.names.contains_key(code) {
+            let name = format!("NS{}", self.names.len() + 1);
+            let found = numfmt::translate(code).map(|d| {
+                self.list.extend(data_style_parts(&name, &d));
+                name
+            });
+            if found.is_none() {
+                losses.formats.insert(code.to_string());
+            }
+            self.names.insert(code.to_string(), found);
+        }
+        self.names.get(code).and_then(Option::as_ref).map_or_else(String::new, |name| format!(" style:data-style-name=\"{name}\""))
     }
 }
 
@@ -124,6 +168,57 @@ fn data_style_xml(name: &str, piece: &Piece, extra: &str, maps: &str) -> String 
     )
 }
 
+/// The named cell styles of the workbook, as `styles.xml` declares them: each style of
+/// `Workbook.cell_styles` but the default one, with its own properties and the default style as its
+/// parent. Past `MAX_NAMED_STYLES` the styles are left out, and the losses say so; `Default` is not
+/// written, and an empty key or a repeat of an earlier one is left out and named in the losses.
+pub(super) fn named_cell_styles(ctx: &mut Ctx) -> String {
+    let wb = ctx.wb;
+    let mut styles = String::new();
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut count = 0usize;
+    for (key, style) in &wb.cell_styles {
+        if key == "Default" {
+            continue;
+        }
+        if key.is_empty() || !seen.insert(key.as_str()) {
+            ctx.losses.features.insert("named cell styles with an empty or repeated name");
+            continue;
+        }
+        if count == MAX_NAMED_STYLES {
+            ctx.losses.features.insert("named cell styles past the file's limit");
+            break;
+        }
+        count += 1;
+        let attrs = ctx.numbers.attr(style.num_fmt.as_str(), &mut ctx.losses);
+        let body = cell_body(&with_rgb(style, &wb.theme), &mut ctx.autos.fonts, &mut ctx.losses);
+        styles.push_str(&format!(
+            "<style:style style:name=\"CellStyle_5f_{count}\" style:display-name=\"{display}\" style:family=\"table-cell\" style:parent-style-name=\"Default\"{attrs}>{body}</style:style>",
+            display = esc_attr(key),
+        ));
+    }
+    styles
+}
+
+/// The style with each theme colour replaced by the RGB it has in `theme`: an ODS file has no theme for the colours
+/// of its cells. An automatic colour has no RGB and stays automatic.
+pub(super) fn with_rgb(style: &Style, theme: &Theme) -> Style {
+    let rgb = |c: Color| c.resolve(theme).map_or(c, |[r, g, b]| Color::rgb(r, g, b));
+    let mut out = style.clone();
+    out.font.color = rgb(out.font.color);
+    out.fill.fg = rgb(out.fill.fg);
+    out.fill.bg = rgb(out.fill.bg);
+    if let Some(gradient) = &style.fill.gradient {
+        let stops = gradient.stops.iter().map(|s| GradientStop { position: s.position, color: rgb(s.color) }).collect();
+        out.fill.gradient = Some(Arc::new(GradientFill { kind: gradient.kind, stops }));
+    }
+    let borders = &mut out.borders;
+    for side in [&mut borders.left, &mut borders.right, &mut borders.top, &mut borders.bottom, &mut borders.diag_down, &mut borders.diag_up] {
+        side.color = rgb(side.color);
+    }
+    out
+}
+
 /// The inner XML of an automatic cell style: its text, paragraph and cell properties.
 fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -> String {
     let text = text_props(&style.font, fonts);
@@ -132,9 +227,7 @@ fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -
         para.push_str(&format!(" fo:text-align=\"{h}\""));
     }
     if style.align.indent > 0 {
-        // The indent level as the paragraph's left margin (LibreOffice's step of 0.1042 inch).
-        let level = f64::from(style.align.indent.min(MAX_INDENT));
-        para.push_str(&format!(" fo:margin-left=\"{:.4}in\"", level * 0.10417));
+        para.push_str(&indent_margin(style.align.indent));
     }
     let mut cell = fill_props(style, losses);
     cell.push_str(&borders(&style.borders));
@@ -151,6 +244,13 @@ fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -
         body.push_str(&format!("<style:paragraph-properties{para}/>"));
     }
     body
+}
+
+/// The paragraph margin of an indent level, the indent as LibreOffice writes it: one step of 0.10417 inch
+/// a level, at most `MAX_INDENT` levels.
+pub(super) fn indent_margin(indent: u8) -> String {
+    let level = f64::from(indent.min(MAX_INDENT));
+    format!(" fo:margin-left=\"{:.4}in\"", level * 0.10417)
 }
 
 /// `style:text-properties` for a font, and the font's name for the document's font declarations.
@@ -178,11 +278,17 @@ fn text_props(font: &Font, fonts: &mut BTreeSet<String>) -> String {
         VertAlign::Subscript => a.push_str(" style:text-position=\"sub 58%\""),
         VertAlign::Baseline => {}
     }
+    if font.outline {
+        a.push_str(" style:text-outline=\"true\"");
+    }
+    if font.shadow {
+        a.push_str(" fo:text-shadow=\"1pt 1pt\"");
+    }
     format!("<style:text-properties{a}/>")
 }
 
 /// The background of a cell. Only solid fills are written; a pattern is written as its colour.
-fn fill_props(style: &Style, losses: &mut Losses) -> String {
+pub(super) fn fill_props(style: &Style, losses: &mut Losses) -> String {
     let fill = &style.fill;
     if fill.pattern != PatternType::None && fill.pattern != PatternType::Solid {
         losses.fills += 1;
@@ -201,7 +307,7 @@ fn fill_props(style: &Style, losses: &mut Losses) -> String {
 }
 
 /// The four sides and the two diagonals, each as `none` or a width, a style and a colour.
-fn borders(b: &gridcraft_model::Borders) -> String {
+pub(super) fn borders(b: &gridcraft_model::Borders) -> String {
     format!(
         " fo:border-left=\"{}\" fo:border-right=\"{}\" fo:border-top=\"{}\" fo:border-bottom=\"{}\" style:diagonal-tl-br=\"{}\" style:diagonal-bl-tr=\"{}\"",
         line(&b.left),
@@ -214,7 +320,7 @@ fn borders(b: &gridcraft_model::Borders) -> String {
 }
 
 /// One border as the file states it (`0.75pt solid #000000`), or `none`.
-fn line(b: &BorderLine) -> String {
+pub(super) fn line(b: &BorderLine) -> String {
     let (width, style) = match b.style {
         BorderStyle::None => return "none".into(),
         BorderStyle::Thin => (0.75, "solid"),
@@ -233,7 +339,7 @@ fn line(b: &BorderLine) -> String {
     format!("{width}pt {style} {colour}")
 }
 
-fn alignment(a: &Alignment) -> String {
+pub(super) fn alignment(a: &Alignment) -> String {
     let v = match a.v {
         VAlign::Top => "top",
         VAlign::Center => "middle",
@@ -250,7 +356,7 @@ fn alignment(a: &Alignment) -> String {
 }
 
 /// The `fo:text-align` of a horizontal alignment; `General` states none.
-fn align_h(h: HAlign) -> Option<&'static str> {
+pub(super) fn align_h(h: HAlign) -> Option<&'static str> {
     Some(match h {
         HAlign::General => return None,
         HAlign::Left => "start",

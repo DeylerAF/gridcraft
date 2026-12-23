@@ -126,6 +126,58 @@ fn formula_text(text: &str) -> String {
     text.trim_start_matches('=').to_string()
 }
 
+/// Whether LibreOffice gives back the conditional formats as they were written, up to the style it
+/// adds: the ranges, the order, the stop flags and the rules must match exactly, and the style must
+/// match once `libreoffice_style` has given it what LibreOffice writes.
+fn same_conditional_formats(written: &[CondFormat], read: &[CondFormat]) -> bool {
+    written.len() == read.len()
+        && written.iter().zip(read).all(|(w, r)| {
+            w.ranges == r.ranges && w.priority == r.priority && w.stop_if_true == r.stop_if_true && with_libreoffice_style(&w.rule) == r.rule
+        })
+}
+
+/// The rule with the style LibreOffice would keep for it (`libreoffice_style`); a colour scale, data
+/// bar or icon set has none.
+fn with_libreoffice_style(rule: &CfRule) -> CfRule {
+    let mut rule = rule.clone();
+    match &mut rule {
+        CfRule::CellIs { style, .. }
+        | CfRule::Expression { style, .. }
+        | CfRule::ContainsText { style, .. }
+        | CfRule::NotContainsText { style, .. }
+        | CfRule::BeginsWith { style, .. }
+        | CfRule::EndsWith { style, .. }
+        | CfRule::Blanks { style }
+        | CfRule::NoBlanks { style }
+        | CfRule::Errors { style }
+        | CfRule::NoErrors { style }
+        | CfRule::Duplicate { style }
+        | CfRule::Unique { style }
+        | CfRule::Top10 { style, .. }
+        | CfRule::AboveAverage { style, .. }
+        | CfRule::TimePeriod { style, .. } => **style = libreoffice_style(style),
+        CfRule::ColorScale { .. } | CfRule::DataBar { .. } | CfRule::IconSet { .. } => {}
+    }
+    rule
+}
+
+/// The style of a conditional format as LibreOffice keeps it. Its conditional styles inherit the
+/// document's `Default` cell style, which states black text and the font's name and size, so an
+/// automatic text colour comes back as black, and a name or size that is the default counts as stated.
+fn libreoffice_style(style: &Style) -> Style {
+    let mut kept = style.clone();
+    if kept.font.color == Color::Auto {
+        kept.font.color = Color::Rgb(0);
+    }
+    if kept.font.name == Font::default().name {
+        kept.dxf_stated.name = true;
+    }
+    if kept.font.size == Font::default().size {
+        kept.dxf_stated.size = true;
+    }
+    kept
+}
+
 /// Converts `xlsx` to ODS with LibreOffice and returns the ODS bytes, or `None` when it fails.
 fn convert(scratch: &Path, xlsx: &[u8]) -> Option<Vec<u8>> {
     let out = scratch.join("out");
@@ -242,8 +294,12 @@ fn libreoffice_round_trip_keeps_the_workbook_it_was_written_from() {
                 None => core.push(format!("sheet {i} {addr:?}: link was lost")),
             }
         }
-        if sheet.cond_formats.len() != got.cond_formats.len() {
-            known.push(format!("sheet {i}: {} conditional formats, {} read back (not read yet)", sheet.cond_formats.len(), got.cond_formats.len()));
+        if !same_conditional_formats(&sheet.cond_formats, &got.cond_formats) {
+            core.push(format!(
+                "sheet {i}: {} conditional formats written, {} read back, and they differ",
+                sheet.cond_formats.len(),
+                got.cond_formats.len()
+            ));
         }
         if sheet.validations.len() != got.validations.len() {
             known.push(format!("sheet {i}: {} validations, {} read back (not read yet)", sheet.validations.len(), got.validations.len()));

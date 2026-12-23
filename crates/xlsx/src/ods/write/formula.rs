@@ -278,7 +278,7 @@ pub(super) fn refusal(expr: &Expr) -> Option<&'static str> {
 
 /// A sheet name in OpenFormula: bare when it is a plain word, else in single quotes with the
 /// quotes inside doubled.
-fn push_sheet(s: &mut String, name: &str) {
+pub(super) fn push_sheet(s: &mut String, name: &str) {
     let plain = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
     if plain {
         s.push_str(name);

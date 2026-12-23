@@ -9,9 +9,11 @@ use gridcraft_core::{CellRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
 
+use super::conditional;
 use super::formula;
 use super::numfmt::ValueKind;
 use super::objects;
+use super::sparkline;
 use super::text::esc_attr_counted;
 use super::text::{paragraphs, styled_paragraphs};
 use super::validation;
@@ -67,6 +69,8 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
     out.push_str(&row_groups(ctx, sheet, &rows));
+    out.push_str(&conditional::sheet_block(ctx, sheet, &sheet.name));
+    out.push_str(&sparkline::sheet_block(ctx, sheet));
     out.push_str("</table:table>");
     out
 }
@@ -87,8 +91,9 @@ fn table_style(ctx: &mut Ctx, sheet: &Sheet) -> Option<String> {
     if sheet.right_to_left {
         props.push_str(" style:writing-mode=\"rl-tb\"");
     }
-    if let Some(gridcraft_model::Color::Rgb(c)) = sheet.tab_color {
-        props.push_str(&format!(" table:tab-color=\"#{c:06x}\""));
+    // A theme colour is written as the RGB it resolves to: the file has no theme of its own for a tab.
+    if let Some(hex) = sheet.tab_color.as_ref().and_then(|c| c.hex(&ctx.wb.theme)) {
+        props.push_str(&format!(" table:tab-color=\"{}\"", hex.to_ascii_lowercase()));
     }
     if props.is_empty() {
         return None;
@@ -402,7 +407,7 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
     // The formats of parts of the text, when they join to the text the cell shows: each becomes a span.
     let parts: Option<Vec<(Option<String>, String)>> = match cell.and_then(Cell::rich_runs) {
         Some(runs) if runs.iter().flat_map(|r| r.text.chars()).eq(shown.chars()) => {
-            Some(runs.iter().map(|r| (r.font.as_ref().map(|f| ctx.autos.run(f)), r.text.clone())).collect())
+            Some(runs.iter().map(|r| (r.font.as_ref().map(|f| ctx.autos.run(f, &ctx.wb.theme)), r.text.clone())).collect())
         }
         _ => None,
     };
@@ -571,12 +576,10 @@ fn pt(px: f32) -> String {
 pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
         (!sheet.cell_pictures.is_empty(), "pictures in cells"),
-        (!sheet.sparklines.is_empty(), "sparklines"),
         (!sheet.pivots.is_empty(), "PivotTables"),
         (!sheet.slicers.is_empty(), "slicers"),
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
-        (!sheet.cond_formats.is_empty(), "conditional formats"),
         (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
         (sheet.print != PrintSettings::default(), "print settings"),
         (view_options_set(sheet), "sheet view options"),

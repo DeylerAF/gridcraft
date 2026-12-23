@@ -3,10 +3,12 @@
 //! and a formula the engine does not read keeps its saved result.
 
 mod cell;
+mod conditional;
 mod content;
 mod encrypted;
 pub(crate) mod formula;
 mod objects;
+mod sparkline;
 mod styles;
 mod validation;
 mod views;

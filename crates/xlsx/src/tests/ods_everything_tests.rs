@@ -3,7 +3,7 @@
 //! a shape and print settings. It is written and read back; LibreOffice converts the file to XLSX
 //! (read back and compared) and to PDF.
 //!
-//! What the writer leaves out (the conditional format, the filter and the print settings) is named
+//! What the writer leaves out (the filter and the print settings) is named
 //! in its warnings, and the test checks that list exactly. The LibreOffice part needs `soffice` and
 //! the variables of the other LibreOffice tests: `GRIDCRAFT_ODS_SCRATCH` (a folder for the files)
 //! and `GRIDCRAFT_ODS_PROFILE` when it is set. Without them the test says so and passes.
@@ -227,7 +227,7 @@ fn differences(want: &Workbook, got: &Workbook) -> Vec<String> {
 fn the_everything_workbook_reads_back_and_names_what_the_file_leaves_out() {
     let wb = everything();
     let (bytes, warnings) = write_ods_report(&wb, &cell_text).expect("the workbook is written");
-    assert_eq!(warnings, vec!["not written to the file: conditional formats, print settings, tables and filters".to_string()], "{warnings:#?}");
+    assert_eq!(warnings, vec!["not written to the file: print settings, tables and filters".to_string()], "{warnings:#?}");
 
     let (back, report) = read_ods(&bytes).expect("the file reads back");
     assert!(report.warnings.is_empty(), "the reader warns about its own file: {:?}", report.warnings);
@@ -285,7 +285,7 @@ fn libreoffice_converts_the_everything_workbook_to_xlsx_and_pdf() {
     eprintln!("XLSX reader warnings: {:?}", report.warnings);
     let diffs = differences(&wb, &back);
     assert!(diffs.is_empty(), "{diffs:#?}");
-    eprintln!("conditional formats in the XLSX: {}; the ODS file holds none", back.sheets[0].cond_formats.len());
+    eprintln!("conditional formats in the XLSX: {}", back.sheets[0].cond_formats.len());
 
     let pdf = convert(&scratch, "pdf", &written).expect("LibreOffice converts the ODS file to PDF");
     let head = fs::read(&pdf).expect("the PDF file");
