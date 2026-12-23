@@ -121,8 +121,9 @@ fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -
     cell.push_str(&alignment(&style.align));
     if !style.protection.locked || style.protection.hidden {
         let p = match (style.protection.locked, style.protection.hidden) {
-            (false, _) => "none",
-            _ => "hidden-and-protected",
+            (false, false) => "none",
+            (false, true) => "formula-hidden",
+            (true, _) => "hidden-and-protected",
         };
         cell.push_str(&format!(" style:cell-protect=\"{p}\""));
     }

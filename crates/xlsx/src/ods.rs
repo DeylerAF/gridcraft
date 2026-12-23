@@ -10,6 +10,7 @@ pub(crate) mod formula;
 mod meta;
 mod objects;
 mod print;
+mod protection;
 mod styles;
 mod validation;
 mod views;

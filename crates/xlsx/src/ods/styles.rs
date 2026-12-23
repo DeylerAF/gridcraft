@@ -319,6 +319,11 @@ fn protection(props: &Properties, base: Protection) -> Protection {
     // `hidden-and-protected` for a hidden formula. LibreOffice writes it in the style namespace.
     match props.get(CELL_PROPS, "style:cell-protect").or_else(|| props.get(CELL_PROPS, "fo:cell-protect")) {
         None => base,
-        Some(p) => Protection { locked: p != "none", hidden: p.contains("hidden") },
+        // `formula-hidden` is an unlocked cell whose formula is hidden (LibreOffice's form of it).
+        Some("none") => Protection { locked: false, hidden: false },
+        Some("formula-hidden") => Protection { locked: false, hidden: true },
+        Some("hidden-and-protected") => Protection { locked: true, hidden: true },
+        Some("protected") => Protection { locked: true, hidden: false },
+        Some(_) => base,
     }
 }

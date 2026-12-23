@@ -15,6 +15,7 @@ use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
 use super::formula;
 use super::objects;
 use super::print;
+use super::protection;
 use super::styles::CellStyles;
 use super::validation;
 use super::views::{Global, TableView, Views};
@@ -50,6 +51,8 @@ enum Keep {
     Shapes,
     /// `table:calculation-settings`: the workbook's calculation settings and null date.
     Calc,
+    /// `loext:table-protection`: the operations a protected sheet allows.
+    Protection,
 }
 
 /// The sheet being read.
@@ -162,6 +165,7 @@ impl<'a> Reader<'a> {
             "table:content-validations" => Some(Keep::Validations),
             "calcext:conditional-formats" if self.sheet.is_some() => Some(Keep::Conditional),
             "table:shapes" if self.sheet.is_some() => Some(Keep::Shapes),
+            "loext:table-protection" if self.sheet.is_some() => Some(Keep::Protection),
             "table:calculation-settings" => Some(Keep::Calc),
             _ => None,
         }
@@ -185,8 +189,9 @@ impl<'a> Reader<'a> {
             sheet.visibility = Visibility::Hidden;
         }
         if attr_of("table:protected") == Some("true") {
-            // The password is not read (an ODS key is a digest of another kind): the sheet is
-            // protected with the options Excel shows by default, and no password.
+            // Without a `loext:table-protection` element the selection of cells is allowed and the
+            // rest is not (LibreOffice's reading); when the element is there it names every
+            // operation (read below). The password is not read: an ODS key is a digest of another kind.
             sheet.protection = Some(SheetProtection { select_locked: true, select_unlocked: true, ..Default::default() });
         }
         apply_global(&mut sheet, &self.views.global);
@@ -291,6 +296,12 @@ impl<'a> Reader<'a> {
             Keep::Named => self.names(&el),
             Keep::Calc => {
                 calc::read(&el, &mut self.wb, &mut self.report);
+                Ok(())
+            }
+            Keep::Protection => {
+                if let Some(protection) = self.sheet.as_mut().and_then(|state| state.sheet.protection.as_mut()) {
+                    protection::read(&el, protection);
+                }
                 Ok(())
             }
             Keep::Validations => {

@@ -17,6 +17,7 @@ use super::text::esc_attr_counted;
 use super::text::{paragraphs, styled_paragraphs};
 use super::validation;
 use super::{Ctx, Losses};
+use crate::ods::protection;
 
 /// Positions a sheet's merged ranges may cover in one file; a merge past the budget is not written.
 const MAX_COVERED: u64 = 1_000_000;
@@ -73,6 +74,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     let print_ranges = print::print_ranges_attr(&sheet.name, sheet.print.print_area);
     let printed = if sheet.print.excluded { " table:print=\"false\"" } else { "" };
     out.push_str(&format!("<table:table table:name=\"{}\"{}{}{}{}>", name, style_attr(style.as_deref()), print_ranges, printed, protected));
+    out.push_str(&protection::element(sheet.protection.as_ref()));
     let names = named_expressions(ctx, wb, |n| n.scope == Some(index));
     out.push_str(&names);
     ctx.cell_validation = validation::cell_names(ctx, index, sheet);
@@ -678,6 +680,11 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     for (present, what) in kinds {
         if present {
             losses.features.insert(what);
+        }
+    }
+    if let Some(p) = &sheet.protection {
+        for name in protection::unsaved(p) {
+            losses.features.insert(name);
         }
     }
     print_losses(&sheet.print, losses);
