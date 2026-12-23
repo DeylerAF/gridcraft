@@ -108,7 +108,8 @@ impl Autos {
 /// `Workbook.cell_styles` but the default one, with its own properties and the default style as its
 /// parent, and the number formats they use. A style of `styles.xml` cannot name a data style of
 /// `content.xml`, so those are declared here as `NS{n}`. Past `MAX_NAMED_STYLES` the styles are left
-/// out, and the losses say so; a key that is empty, `Default` or a repeat of an earlier one is not written.
+/// out, and the losses say so; `Default` is not written, and an empty key or a repeat of an earlier one
+/// is left out and named in the losses.
 pub(super) fn named_cell_styles(ctx: &mut Ctx) -> String {
     let wb = ctx.wb;
     let mut numbers: Vec<String> = Vec::new();
@@ -117,7 +118,11 @@ pub(super) fn named_cell_styles(ctx: &mut Ctx) -> String {
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut count = 0usize;
     for (key, style) in &wb.cell_styles {
-        if key.is_empty() || key == "Default" || !seen.insert(key.as_str()) {
+        if key == "Default" {
+            continue;
+        }
+        if key.is_empty() || !seen.insert(key.as_str()) {
+            ctx.losses.features.insert("named cell styles with an empty or repeated name");
             continue;
         }
         if count == MAX_NAMED_STYLES {

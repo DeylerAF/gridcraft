@@ -54,25 +54,25 @@ impl CellStyles {
 
     /// The named cell styles of the document, for `Workbook.cell_styles`: each common `table-cell`
     /// style but the default one, keyed by its display name when it has one. A style that only
-    /// conditional formats apply is left out, since those formats keep it. The styles past
-    /// `MAX_NAMED_STYLES` are left out too, and their number is returned.
-    pub(super) fn named(&self) -> (Vec<(String, Style)>, usize) {
+    /// conditional formats apply is left out, since those formats keep it. A style whose key an
+    /// earlier style has is left out too, as is each style past `MAX_NAMED_STYLES`; both are counted.
+    pub(super) fn named(&self) -> NamedStyles {
         let conditional = self.conditional.borrow();
         let mut seen: HashSet<&str> = HashSet::new();
-        let mut out = Vec::new();
-        let mut dropped = 0;
+        let mut found = NamedStyles::default();
         for (key, name) in &self.named {
-            let only_conditional = conditional.contains(name) && !self.used.contains(name);
-            if only_conditional || !seen.insert(key.as_str()) {
+            if conditional.contains(name) && !self.used.contains(name) {
                 continue;
             }
-            if out.len() < MAX_NAMED_STYLES {
-                out.push((key.clone(), self.map(name)));
+            if !seen.insert(key.as_str()) {
+                found.repeated += 1;
+            } else if found.styles.len() < MAX_NAMED_STYLES {
+                found.styles.push((key.clone(), self.map(name)));
             } else {
-                dropped += 1;
+                found.over_limit += 1;
             }
         }
-        (out, dropped)
+        found
     }
 
     /// The font of a run of a text cell in the text style `name` (a `text:span`'s), over `base`, the
@@ -273,6 +273,17 @@ fn named_candidates(styles_xml: Option<&El>) -> Vec<(String, String)> {
             (!key.is_empty() && key != DEFAULT).then(|| (key.to_string(), name.to_string()))
         })
         .collect()
+}
+
+/// The named cell styles of a document, and how many were left out of them, by the reason.
+#[derive(Debug, Default)]
+pub(super) struct NamedStyles {
+    /// The styles, by key, in the order of the document.
+    pub(super) styles: Vec<(String, Style)>,
+    /// The styles past `MAX_NAMED_STYLES`.
+    pub(super) over_limit: usize,
+    /// The styles whose key an earlier style has.
+    pub(super) repeated: usize,
 }
 
 /// What a sheet's table style states.

@@ -111,6 +111,25 @@ fn the_default_style_and_a_repeated_name_are_not_written() {
 }
 
 #[test]
+fn an_empty_or_repeated_style_name_on_write_is_named_as_left_out() {
+    let wb = workbook(vec![("Alert".to_string(), alert()), ("Alert".to_string(), Style::default()), ("".to_string(), alert())], Vec::new());
+    let (_, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("a writable workbook");
+    let line = warnings.iter().find(|w| w.starts_with("not written to the file")).expect("a warning naming the losses");
+    assert!(line.contains("named cell styles with an empty or repeated name"), "{line}");
+}
+
+#[test]
+fn a_style_whose_display_name_repeats_another_style_is_left_out_and_counted_on_read() {
+    // `A` displays as `Same`, and the style named `Same` displays as its own name: both keys are `Same`.
+    let styles = r##"<style:style style:name="A" style:display-name="Same" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#ff0000"/></style:style><style:style style:name="Same" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="#00ff00"/></style:style><style:style style:name="Plain" style:family="table-cell" style:parent-style-name="Default"/>"##;
+    let (read, report) = read_ods(&package(&kinds(""), styles)).expect("a readable ODS");
+    let keys: Vec<&str> = read.cell_styles.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, vec!["Same", "Plain"], "{:#?}", read.cell_styles);
+    assert_eq!(read.cell_styles[0].1.fill, Fill::solid(Color::Rgb(0xff0000)), "the first style of a key is kept");
+    assert!(report.warnings.iter().any(|w| w.contains("1 named cell styles were left out")), "{:#?}", report.warnings);
+}
+
+#[test]
 fn named_cell_styles_past_the_limit_are_left_out_on_write_and_on_read() {
     // The limit of one file: 10,000 named cell styles.
     let limit = 10_000;

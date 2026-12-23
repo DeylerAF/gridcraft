@@ -619,11 +619,18 @@ impl Reader<'_> {
                 Arc::make_mut(sheet).cond_formats = formats;
             }
         }
-        let (named, dropped) = self.styles.named();
-        self.wb.cell_styles = named;
-        if dropped > 0 {
-            self.report.warn(format!("{dropped} named cell styles were left out: the file has more than {} of them.", styles::MAX_NAMED_STYLES));
+        let named = self.styles.named();
+        if named.over_limit > 0 {
+            self.report.warn(format!(
+                "{} named cell styles were left out: the file has more than {} of them.",
+                named.over_limit,
+                styles::MAX_NAMED_STYLES
+            ));
         }
+        if named.repeated > 0 {
+            self.report.warn(format!("{} named cell styles were left out: another style of the file has the same name.", named.repeated));
+        }
+        self.wb.cell_styles = named.styles;
         let c = &self.counts;
         if c.external > 0 {
             self.report.warn(format!("{} formulas refer to other documents; their saved results were kept.", c.external));
