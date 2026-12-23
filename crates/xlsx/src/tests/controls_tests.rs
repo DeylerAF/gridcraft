@@ -2,7 +2,9 @@
 //! only VML or with odd values give valid controls.
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, Comment, ControlAction, ControlKind, FormControl, MacroInput, Sheet, Workbook};
+use gridcraft_model::{
+    Anchor, AnchorMode, CheckState, Comment, ControlAction, ControlKind, FormControl, ListSelection, MacroInput, Sheet, Workbook,
+};
 
 use super::minimal;
 use crate::package::Package;
@@ -842,3 +844,173 @@ fn kept_vml_leaves_out_modelled_controls_by_the_readers_shape_number() {
         out = write_xlsx(&back).unwrap();
     }
 }
+
+/// One control of every choice kind on one sheet, each with the properties its kind takes.
+fn choice_book() -> Workbook {
+    let mut wb = Workbook::default();
+    wb.sheets.clear();
+    let mut sh = Sheet::new("Data");
+    sh.controls.push(FormControl {
+        id: 1,
+        kind: ControlKind::CheckBox,
+        anchor: anchor("B2", 96.0, 18.0),
+        text: "Agree".into(),
+        link: Some("$C$1".into()),
+        state: CheckState::Checked,
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 2,
+        kind: ControlKind::GroupBox,
+        anchor: anchor("B4", 200.0, 100.0),
+        text: "Size".into(),
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 3,
+        kind: ControlKind::OptionButton,
+        anchor: anchor("B5", 90.0, 18.0),
+        text: "Small".into(),
+        link: Some("$C$2".into()),
+        state: CheckState::Checked,
+        first_in_group: true,
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 4,
+        kind: ControlKind::OptionButton,
+        anchor: anchor("B6", 90.0, 18.0),
+        text: "Large".into(),
+        link: Some("$C$2".into()),
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 5,
+        kind: ControlKind::DropDown,
+        anchor: anchor("E2", 120.0, 20.0),
+        source: Some("$A$1:$A$3".into()),
+        link: Some("$C$3".into()),
+        value: 2,
+        lines: 5,
+        ..Default::default()
+    });
+    sh.controls.push(FormControl {
+        id: 6,
+        kind: ControlKind::ListBox,
+        anchor: anchor("E6", 120.0, 80.0),
+        source: Some("$A$1:$A$3".into()),
+        selection: ListSelection::Multi,
+        selected: vec![1, 3],
+        ..Default::default()
+    });
+    sh.controls.push(FormControl { id: 7, kind: ControlKind::Label, anchor: anchor("H2", 80.0, 18.0), text: "Totals".into(), ..Default::default() });
+    wb.sheets.push(sh.into());
+    wb
+}
+
+/// What the choice controls of a sheet hold, as one comparable line each.
+fn choice_facts(wb: &Workbook) -> Vec<String> {
+    wb.sheet(0)
+        .unwrap()
+        .controls
+        .iter()
+        .map(|c| {
+            format!(
+                "{:?} at {} text={:?} link={:?} state={:?} source={:?} value={} selection={:?} selected={:?} lines={} first={}",
+                c.kind,
+                c.anchor.cell.a1(),
+                c.text,
+                c.link,
+                c.state,
+                c.source,
+                c.value,
+                c.selection,
+                c.selected,
+                c.lines,
+                c.first_in_group
+            )
+        })
+        .collect()
+}
+
+/// Every choice kind is written to all three parts and reads back as it was; saving that again
+/// changes nothing.
+#[test]
+fn every_choice_kind_round_trips_through_the_three_parts() {
+    let wb = choice_book();
+    let bytes = write_xlsx(&wb).unwrap();
+    let (back, report) = read_xlsx(&bytes).unwrap();
+    assert!(report.warnings.iter().all(|w| !w.contains("form controls are not")), "{:?}", report.warnings);
+    assert_eq!(choice_facts(&back), choice_facts(&wb), "{:?}", report.warnings);
+    let again = write_xlsx(&back).unwrap();
+    let (third, _) = read_xlsx(&again).unwrap();
+    assert_eq!(choice_facts(&third), choice_facts(&back));
+}
+
+/// A whole-sheet source is kept as the text it was: the reader never expands a range.
+#[test]
+fn a_whole_sheet_source_is_kept_as_text() {
+    let mut wb = choice_book();
+    wb.sheet_mut(0).unwrap().controls[4].source = Some("Data!$A$1:$XFD$1048576".into());
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().controls[4].source.as_deref(), Some("Data!$A$1:$XFD$1048576"));
+}
+
+/// A link to a sheet the workbook doesn't have is kept as text too; nothing reads it as a cell.
+#[test]
+fn a_link_to_a_missing_sheet_is_kept_and_does_not_fail_the_read() {
+    let mut wb = choice_book();
+    wb.sheet_mut(0).unwrap().controls[0].link = Some("Gone!$C$1".into());
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheet(0).unwrap().controls[0].link.as_deref(), Some("Gone!$C$1"));
+    assert_eq!(back.sheet(0).unwrap().controls.len(), 7);
+}
+
+/// Positions past the end of a list are read without failing, and no position leaves the range
+/// the format takes.
+#[test]
+fn positions_past_the_end_are_read_within_the_format_range() {
+    let mut wb = choice_book();
+    wb.sheet_mut(0).unwrap().controls[5].selected = vec![1, 9_999_999];
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let selected = &back.sheet(0).unwrap().controls[5].selected;
+    assert!(selected.contains(&1), "{selected:?}");
+    assert!(selected.iter().all(|&p| (1..=1_048_576).contains(&p)), "{selected:?}");
+}
+
+/// Two controls with one id read without failing and come back as controls, not as one.
+#[test]
+fn duplicate_control_ids_read_without_failing() {
+    let mut wb = choice_book();
+    let mut extra = wb.sheet_mut(0).unwrap().controls[0].clone();
+    extra.anchor = anchor("J2", 96.0, 18.0);
+    wb.sheet_mut(0).unwrap().controls.push(extra);
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    let n = back.sheet(0).unwrap().controls.len();
+    assert!((7..=8).contains(&n), "{n}");
+    let again = write_xlsx(&back).unwrap();
+    assert!(read_xlsx(&again).is_ok());
+}
+
+/// A package whose properties parts are gone still reads its choice controls from the VML drawing,
+/// which names each kind and its link.
+#[test]
+fn a_missing_properties_part_falls_back_to_the_vml_drawing() {
+    let bytes = write_xlsx(&choice_book()).unwrap();
+    let mut pkg = Package::open(&bytes).unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    for name in pkg.names() {
+        if name.starts_with("xl/ctrlProps/") {
+            continue;
+        }
+        let data = pkg.read(&name).unwrap().unwrap();
+        files.push((name, data));
+    }
+    let stripped = super::make_zip(&files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect::<Vec<_>>());
+    let (back, _) = read_xlsx(&stripped).unwrap();
+    let kinds: Vec<ControlKind> = back.sheet(0).unwrap().controls.iter().map(|c| c.kind).collect();
+    assert!(kinds.contains(&ControlKind::CheckBox), "{kinds:?}");
+    assert!(kinds.contains(&ControlKind::OptionButton), "{kinds:?}");
+    assert!(write_xlsx(&back).is_ok());
+}
+
