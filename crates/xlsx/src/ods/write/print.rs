@@ -16,16 +16,19 @@ use gridcraft_model::{
 use super::Losses;
 use super::styles::Autos;
 use super::text::inline_text;
+use crate::ods::print::{LINE_IN, line_counts};
 
 /// The master page of the default page settings.
 pub(super) const DEFAULT_MASTER: &str = "Default";
 /// The layout of the default page settings.
 const DEFAULT_LAYOUT: &str = "pm1";
-/// The height LibreOffice gives the line of a header paragraph in its default size (10 pt): the gap
-/// written below a header is the area less this line, because LibreOffice places the body after the
-/// line and the gap. Measured on this build; a header whose text is set larger than 10 pt, or another
-/// default font, moves the body by the difference.
-const LINE_IN: f32 = 0.1389;
+/// The paragraph LibreOffice reads back as no text: the empty one a header or footer part is written with.
+const EMPTY_PARAGRAPH: &str = "<text:p></text:p>";
+/// The notes of the margins the file cannot hold exactly (see [`Losses::gaps`]).
+const HEADER_DISTANCE: &str = "a header distance larger than the top margin is written as the top margin";
+const FOOTER_DISTANCE: &str = "a footer distance larger than the bottom margin is written as the bottom margin";
+const HEADER_LINE: &str = "a header area shorter than one line of its text makes the top margin larger than asked";
+const FOOTER_LINE: &str = "a footer area shorter than one line of its text makes the bottom margin larger than asked";
 
 /// One master page and its layout, as XML.
 struct Master {
@@ -63,7 +66,7 @@ impl Pages {
         let n = self.masters.len();
         let (name, layout) =
             if n == 0 { (DEFAULT_MASTER.to_string(), DEFAULT_LAYOUT.to_string()) } else { (format!("Print{n}"), format!("pm{}", n + 1)) };
-        let layout_xml = layout_xml(&layout, print);
+        let layout_xml = layout_xml(&layout, print, losses);
         let master_xml = master_xml(&name, &layout, print, &mut self.autos, losses);
         self.masters.push(Master { name, layout_xml, master_xml });
         self.index.insert(k, n);
@@ -116,7 +119,7 @@ fn inch(v: f32) -> String {
 /// `style:page-layout`: the paper and its orientation, the margins (the page's top and bottom
 /// are the header and footer distances; the body starts after the header and footer areas), the
 /// scale or fit, the centring, the print options and the page order.
-fn layout_xml(name: &str, p: &PrintSettings) -> String {
+fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     let (pw, ph) = paper::size_pt(&p.paper).or_else(|| paper::size_pt("Letter")).unwrap_or((612.0, 792.0));
     let landscape = p.orientation == Orientation::Landscape;
     let (w, h) = if landscape { (ph, pw) } else { (pw, ph) };
@@ -151,14 +154,22 @@ fn layout_xml(name: &str, p: &PrintSettings) -> String {
     };
     let first = p.first_page_number.map_or_else(|| "continue".to_string(), |n| n.to_string());
     let orientation = if landscape { "landscape" } else { "portrait" };
-    // The header's minimum height is the whole header area (the top margin less the header distance).
-    // LibreOffice places the body after the header's line and the gap below it, so the gap is the
-    // area less that line. Its footer places the bottom margin after the gap alone, so the footer's
-    // gap is the whole footer area (measured on this build; LibreOffice's own files differ).
+    // The header's and footer's minimum heights are their areas: the top margin less the header
+    // distance, and the bottom margin less the footer distance. LibreOffice places the body after the
+    // distance, the gap written with the part and, when the part counts a line of its text, that line
+    // (see `line_counts`). So the gap is the area less the line.
+    if m[4] > m[2] {
+        losses.gaps.insert(HEADER_DISTANCE);
+    }
+    if m[5] > m[3] {
+        losses.gaps.insert(FOOTER_DISTANCE);
+    }
     let header_min = (m[2] - m[4]).max(0.0);
     let footer_min = (m[3] - m[5]).max(0.0);
-    let header_gap = (header_min - LINE_IN).max(0.0);
-    let footer_gap = footer_min;
+    let header_line = line_counts(has_text(&p.header), has_text(&p.first_header), has_text(&p.even_header), p.different_first, p.different_odd_even);
+    let footer_line = line_counts(has_text(&p.footer), has_text(&p.first_footer), has_text(&p.even_footer), p.different_first, p.different_odd_even);
+    let header_gap = gap(header_min, header_line, HEADER_LINE, losses);
+    let footer_gap = gap(footer_min, footer_line, FOOTER_LINE, losses);
     format!(
         "<style:page-layout style:name=\"{name}\"><style:page-layout-properties fo:page-width=\"{w}\" fo:page-height=\"{h}\" \
          style:print-orientation=\"{orientation}\" fo:margin-top=\"{top}\" fo:margin-bottom=\"{bottom}\" fo:margin-left=\"{left}\" \
@@ -177,6 +188,24 @@ fn layout_xml(name: &str, p: &PrintSettings) -> String {
         hgap = inch(header_gap),
         fgap = inch(footer_gap),
     )
+}
+
+/// The gap written with a header or footer of `area` inches: the area less one line when the part
+/// counts a line of text. An area shorter than the line keeps the line, so the margin grows; that is named.
+fn gap(area: f32, line: bool, note: &'static str, losses: &mut Losses) -> f32 {
+    if !line {
+        return area;
+    }
+    if area + 1e-4 < LINE_IN {
+        losses.gaps.insert(note);
+    }
+    (area - LINE_IN).max(0.0)
+}
+
+/// Whether a header or footer text has text that reads back: a paragraph with text or a field. An
+/// empty paragraph reads back as none, so it adds no line.
+fn has_text(text: &str) -> bool {
+    parse(text, &mut Autos::default(), &mut Losses::default()).iter().flatten().any(|p| p != EMPTY_PARAGRAPH)
 }
 
 /// `style:master-page`: the header and the footer, each with its first-page and even-page

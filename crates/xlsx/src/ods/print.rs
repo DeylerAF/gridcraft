@@ -20,6 +20,19 @@ const MAX_INCHES: f32 = 200.0;
 const MAX_HF_CHARS: usize = 255;
 /// The page layout name of the default master page.
 pub(super) const DEFAULT_MASTER: &str = "Default";
+/// The height LibreOffice gives one line of a header or footer paragraph in its default size (10 pt).
+/// LibreOffice places the body after a header's distance, its gap and this line when the header has
+/// text; the gap alone when it has none. Measured on this build with hand-made and written files.
+pub(super) const LINE_IN: f32 = 0.1389;
+
+/// Whether LibreOffice counts one line of text in the margins of a header or footer. `default`,
+/// `first` and `even` say whether each part has text (a part the file does not show has none). When
+/// the first page differs, only the first page's part counts; otherwise the default part and, when the
+/// even pages differ, the even part. Measured on this build: an empty first-page header drops the line
+/// even with a default header that has text.
+pub(super) fn line_counts(default: bool, first: bool, even: bool, different_first: bool, different_odd_even: bool) -> bool {
+    if different_first { first } else { default || (different_odd_even && even) }
+}
 
 /// The name of the master page a table names, or the default master page when it names none.
 pub(super) fn master_name(styles: &Styles, table_style: Option<&str>) -> String {
@@ -63,6 +76,8 @@ pub(super) fn page_setup(styles: &Styles, master: &str, print: &mut PrintSetting
             }
         }
     }
+    // The header and footer come first: whether they have text decides the margins.
+    read_header_footer(el, styles, print, report);
     read_margins(layout, el, print);
     read_scale(attr("style:scale-to"), attr("style:scale-to-X"), attr("style:scale-to-Y"), print, report);
     if attr("style:scale-to-pages").is_some() {
@@ -86,7 +101,6 @@ pub(super) fn page_setup(styles: &Styles, master: &str, print: &mut PrintSetting
         print.page_order = if order == "ltr" { PageOrder::OverThenDown } else { PageOrder::DownThenOver };
     }
     print.first_page_number = attr("style:first-page-number").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 1_048_576);
-    read_header_footer(el, styles, print, report);
 }
 
 /// The paper of the least distance from a page `w` by `h` points, in either orientation.
@@ -95,8 +109,10 @@ fn nearest_paper(w: f32, h: f32) -> &'static str {
     paper::PAPERS.iter().min_by(|a, b| distance(a.1, a.2).total_cmp(&distance(b.1, b.2))).map_or("Letter", |p| p.0)
 }
 
-/// The margins: the left and right ones as they are; the top and bottom ones from the header and
-/// footer distances and their heights, as LibreOffice's own export works them out.
+/// The margins: the left and right ones as they are; the top and bottom ones as LibreOffice places
+/// the body: the header (footer) distance, then the spacing below the header (above the footer), then
+/// one line of text when the part counts one (see [`line_counts`]). The minimum height of a header
+/// or footer does not move the body (measured on this build: a larger minimum changes nothing).
 fn read_margins(layout: &PageLayout, master: &El, print: &mut PrintSettings) {
     let page = layout.page.as_ref();
     let attr = |name: &str| page.and_then(|p| p.attr(name));
@@ -106,25 +122,33 @@ fn read_margins(layout: &PageLayout, master: &El, print: &mut PrintSettings) {
     if let Some(v) = inches(attr("fo:margin-right")) {
         print.margins[1] = v;
     }
-    let height = |part: &Option<El>| part.as_ref().and_then(|p| inches(p.attr("fo:min-height"))).unwrap_or(0.0);
+    let spacing = |part: &Option<El>, name: &str| part.as_ref().and_then(|p| inches(p.attr(name))).unwrap_or(0.0);
     let header_on = shown(master, "style:header").is_some();
     let footer_on = shown(master, "style:footer").is_some();
     let top = inches(attr("fo:margin-top")).unwrap_or(0.0);
     let bottom = inches(attr("fo:margin-bottom")).unwrap_or(0.0);
     if header_on {
+        let line = counts_line(&print.header, &print.first_header, &print.even_header, print);
         print.margins[4] = top;
-        print.margins[2] = (top + height(&layout.header)).min(MAX_INCHES);
+        print.margins[2] = (top + spacing(&layout.header, "fo:margin-bottom") + line).min(MAX_INCHES);
     } else {
         print.margins[4] = DEFAULT_DISTANCE_IN;
         print.margins[2] = top;
     }
     if footer_on {
+        let line = counts_line(&print.footer, &print.first_footer, &print.even_footer, print);
         print.margins[5] = bottom;
-        print.margins[3] = (bottom + height(&layout.footer)).min(MAX_INCHES);
+        print.margins[3] = (bottom + spacing(&layout.footer, "fo:margin-top") + line).min(MAX_INCHES);
     } else {
         print.margins[5] = DEFAULT_DISTANCE_IN;
         print.margins[3] = bottom;
     }
+}
+
+/// The line of text a header or footer adds to the margin: [`LINE_IN`] when it counts one, else none.
+fn counts_line(default: &str, first: &str, even: &str, print: &PrintSettings) -> f32 {
+    let has = |text: &str| !text.is_empty();
+    if line_counts(has(default), has(first), has(even), print.different_first, print.different_odd_even) { LINE_IN } else { 0.0 }
 }
 
 /// The scale: a percentage, or the pages wide and tall a fit asks for (an absent side is automatic).

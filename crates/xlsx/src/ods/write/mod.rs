@@ -71,6 +71,8 @@ pub(super) struct Losses {
     fills: u64,
     /// What cell text could not keep as it was (see `text::TextLosses`).
     text: text::TextLosses,
+    /// Page margins the file holds only approximately, as notes for the warnings (see `print::gap`).
+    gaps: BTreeSet<&'static str>,
 }
 
 /// The workbook as the bytes of an `.ods` file, showing each cell's plain value as its text.
@@ -373,6 +375,10 @@ fn warnings(losses: &Losses) -> Vec<String> {
             names.push_str(&format!(" and {more} more"));
         }
         out.push(format!("formulas call functions that LibreOffice does not know, and it shows #NAME? for them: {names}"));
+    }
+    if !losses.gaps.is_empty() {
+        let notes: Vec<&str> = losses.gaps.iter().copied().collect();
+        out.push(format!("page margins the file cannot hold exactly: {}", notes.join("; ")));
     }
     if losses.text.dropped > 0 {
         out.push(format!("{} character(s) that XML cannot hold were left out of the text", losses.text.dropped));

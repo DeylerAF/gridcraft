@@ -244,6 +244,27 @@ fn named_sheet(name: &str, print: PrintSettings) -> Workbook {
     wb
 }
 
+/// A package with one master page `Default` on the layout `pm1`, whose header-style and footer-style
+/// state the given spacing and minimum heights (inches), and whose header and footer hold `header` and
+/// `footer` (the inner XML of each part). Its page has the top and bottom margins `top` and `bottom`.
+fn spaced_package(top: f32, bottom: f32, header_spacing: (f32, f32), footer_spacing: (f32, f32), header: &str, footer: &str) -> Vec<u8> {
+    let (h_min, h_gap) = header_spacing;
+    let (f_min, f_gap) = footer_spacing;
+    let layout = format!(
+        r##"<style:page-layout style:name="pm1"><style:page-layout-properties fo:margin-top="{top}in" fo:margin-bottom="{bottom}in" fo:margin-left="0.7in" fo:margin-right="0.7in" style:print-orientation="portrait"/><style:header-style><style:header-footer-properties fo:min-height="{h_min}in" fo:margin-bottom="{h_gap}in"/></style:header-style><style:footer-style><style:header-footer-properties fo:min-height="{f_min}in" fo:margin-top="{f_gap}in"/></style:footer-style></style:page-layout>"##
+    );
+    let masters = format!(
+        r##"<style:master-page style:name="Default" style:page-layout-name="pm1"><style:header>{header}</style:header><style:footer>{footer}</style:footer></style:master-page>"##
+    );
+    let table = format!(r##"<table:table table:name="S"><table:table-row>{}</table:table-row></table:table>"##, value("1"));
+    package(&layout, &masters, "", &table)
+}
+
+/// The text of one header or footer part, as LibreOffice's own part with its text in the centre.
+fn centred(text: &str) -> String {
+    format!("<style:region-center><text:p>{text}</text:p></style:region-center>")
+}
+
 #[test]
 fn a_print_area_on_a_sheet_whose_name_has_a_space_reads_back() {
     let print = PrintSettings { print_area: RangeRef::parse("A1:B2"), ..PrintSettings::default() };
@@ -326,4 +347,103 @@ fn a_header_font_size_followed_by_a_digit_is_left_out_with_a_warning() {
     // The file it writes reads back the same text.
     let (again, _) = read_ods(&write_ods(&back).unwrap()).unwrap();
     assert_eq!(again.sheets[0].print.header, "&C1st Quarter sales");
+}
+
+#[test]
+fn the_margins_follow_the_header_and_footer_spacing_as_libreoffice_reads_them() {
+    // Each case is a file's page margins as LibreOffice's own XLSX export gives them when it reads
+    // the file (measured on this build with hand-made files). A part adds its spacing (the bottom
+    // margin of the header style, the top margin of the footer style) and one line of text when it has
+    // text. Its minimum height does not move the body.
+    const LINE: f32 = 0.1389;
+    // (header text?, header (minimum, spacing), footer text?, footer (minimum, spacing), top, bottom)
+    let cases: [(bool, (f32, f32), bool, (f32, f32), f32, f32); 7] = [
+        (true, (0.2, 0.1), false, (0.2, 0.1), 0.8 + 0.1 + LINE, 0.8 + 0.1),
+        (true, (1.0, 1.0), false, (0.2, 0.1), 0.8 + 1.0 + LINE, 0.8 + 0.1),
+        (true, (1.0, 0.0), false, (0.2, 0.1), 0.8 + LINE, 0.8 + 0.1),
+        (false, (1.0, 0.0), false, (0.2, 0.1), 0.8, 0.8 + 0.1),
+        (false, (0.2, 0.1), true, (0.2, 0.1), 0.8 + 0.1, 0.8 + 0.1 + LINE),
+        (false, (0.2, 0.1), true, (1.0, 1.0), 0.8 + 0.1, 0.8 + 1.0 + LINE),
+        (false, (0.2, 0.1), false, (1.0, 1.0), 0.8 + 0.1, 0.8 + 1.0),
+    ];
+    for (i, (has_header, header_spacing, has_footer, footer_spacing, top, bottom)) in cases.into_iter().enumerate() {
+        let header = if has_header { centred("Header") } else { String::new() };
+        let footer = if has_footer { centred("Footer") } else { String::new() };
+        let (back, _) = read_ods(&spaced_package(0.8, 0.8, header_spacing, footer_spacing, &header, &footer)).unwrap();
+        let m = back.sheets[0].print.margins;
+        assert!((m[2] - top).abs() < 1e-3, "case {i}: top {} is not {top}", m[2]);
+        assert!((m[3] - bottom).abs() < 1e-3, "case {i}: bottom {} is not {bottom}", m[3]);
+    }
+}
+
+#[test]
+fn a_default_workbook_keeps_its_margins_through_repeated_saves_with_empty_and_texted_parts() {
+    for (header, footer) in [("", ""), ("Head", ""), ("", "Foot"), ("Head", "Foot")] {
+        let print = PrintSettings { header: header.into(), footer: footer.into(), ..PrintSettings::default() };
+        let mut wb = named_sheet("S", print);
+        let mut first = None;
+        for _ in 0..3 {
+            let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();
+            let margins = back.sheets[0].print.margins;
+            match first {
+                None => first = Some(margins),
+                Some(m) => assert_eq!(m, margins, "header {header:?} footer {footer:?}"),
+            }
+            wb = back;
+        }
+        let m = first.unwrap();
+        assert!((m[2] - 0.75).abs() < 1e-3 && (m[3] - 0.75).abs() < 1e-3, "{header:?} {footer:?}: {m:?}");
+    }
+}
+
+#[test]
+fn a_header_distance_larger_than_the_top_margin_is_named() {
+    // The file's top margin is the header distance (ODF has no body above its header), so the body moves.
+    let print = PrintSettings { margins: [0.7, 0.7, 0.4, 0.75, 0.5, 0.3], ..PrintSettings::default() };
+    let (bytes, warnings) = write_ods_report(&named_sheet("S", print), &|_, _| String::new()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("header distance larger than the top margin")), "{warnings:?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    assert!((back.sheets[0].print.margins[2] - 0.5).abs() < 1e-3, "{:?}", back.sheets[0].print.margins);
+}
+
+#[test]
+fn libreoffice_reads_the_margins_of_empty_and_texted_parts_as_the_writer_gives_them() {
+    // Its own folder, for its own LibreOffice profile (see the print-area test above).
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(|d| PathBuf::from(d).join("margins")) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to a directory to run the LibreOffice conversions");
+        return;
+    };
+    if Command::new("soffice").arg("--version").output().is_err() {
+        eprintln!("skipped: soffice is not on the PATH");
+        return;
+    }
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(&scratch).expect("the scratch directory");
+    for (name, header, footer) in [("empty", "", ""), ("header_text", "Head", ""), ("footer_text", "", "Foot"), ("both", "Head", "Foot")] {
+        let want = PrintSettings { header: header.into(), footer: footer.into(), ..PrintSettings::default() };
+        let back = through_libreoffice(&scratch, &format!("margins_{name}"), &named_sheet("S", want.clone()));
+        let got = &back.sheets[0].print;
+        for (i, (g, w)) in got.margins.iter().zip(want.margins).enumerate() {
+            assert!((g - w).abs() < 1e-3, "{name}: margin {i} is {g}, not {w}");
+        }
+    }
+}
+
+#[test]
+fn libreoffice_reads_the_top_margin_of_an_even_page_header_as_the_writer_gives_it() {
+    // Only the even pages have a header: its line counts for the top margin, as the reader assumes.
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(|d| PathBuf::from(d).join("even-header")) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to a directory to run the LibreOffice conversions");
+        return;
+    };
+    if Command::new("soffice").arg("--version").output().is_err() {
+        eprintln!("skipped: soffice is not on the PATH");
+        return;
+    }
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(&scratch).expect("the scratch directory");
+    let want = PrintSettings { different_odd_even: true, even_header: "&CEven".into(), ..PrintSettings::default() };
+    let back = through_libreoffice(&scratch, "even_header", &named_sheet("S", want.clone()));
+    let top = back.sheets[0].print.margins[2];
+    assert!((top - want.margins[2]).abs() < 1e-3, "LibreOffice reads the top margin as {top}, not {}", want.margins[2]);
 }
