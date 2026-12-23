@@ -194,11 +194,14 @@ impl Fields<'_> {
             ctx.losses.features.insert("PivotTable filters on fields the source does not have");
             return String::new();
         };
+        // Set lookups, so the work grows with the items and not with their square.
+        let shown: Option<HashSet<&str>> = selected.map(|s| s.iter().map(String::as_str).collect());
+        let folded_items: HashSet<&str> = collapsed.iter().map(String::as_str).collect();
         let mut out = String::new();
         for label in &items {
-            let hidden = selected.is_some_and(|s| !s.iter().any(|x| x == label));
-            let folded = collapsed.iter().any(|c| c == label);
-            if selected.is_none() && !folded {
+            let hidden = shown.as_ref().is_some_and(|s| !s.contains(label.as_str()));
+            let folded = folded_items.contains(label.as_str());
+            if shown.is_none() && !folded {
                 continue;
             }
             let display = if hidden { " table:display=\"false\"" } else { "" };
