@@ -8,6 +8,7 @@ mod database;
 mod encrypted;
 pub(crate) mod formula;
 mod objects;
+mod pivot;
 mod styles;
 mod validation;
 mod views;

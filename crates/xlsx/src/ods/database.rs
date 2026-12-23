@@ -77,7 +77,7 @@ fn range(el: &El, sheets: &SheetMap, finals: &[String], unread: &mut u64) -> Res
 
 /// The sheet and the cells of a `table:target-range-address`, such as `Sheet1.A1:Sheet1.C6` (a
 /// name that needs quotes is `'My sheet'.A1`). Both ends must name the same sheet.
-fn address(text: &str, sheets: &SheetMap, finals: &[String]) -> Option<(usize, RangeRef)> {
+pub(super) fn address(text: &str, sheets: &SheetMap, finals: &[String]) -> Option<(usize, RangeRef)> {
     let (first, last) = text.rsplit_once(':').unwrap_or((text, text));
     let (sheet_a, cell_a) = first.rsplit_once('.')?;
     let (sheet_b, cell_b) = last.rsplit_once('.')?;
