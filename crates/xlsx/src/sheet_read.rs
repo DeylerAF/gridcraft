@@ -956,13 +956,44 @@ fn inline_items_to_read_again(cx: &mut Ctx<'_>, part: &str, name: &str, rows: &[
         }
     };
     let mut items = HashMap::new();
-    for c in root.child("sheetData").into_iter().flat_map(|d| d.kids("row")).flat_map(|r| r.kids("c")) {
-        let Some(at) = c.attr("r").and_then(CellRef::parse) else { continue };
+    for (at, c) in cell_addresses(&root) {
         if let Some(is) = c.child("is").filter(|_| wanted.contains(&at)) {
             items.insert(at, is.clone());
         }
     }
     items
+}
+
+/// The `<c>` elements of a sheet part, each with the cell craft places it in. A row or cell without
+/// `r` takes the place after the last one (the first row, or the first column of a row), as craft's
+/// reader does, so a cell without its address is found where craft found it. A row or cell whose
+/// address does not parse, or is off the grid, is skipped, as craft skips it.
+fn cell_addresses(root: &El) -> Vec<(CellRef, &El)> {
+    let mut out = Vec::new();
+    let mut next_row = 0u32;
+    for row in root.child("sheetData").into_iter().flat_map(|d| d.kids("row")) {
+        let index = match row.attr_u32("r") {
+            Some(r) if (1..=MAX_ROWS).contains(&r) => r - 1,
+            Some(_) => continue,
+            None if next_row < MAX_ROWS => next_row,
+            None => continue,
+        };
+        next_row = index.saturating_add(1);
+        let mut next_col = 0u32;
+        for c in row.kids("c") {
+            let at = match c.attr("r") {
+                Some(a) => match CellRef::parse(a.trim()) {
+                    Some(at) => at,
+                    None => continue,
+                },
+                None if next_col < MAX_COLS => CellRef::new(index, next_col),
+                None => continue,
+            };
+            next_col = at.col.saturating_add(1);
+            out.push((at, c));
+        }
+    }
+    out
 }
 
 /// The text and formats of an inline string. Craft joins its `<t>` elements before it decodes them,

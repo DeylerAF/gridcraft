@@ -192,6 +192,25 @@ fn inline_split_escapes_and_surrogate_pairs_are_read_as_shared_strings_are() -> 
 }
 
 #[test]
+fn an_inline_string_without_an_address_is_read_as_one_with_it_is() -> Result<(), Box<dyn std::error::Error>> {
+    // A row or cell may leave out its `r`: each takes the next row or cell, as craft places it, and
+    // its `<t>` elements are read on their own, as those of a cell with an address are.
+    let item = r#"<is><r><rPr><b/></rPr><t>_x00</t></r><r><t>41_</t></r></is>"#;
+    let body = format!(
+        r#"<sheetData><row r="1"><c r="A1" t="inlineStr">{item}</c></row><row><c t="inlineStr">{item}</c><c t="inlineStr">{item}</c></row></sheetData>"#
+    );
+    let (wb, _) = read_xlsx(&minimal(&body, &[], "", ""))?;
+    let sheet = wb.sheet(0).ok_or("no sheet")?;
+    let want = vec![("_x00".to_string(), true), ("41_".to_string(), false)];
+    for address in ["A1", "A2", "B2"] {
+        let cell = sheet.cell(at(address)).ok_or("no cell")?;
+        assert_eq!(cell.value, Value::text("_x0041_"), "{address}");
+        assert_eq!(bold_of_runs(cell.rich_runs().ok_or("no runs")?), want, "{address}");
+    }
+    Ok(())
+}
+
+#[test]
 fn inline_string_runs_keep_their_fonts() -> Result<(), Box<dyn std::error::Error>> {
     let body = r#"<sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><rPr><i/></rPr><t>it</t></r><r><t>al</t></r></is></c></row></sheetData>"#;
     let bytes = minimal(body, &[], "", "");
