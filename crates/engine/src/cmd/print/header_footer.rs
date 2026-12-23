@@ -1,5 +1,6 @@
 use super::layout::SheetLayout;
 use super::{Page, Value, Workbook};
+use gridcraft_model::{Color, Underline, VertAlign};
 
 /// Side margin of headers and footers, in points, when Align with Page Margins is off.
 pub(super) const HF_FIXED_SIDE_MARGIN: f32 = 0.7 * 72.0;
@@ -144,44 +145,97 @@ pub fn fields_to_codes(text: &str) -> String {
     out
 }
 
-/// One header/footer section: its text and whether `&B` made it bold.
+/// A stretch of a header or a footer that has one look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HfRun {
+    pub text: String,
+    /// The family and the size its codes ask for; without them it has the workbook's own.
+    pub font: Option<String>,
+    pub size: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: Underline,
+    pub strike: bool,
+    pub vert: VertAlign,
+    pub color: Color,
+}
+
+impl HfRun {
+    fn looks_like(&self, other: &HfRun) -> bool {
+        let look = |run: &HfRun| (run.size, run.bold, run.italic, run.underline, run.strike, run.vert, run.color);
+        self.font == other.font && look(self) == look(other)
+    }
+
+    /// The code `&"Family,Style"`: a hyphen is the workbook's own family. Excel writes the name of the style in the
+    /// language it runs in.
+    fn take_font(&mut self, code: &str) {
+        let (family, style) = code.rsplit_once(',').unwrap_or((code, ""));
+        self.font = Some(family.trim()).filter(|name| !name.is_empty() && *name != "-").map(str::to_string);
+        let style = style.to_lowercase();
+        self.bold = ["bold", "negrit", "gras", "fett", "vet"].iter().any(|word| style.contains(word));
+        self.italic = ["italic", "oblique", "cursiv", "kursiv", "italique", "corsivo", "itálic", "cursief"].iter().any(|word| style.contains(word));
+    }
+
+    /// The code `&K` with the colour `code` begins with (`RRGGBB`, or a colour of the theme and its tint in hundredths,
+    /// `TT+NNN`), and how many characters it takes.
+    fn take_color(&mut self, code: &str) -> usize {
+        let Some(code) = code.get(..6) else { return code.chars().count() };
+        let theme =
+            || Some((code.get(..2)?.parse::<u8>().ok()?, code.get(2..)?.parse::<i16>().ok()?)).filter(|_| matches!(code.as_bytes()[2], b'+' | b'-'));
+        if let Some((slot, tint)) = theme() {
+            self.color = Color::Theme(slot, tint.clamp(-100, 100) * 10);
+        } else if let Some(color) = Color::from_hex(code) {
+            self.color = color;
+        }
+        6
+    }
+}
+
+/// One header/footer section: its text and whether `&B` made it bold, and the same text in its stretches.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HfSection {
     pub text: String,
     pub bold: bool,
     pub italic: bool,
     pub size: Option<f32>,
+    pub runs: Vec<HfRun>,
 }
 
 /// Most bytes one section's expanded text may hold. A code like `&A` adds the whole sheet name
 /// (or file path) each time it appears, and a JSON workbook's names have no length limit.
 const MAX_SECTION_BYTES: usize = 64 * 1024;
 
-/// Appends `s` unless the section would pass [`MAX_SECTION_BYTES`]; what doesn't fit is left out.
-fn push_field(text: &mut String, s: &str) {
-    if text.len().saturating_add(s.len()) <= MAX_SECTION_BYTES {
-        text.push_str(s);
+/// Appends `s` in the look of `now` unless the section would pass [`MAX_SECTION_BYTES`]; what doesn't fit is left out.
+fn say(section: &mut HfSection, now: &HfRun, s: &str) {
+    if section.text.len().saturating_add(s.len()) > MAX_SECTION_BYTES || s.is_empty() {
+        return;
+    }
+    section.text.push_str(s);
+    match section.runs.last_mut().filter(|run| run.looks_like(now)) {
+        Some(run) => run.text.push_str(s),
+        None => section.runs.push(HfRun { text: s.to_string(), ..now.clone() }),
     }
 }
 
 /// Expands a header/footer string into its left, centre and right sections.
 pub fn expand_header_footer(spec: &str, cx: &HfContext) -> [HfSection; 3] {
     let mut out: [HfSection; 3] = Default::default();
+    // the look of what comes next in each section
+    let mut looks: [HfRun; 3] = Default::default();
     let mut cur = 1usize;
     let chars: Vec<char> = spec.chars().take(10_000).collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        let (sec, now) = (&mut out[cur.min(2)], &mut looks[cur.min(2)]);
         if c != '&' {
-            if let Some(s) = out.get_mut(cur) {
-                s.text.push(c);
-            }
+            say(sec, now, c.encode_utf8(&mut [0; 4]));
             i += 1;
             continue;
         }
         let Some(&code) = chars.get(i + 1) else { break };
         i += 2;
-        let sec = &mut out[cur.min(2)];
+        let toggled = |on: bool, line: Underline| if on { Underline::None } else { line };
         match code {
             'L' | 'l' => cur = 0,
             'C' | 'c' => cur = 1,
@@ -198,75 +252,141 @@ pub fn expand_header_footer(spec: &str, cx: &HfContext) -> [HfSection; 3] {
                         i += 1 + digits.len();
                     }
                 }
-                push_field(&mut sec.text, &n.to_string());
+                say(sec, now, &n.to_string());
             }
-            'N' | 'n' => push_field(&mut sec.text, &cx.pages.to_string()),
-            'D' | 'd' => push_field(&mut sec.text, &cx.date),
-            'T' | 't' => push_field(&mut sec.text, &cx.time),
-            'A' | 'a' => push_field(&mut sec.text, &cx.sheet),
-            'F' | 'f' => push_field(&mut sec.text, &cx.file),
-            'Z' | 'z' => push_field(&mut sec.text, &cx.path),
-            '&' => sec.text.push('&'),
-            'B' | 'b' => sec.bold = !sec.bold,
-            'I' | 'i' => sec.italic = !sec.italic,
+            'N' | 'n' => say(sec, now, &cx.pages.to_string()),
+            'D' | 'd' => say(sec, now, &cx.date),
+            'T' | 't' => say(sec, now, &cx.time),
+            'A' | 'a' => say(sec, now, &cx.sheet),
+            'F' | 'f' => say(sec, now, &cx.file),
+            'Z' | 'z' => say(sec, now, &cx.path),
+            '&' => say(sec, now, "&"),
+            'B' | 'b' => now.bold = !now.bold,
+            'I' | 'i' => now.italic = !now.italic,
+            'U' | 'u' => now.underline = toggled(now.underline == Underline::Single, Underline::Single),
+            'E' | 'e' => now.underline = toggled(now.underline == Underline::Double, Underline::Double),
+            'S' | 's' => now.strike = !now.strike,
+            'X' | 'x' => now.vert = if now.vert == VertAlign::Superscript { VertAlign::Baseline } else { VertAlign::Superscript },
+            'Y' | 'y' => now.vert = if now.vert == VertAlign::Subscript { VertAlign::Baseline } else { VertAlign::Subscript },
             '"' => {
-                // &"Font,Style": skip the font name; honour Bold/Italic in the style.
                 let rest: String = chars[i..].iter().take_while(|c| **c != '"').collect();
-                let lower = rest.to_ascii_lowercase();
-                if lower.contains("bold") {
-                    sec.bold = true;
-                }
-                if lower.contains("italic") || lower.contains("oblique") {
-                    sec.italic = true;
-                }
+                now.take_font(&rest);
                 i += rest.chars().count() + 1;
             }
             d if d.is_ascii_digit() => {
                 let digits: String = std::iter::once(d).chain(chars[i..].iter().copied().take_while(char::is_ascii_digit)).take(3).collect();
                 i += digits.len() - 1;
                 if let Ok(v) = digits.parse::<f32>() {
-                    sec.size = Some(v.clamp(1.0, 409.0));
+                    now.size = Some(v.clamp(1.0, 409.0));
                 }
             }
-            // Underline, strike, super/subscript, colour, picture: not rendered.
-            'K' | 'k' => {
-                i = (i + 6).min(chars.len());
-            }
+            'K' | 'k' => i += now.take_color(&chars[i.min(chars.len())..].iter().take(6).collect::<String>()),
+            // The outline, the shadow and the picture: not rendered.
             _ => {}
         }
+        (sec.bold, sec.italic, sec.size) = (now.bold, now.italic, now.size);
     }
     out
 }
 
-pub(super) fn draw_header_footer(pg: &mut Page, lay: &SheetLayout, which: gridcraft_model::HfPage, cx: &HfContext) {
+/// The lines of a section, each one in its stretches.
+fn lines_of(section: &HfSection) -> Vec<Vec<HfRun>> {
+    let mut lines = vec![Vec::new()];
+    for run in &section.runs {
+        for (at, text) in run.text.split('\n').enumerate() {
+            if at > 0 {
+                lines.push(Vec::new());
+            }
+            if let Some(line) = lines.last_mut().filter(|_| !text.is_empty()) {
+                line.push(HfRun { text: text.to_string(), ..run.clone() });
+            }
+        }
+    }
+    lines.truncate(20);
+    lines
+}
+
+pub(super) fn draw_header_footer(pg: &mut Page, lay: &SheetLayout, which: gridcraft_model::HfPage, cx: &HfContext, wb: &Workbook) {
     let [_, _, _, _, hm, fm] = lay.margins;
     let (l, r) = lay.hf_sides();
     let text_scale = lay.hf_text_scale();
-    let pw = lay.page_w;
-    let ph = lay.page_h;
+    let own = wb.styles.get(gridcraft_model::StyleId::DEFAULT).font.size;
+    let size_of = |run: &HfRun| run.size.unwrap_or(own).clamp(1.0, 72.0) * text_scale;
     for (spec, header) in [(lay.settings.hf(which, false), true), (lay.settings.hf(which, true), false)] {
         if spec.is_empty() {
             continue;
         }
-        let secs = expand_header_footer(spec, cx);
-        for (i, sec) in secs.iter().enumerate() {
+        for (i, sec) in expand_header_footer(spec, cx).iter().enumerate() {
             if sec.text.trim().is_empty() {
                 continue;
             }
-            let size = sec.size.unwrap_or(10.0).clamp(1.0, 72.0) * text_scale;
-            let font = lay.fonts.font(super::fonts::SANS, sec.bold, sec.italic);
-            let lines: Vec<&str> = sec.text.split('\n').take(20).collect();
-            let n = lines.len() as f32;
-            for (j, line) in lines.iter().enumerate() {
-                let lw = gridcraft_pdf::text_width(font, size, line);
-                let x = match i {
+            let lines = lines_of(sec);
+            // a line without words is as high as the ones around it
+            let highest = |line: &[HfRun]| line.iter().map(size_of).fold(0.0, f32::max);
+            let usual = lines.iter().map(|line| highest(line)).fold(0.0, f32::max);
+            let sizes: Vec<f32> = lines.iter().map(|line| highest(line)).map(|size| if size > 0.0 { size } else { usual }).collect();
+            let mut top = if header { hm } else { lay.page_h - fm - sizes.iter().sum::<f32>() * 1.2 };
+            for (line, size) in lines.iter().zip(sizes) {
+                let y = top + size * if header { 0.8 } else { 0.98 };
+                top += size * 1.2;
+                let pieces: Vec<HfPiece> = line.iter().map(|run| HfPiece::of(run, lay, wb, size_of(run))).collect();
+                let width: f32 = pieces.iter().map(|piece| piece.width).sum();
+                let mut x = match i {
                     0 => l,
-                    1 => (pw - lw) / 2.0,
-                    _ => pw - r - lw,
+                    1 => (lay.page_w - width) / 2.0,
+                    _ => lay.page_w - r - width,
                 };
-                let y = if header { hm + size * 0.8 + j as f32 * size * 1.2 } else { ph - fm - size * 0.22 - (n - 1.0 - j as f32) * size * 1.2 };
-                pg.text(x, y, size, font, [0, 0, 0], line);
+                for (piece, run) in pieces.iter().zip(line) {
+                    piece.draw(pg, run, x, y);
+                    x += piece.width;
+                }
             }
+        }
+    }
+}
+
+/// A stretch of a header or footer as it is printed.
+struct HfPiece {
+    font: gridcraft_pdf::Font,
+    size: f32,
+    /// How far above the line it stands.
+    rise: f32,
+    color: [u8; 3],
+    width: f32,
+}
+
+impl HfPiece {
+    fn of(run: &HfRun, lay: &SheetLayout, wb: &Workbook, nominal: f32) -> HfPiece {
+        let font = match &run.font {
+            Some(name) => lay.fonts.font(name, run.bold, run.italic),
+            None => lay.fonts.plain(run.bold, run.italic),
+        };
+        let (size, rise) = match run.vert {
+            VertAlign::Superscript => (nominal * 0.65, nominal * 0.35),
+            VertAlign::Subscript => (nominal * 0.65, -nominal * 0.1),
+            VertAlign::Baseline => (nominal, 0.0),
+        };
+        HfPiece {
+            font,
+            size,
+            rise,
+            color: run.color.resolve(&wb.theme).unwrap_or([0, 0, 0]),
+            width: gridcraft_pdf::text_width(font, size, &run.text),
+        }
+    }
+
+    fn draw(&self, pg: &mut Page, run: &HfRun, x: f32, line: f32) {
+        let (y, thick) = (line - self.rise, (self.size * 0.06).max(0.2));
+        pg.text(x, y, self.size, self.font, self.color, &run.text);
+        let mut under = |down: f32| pg.stroke_line(x, y + self.size * down, x + self.width, y + self.size * down, thick, self.color);
+        if run.underline != Underline::None {
+            under(0.12);
+        }
+        if run.underline == Underline::Double {
+            under(0.24);
+        }
+        if run.strike {
+            under(-0.3);
         }
     }
 }

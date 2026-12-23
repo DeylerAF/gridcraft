@@ -1,4 +1,4 @@
-use super::fonts::{PrintFonts, SANS};
+use super::fonts::PrintFonts;
 use super::layout::{DENSE_BLOCK, SheetLayout};
 use super::objects::{PicCache, draw_cell_picture};
 use super::text::{TextPlacement, draw_text};
@@ -175,7 +175,7 @@ pub(super) struct PdfMeasure {
 
 impl gridcraft_chart::Measure for PdfMeasure {
     fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
-        gridcraft_pdf::text_width(self.fonts.font(SANS, bold, false), size, text)
+        gridcraft_pdf::text_width(self.fonts.chart(bold), size, text)
     }
 
     fn merge_subpixel_marks(&self) -> bool {
@@ -239,7 +239,7 @@ pub(super) fn draw_prims(pg: &mut Page, prims: &[gridcraft_chart::Prim], xf: Xf,
                 pg.circle(px, py, r * k, fill.map(blend), stroke.map(|(c, w)| (blend(c), (w * k).max(0.1))));
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation } => {
-                let font = fonts.font(SANS, *bold, false);
+                let font = fonts.chart(*bold);
                 let size = size * k;
                 let w = gridcraft_pdf::text_width(font, size, text);
                 let dx = match align {
@@ -673,12 +673,12 @@ pub(super) fn draw_headings(pg: &mut Page, b: &Block, col_heads: bool, row_heads
             pg.fill_rect(b.text_x(x0, x1 - x0), y, x1 - x0, size.1, fill);
             pg.rect_stroke(b.text_x(x0, x1 - x0), y, x1 - x0, size.1, lw, line);
             let t = gridcraft_core::col_to_letters(col);
-            let tw = gridcraft_pdf::text_width(b.fonts.font(SANS, false, false), fsize, &t);
+            let tw = gridcraft_pdf::text_width(b.fonts.plain(false, false), fsize, &t);
             pg.text(
                 b.text_x(x0 + (x1 - x0 - tw) / 2.0, tw),
                 y + size.1 / 2.0 + fsize * 0.35,
                 fsize,
-                b.fonts.font(SANS, false, false),
+                b.fonts.plain(false, false),
                 [0x40, 0x40, 0x40],
                 &t,
             );
@@ -694,12 +694,12 @@ pub(super) fn draw_headings(pg: &mut Page, b: &Block, col_heads: bool, row_heads
             pg.fill_rect(b.text_x(x, size.0), y0, size.0, y1 - y0, fill);
             pg.rect_stroke(b.text_x(x, size.0), y0, size.0, y1 - y0, lw, line);
             let t = (row + 1).to_string();
-            let tw = gridcraft_pdf::text_width(b.fonts.font(SANS, false, false), fsize, &t);
+            let tw = gridcraft_pdf::text_width(b.fonts.plain(false, false), fsize, &t);
             pg.text(
                 b.text_x(x + (size.0 - tw) / 2.0, tw),
                 y0 + (y1 - y0) / 2.0 + fsize * 0.35,
                 fsize,
-                b.fonts.font(SANS, false, false),
+                b.fonts.plain(false, false),
                 [0x40, 0x40, 0x40],
                 &t,
             );

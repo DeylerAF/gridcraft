@@ -950,15 +950,16 @@ fn headers_scale_with_the_sheet_and_align_with_its_margins_unless_turned_off() {
     s.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
     s.execute("pageLayout.pageSetup", json!({"scale": 50, "left": 1.5, "right": 1.5})).unwrap();
     s.execute("pageLayout.headerFooter", json!({"header": "&LLeft&C&14Middle"})).unwrap();
-    // Both on (the default): the text prints at half size, from the 1.5-inch left margin.
+    // Both on (the default): the text prints at half size (11 points, the Normal style's, without a code), from the
+    // 1.5-inch left margin.
     let (pdf, _) = pdf_of(&mut s, json!({}));
-    assert_eq!(text_at(&pdf, "Left"), Some((108.0, 5.0)));
+    assert_eq!(text_at(&pdf, "Left"), Some((108.0, 5.5)));
     assert_eq!(text_at(&pdf, "Middle").map(|t| t.1), Some(7.0));
     let r = s.execute("pageLayout.headerFooter", json!({"scaleWithDoc": false, "alignWithMargins": false})).unwrap();
     assert_eq!((&r["scaleWithDoc"], &r["alignWithMargins"]), (&json!(false), &json!(false)));
     // Both off: full size, 0.7 inch from the paper's left edge.
     let (pdf, _) = pdf_of(&mut s, json!({}));
-    assert_eq!(text_at(&pdf, "Left"), Some((50.4, 10.0)));
+    assert_eq!(text_at(&pdf, "Left"), Some((50.4, 11.0)));
     assert_eq!(text_at(&pdf, "Middle").map(|t| t.1), Some(14.0));
     s.execute("edit.undo", json!({})).unwrap();
     let pr = &s.doc().unwrap().wb.sheet(0).unwrap().print;
@@ -1129,6 +1130,35 @@ fn pdf_contains_text_and_header_codes_expand() {
     assert!(c.text.is_empty(), "the name alone is over the limit");
     let short = HfContext { sheet: "S".repeat(1000), ..Default::default() };
     assert_eq!(expand_header_footer(&"&A".repeat(5_000), &short)[1].text.len(), 65_000);
+}
+
+#[test]
+fn a_header_has_each_stretch_in_its_own_look() {
+    use gridcraft_model::{Color, Underline, VertAlign};
+    let cx = HfContext { sheet: "Data".into(), ..Default::default() };
+    let look = |spec: &str| expand_header_footer(spec, &cx)[1].runs.clone();
+    let runs = look("plain &\"Arial,Bold Italic\"&12&A&\"-,Regular\" &U&KFF0000red&U&K04+049 &Xup&X&Ydown&Y&Sout");
+    let texts: Vec<&str> = runs.iter().map(|run| run.text.as_str()).collect();
+    assert_eq!(texts, ["plain ", "Data", " ", "red", " ", "up", "down", "out"]);
+    assert_eq!((runs[0].font.as_deref(), runs[0].size, runs[0].bold), (None, None, false));
+    assert_eq!((runs[1].font.as_deref(), runs[1].size, runs[1].bold, runs[1].italic), (Some("Arial"), Some(12.0), true, true));
+    assert_eq!((runs[2].font.as_deref(), runs[2].size, runs[2].bold, runs[2].italic), (None, Some(12.0), false, false));
+    assert_eq!((runs[3].underline, runs[3].color), (Underline::Single, Color::Rgb(0xFF0000)));
+    assert_eq!((runs[4].underline, runs[4].color), (Underline::None, Color::Theme(4, 490)));
+    assert_eq!((runs[5].vert, runs[6].vert, runs[7].vert, runs[7].strike), (VertAlign::Superscript, VertAlign::Subscript, VertAlign::Baseline, true));
+    // the styles as Excel writes them in Spanish, and codes that end too soon
+    assert!(look("&\"Calibri,Negrita\"x")[0].bold && look("&\"Calibri,Cursiva\"x")[0].italic);
+    for cut in ["&K", "&KFF", "&K01+", "&\"Arial", "&\"", "&Kñandúes"] {
+        look(cut);
+    }
+
+    // and they are printed so: each with its font and colour, over one line
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["x"]]})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"header": "&Lone &B&K00FF00two&B\nthree", "footer": "&R&20big\n&8small"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(one ) Tj") && contains(&pdf, "(two) Tj") && contains(&pdf, "(three) Tj") && contains(&pdf, "(small) Tj"));
+    assert!(contains(&pdf, "0 1 0 rg"), "the green of the second word");
 }
 
 #[test]
@@ -2669,7 +2699,7 @@ fn font_source_is_asked_for_each_print_font_and_its_answer_is_drawn() {
     let mut s = headed_sheet(Some(source));
     let (pdf, _) = pdf_of(&mut s, json!({}));
     let asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-    assert!(asked.iter().any(|(name, _, _)| name == "Arial"), "the headings ask for the sans family: {asked:?}");
+    assert!(asked.iter().all(|(name, _, _)| name == "Calibri"), "the headings and the header have the font of the workbook: {asked:?}");
     assert!(contains(&pdf, "/BaseFont /Courier"), "the answer is the font the text is drawn in");
 }
 

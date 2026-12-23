@@ -36,7 +36,8 @@ use draw::{Block, GradientBudget, PrintedBlock, draw_block, draw_block_links, dr
 use fonts::PrintFonts;
 use header_footer::draw_header_footer;
 pub use header_footer::{
-    HF_FIELDS, HfContext, HfSection, codes_to_fields, expand_header_footer, fields_to_codes, hf_date_time, join_header_footer, split_header_footer,
+    HF_FIELDS, HfContext, HfRun, HfSection, codes_to_fields, expand_header_footer, fields_to_codes, hf_date_time, join_header_footer,
+    split_header_footer,
 };
 
 /// What a chart's drawing costs in the PDF: one unit per primitive plus one per path point (a
@@ -243,7 +244,7 @@ fn render_pdf_with_budgets(
                 date: date.clone(),
                 time: time.clone(),
             };
-            draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx);
+            draw_header_footer(pg, lay, lay.settings.hf_page(pi == 0, page_no), &cx, wb);
         }
     }
     for link in pending_links {
@@ -265,7 +266,7 @@ fn render_pdf_with_budgets(
 /// The options of a print or preview: the page choices, and the session's font source.
 fn print_options(s: &Session, p: &Json, cmd: &str) -> Result<PrintOptions> {
     let mut opts = PrintOptions::from_params(p, cmd)?;
-    opts.fonts = PrintFonts::new(s.font_source.clone());
+    opts.fonts = PrintFonts::new(s.font_source.clone(), &s.doc()?.wb);
     Ok(opts)
 }
 
