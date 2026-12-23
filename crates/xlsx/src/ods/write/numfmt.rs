@@ -55,6 +55,11 @@ pub(super) fn translate(code: &str) -> Option<DataStyle> {
     if nf.is_general() || secs.iter().any(|s| s.invalid) {
         return None;
     }
+    // Text in two sections is refused: a text value takes a different section in LibreOffice (the
+    // first) and in the engine (the last), and a number under such a format is General in LibreOffice.
+    if secs.iter().filter(|s| s.kind == SecKind::Text).count() > 1 {
+        return None;
+    }
     let plan = clauses(&nf, nf.text_section_index().is_some())?;
     // A text section is the main style; every number clause is then a map. Otherwise the last
     // clause is the main style and the others are maps.
@@ -71,7 +76,10 @@ pub(super) fn translate(code: &str) -> Option<DataStyle> {
     let first = maps.first().map_or(main_idx, |m| m.1);
     let first_sec = secs.get(first)?;
     let kind = kind_of(first_sec, &section_piece(first_sec)?);
-    let main = section_piece(secs.get(main_idx)?)?;
+    let main_sec = secs.get(main_idx)?;
+    // The text section is the main style whatever it holds: a fourth section with no `@` shows
+    // only its literal text, so it is text, not a number section that would show General.
+    let main = if nf.text_section_index().is_some() { text_section_piece(main_sec)? } else { section_piece(main_sec)? };
     let mut clauses = Vec::with_capacity(maps.len());
     for (cond, idx) in maps {
         clauses.push((ode_condition(cond), section_piece(secs.get(idx)?)?));
@@ -130,20 +138,38 @@ fn ode_condition(cond: Option<Cond>) -> String {
         CondOp::Gt => ">",
         CondOp::Ge => ">=",
     };
-    format!("value(){op}{}", c.value)
+    format!("value(){op}{}", threshold_text(c.value))
+}
+
+/// A threshold as the file writes it: its plain digits, or the exponent form when those are long.
+/// A threshold of 1e300 has 301 digits as plain text, and a reader takes a code longer than 255
+/// characters as General, so the long ones are written as `1E300` (a number the reader reads back).
+fn threshold_text(v: f64) -> String {
+    let plain = v.to_string();
+    if plain.len() <= 20 { plain } else { format!("{v:E}") }
 }
 
 /// The style of one section. Its colour, when it names one, is the first child of the style.
 fn section_piece(sec: &Section) -> Option<Piece> {
-    let mut piece = match sec.kind {
+    let piece = match sec.kind {
         SecKind::Text => text_piece(sec),
         SecKind::Date => date_piece(sec),
         SecKind::Number | SecKind::General => number_piece(sec),
     }?;
+    Some(colored(sec, piece))
+}
+
+/// A text section as the main style: its literal text and its `@`, whatever its kind.
+fn text_section_piece(sec: &Section) -> Option<Piece> {
+    Some(colored(sec, text_piece(sec)?))
+}
+
+/// The piece with the section's colour, when it names one, as the first child of the style.
+fn colored(sec: &Section, mut piece: Piece) -> Piece {
     if let Some([r, g, b]) = sec.color.and_then(FormatColor::rgb) {
         piece.inner.insert_str(0, &format!("<style:text-properties fo:color=\"#{r:02x}{g:02x}{b:02x}\"/>"));
     }
-    Some(piece)
+    piece
 }
 
 /// The value type of a section, from its element and its currency symbol or its time fields.
@@ -163,7 +189,7 @@ fn text_piece(sec: &Section) -> Option<Piece> {
     for t in &sec.toks {
         match t {
             Tok::At => inner.push_str("<number:text-content/>"),
-            _ => inner.push_str(&literal_xml(t, false)?),
+            _ => inner.push_str(&literal_xml(t, false, false)?),
         }
     }
     Some(Piece { element: "text-style", attrs: String::new(), inner })
@@ -178,6 +204,10 @@ fn number_piece(sec: &Section) -> Option<Piece> {
     // General is the standard number: it takes no placeholder of its own.
     let general = sec.toks.iter().any(|t| matches!(t, Tok::General));
     if (general && sec.toks.iter().any(is_core)) || sec.toks.iter().any(|t| matches!(t, Tok::At | Tok::Date(_))) {
+        return None;
+    }
+    // A fraction has no display factor in ODF, so the thousands of a trailing comma cannot scale it.
+    if sec.fraction && sec.scale > 0 {
         return None;
     }
     // LibreOffice does not show a fraction or a scientific number inside a currency style (the
@@ -202,35 +232,42 @@ fn is_core(t: &Tok) -> bool {
 /// A section with no number is all text (its fill characters included).
 fn number_xml(sec: &Section, currency: bool) -> Option<String> {
     let toks = &sec.toks;
+    // A blank after a scientific number is plain text (see `literal_xml`).
+    let plain = sec.exp;
+    let outer = |t: &Tok| outer_xml(t, currency, plain);
     let Some(first) = toks.iter().position(is_core) else {
-        return toks.iter().map(|t| outer_xml(t, currency)).collect();
+        return toks.iter().map(outer).collect();
     };
     let last = toks.iter().rposition(is_core)?;
     let mut out = String::new();
     for t in toks.get(..first)? {
-        out.push_str(&outer_xml(t, currency)?);
+        out.push_str(&outer(t)?);
     }
     out.push_str(&core_xml(sec, toks.get(first..=last)?)?);
     for t in toks.get(last + 1..)? {
-        out.push_str(&outer_xml(t, currency)?);
+        out.push_str(&outer(t)?);
     }
     Some(out)
 }
 
 /// A token outside the number: a fill character or a literal.
-fn outer_xml(t: &Tok, currency: bool) -> Option<String> {
+fn outer_xml(t: &Tok, currency: bool, plain: bool) -> Option<String> {
     match t {
         Tok::Fill(c) => Some(format!("<number:fill-character>{}</number:fill-character>", esc(&c.to_string()))),
         // A plain number element is the reader's General (see its `is_standard`).
         Tok::General => Some("<number:number number:min-integer-digits=\"1\"/>".to_string()),
-        _ => literal_xml(t, currency),
+        _ => literal_xml(t, currency, plain),
     }
 }
 
-/// A literal token as ODF text. In a currency section a symbol is a currency symbol.
-fn literal_xml(t: &Tok, currency: bool) -> Option<String> {
+/// A literal token as ODF text. In a currency section a symbol is a currency symbol. A blank is
+/// its width character (`loext:blank-width-char`) so LibreOffice sizes it, except where that goes
+/// wrong: a digit as the width character shows a stray quote, and a blank after a scientific number
+/// (`plain`) drops the exponent's second digit. Those blanks are a plain space.
+fn literal_xml(t: &Tok, currency: bool, plain: bool) -> Option<String> {
     Some(match t {
         Tok::Symbol { text, lcid } if currency => currency_symbol_xml(text, *lcid),
+        Tok::Blank(c) if plain || c.is_ascii_digit() => "<number:text> </number:text>".to_string(),
         Tok::Blank(c) => format!("<number:text loext:blank-width-char=\"{}\"> </number:text>", esc_attr(&c.to_string())),
         Tok::Lit(_) | Tok::Symbol { .. } | Tok::Percent | Tok::Point | Tok::Comma | Tok::Slash => {
             let text = t.literal_text();
@@ -357,6 +394,11 @@ fn scientific_xml(core: &[Tok]) -> Option<String> {
     if int.iter().chain(dec.iter()).any(|t| !matches!(t, Tok::Digit(_))) {
         return None;
     }
+    // A point with no fraction digits (`0.E+00`) is refused: the reader of this crate writes such a
+    // number without its point, so the read-back would show `1E+00` where the engine shows `1.E+00`.
+    if point.is_some() && dec.is_empty() {
+        return None;
+    }
     let zeros = int.iter().filter(|t| matches!(t, Tok::Digit('0'))).count();
     let dec_zeros = dec.iter().filter(|t| matches!(t, Tok::Digit('0'))).count();
     let interval = if int.len() > 1 { int.len() } else { 1 };
@@ -380,6 +422,13 @@ fn fraction_xml(core: &[Tok], thousands: bool) -> Option<String> {
     let start = before.iter().rposition(|t| !matches!(t, Tok::Digit(_))).map_or(0, |p| p + 1);
     let numerator = before.get(start..)?;
     if numerator.is_empty() {
+        return None;
+    }
+    // A `0` placeholder in the numerator or the denominator is refused: ODF's digit counts do not
+    // force it, and the reader of this crate (which keeps only `?` placeholders) would read `00/00`
+    // back as `??/??`, showing another value. LibreOffice shows such a fraction only with the
+    // extension attributes, which that reader does not read.
+    if numerator.iter().chain(after).any(|t| matches!(t, Tok::Digit('0'))) {
         return None;
     }
     let whole = whole_part_attr(before.get(..start)?)?;
@@ -439,7 +488,7 @@ fn date_piece(sec: &Section) -> Option<Piece> {
             }
             // A symbol in a date or time style is plain text: LibreOffice reads a currency symbol
             // inside a date style as the name of a field (`[$€-407]yyyy` shows `€YYYY`).
-            _ => inner.push_str(&literal_xml(t, false)?),
+            _ => inner.push_str(&literal_xml(t, false, false)?),
         }
     }
     let (element, attrs) = if sec.needs_date {
@@ -593,7 +642,7 @@ mod tests {
 
     #[test]
     fn a_code_that_no_data_style_can_express_is_refused() {
-        for code in ["[>100]0", "[>1]0;[>2]0", "0%%", "#,##0,,,,,,,,", "0.00e+00"] {
+        for code in ["[>100]0", "[>1]0;[>2]0", "0%%", "#,##0,,,,,,,,", "0.00e+00", "0.E+00", "#.E+00"] {
             assert!(translate(code).is_none(), "{code} should be refused");
         }
     }
@@ -643,5 +692,55 @@ mod tests {
         assert_eq!(d.main.element, "text-style");
         assert_eq!(conditions(&d), ["value()>=100", "value()<100"]);
         assert!(translate("[>100]0;[<-100]0.0;@").is_none(), "numbers between -100 and 100 have no section");
+    }
+
+    #[test]
+    fn a_fourth_section_with_no_at_is_the_main_text_style_and_the_numbers_map() {
+        for code in ["0;-0;0;", "0;;;", "#,##0;(#,##0);\"-\";", "0;0;;"] {
+            let d = translate(code).expect("written");
+            assert_eq!(d.main.element, "text-style", "{code}");
+            assert!(!d.main.inner.contains("number:number") && !d.main.inner.contains("text-content"), "{code}");
+            assert_eq!(d.clauses.len(), 3, "{code}");
+        }
+        assert_eq!(translate("0;-0;0;\"lit\"").expect("written").main.inner, "<number:text>lit</number:text>");
+    }
+
+    #[test]
+    fn a_long_threshold_is_written_in_exponent_form_that_the_reader_takes() {
+        let d = translate("[>1e300]0.0;0").expect("written");
+        assert_eq!(conditions(&d), ["value()>1E300"]);
+        let d = translate("[>=1e308]0;0").expect("written");
+        assert_eq!(conditions(&d), ["value()>=1E308"]);
+        assert_eq!(threshold_text(1000.0), "1000", "a short threshold keeps its plain digits");
+        assert_eq!(threshold_text(-0.5), "-0.5");
+    }
+
+    #[test]
+    fn text_in_two_sections_and_a_point_without_fraction_digits_are_refused() {
+        for code in ["\"x\"@;\"neg\"@", "@;\"neg\"@", "0.E+00", "#.E+00"] {
+            assert!(translate(code).is_none(), "{code} should be refused");
+        }
+        for code in ["\"Total: \"@", "0;-0;\"zero\";@", "#.##E+00"] {
+            assert!(translate(code).is_some(), "{code} should be written");
+        }
+    }
+
+    #[test]
+    fn a_fraction_with_a_scaling_comma_or_a_zero_placeholder_is_refused() {
+        for code in ["# ?/?,", "#,##0 ?/?,,", "00/00", "# 00/00", "0 00/00", "# ??/100,"] {
+            assert!(translate(code).is_none(), "{code} should be refused");
+        }
+        assert!(translate("0 ?/2").is_some(), "a zero whole part is not a numerator placeholder");
+    }
+
+    #[test]
+    fn a_blank_after_a_scientific_number_or_a_digit_is_a_plain_space() {
+        for code in ["0.00E+00_)", "0.00E+00_)_)", "0.0E+00_-"] {
+            let d = translate(code).expect("written");
+            assert!(d.main.inner.contains("<number:text> </number:text>") && !d.main.inner.contains("blank-width-char"), "{code}");
+        }
+        let d = translate("0_0").expect("written");
+        assert!(d.main.inner.contains("<number:text> </number:text>") && !d.main.inner.contains("blank-width-char"));
+        assert!(translate("#,##0_)").expect("written").main.inner.contains("blank-width-char=\")\""), "a symbol blank keeps its width");
     }
 }
