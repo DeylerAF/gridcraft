@@ -11,7 +11,7 @@ mod content;
 mod formula;
 mod numfmt;
 mod objects;
-mod print;
+pub(super) mod print;
 mod shape;
 mod styles;
 mod text;

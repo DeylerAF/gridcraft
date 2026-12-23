@@ -7,7 +7,7 @@ use craft_odf::style::{PageLayout, Styles};
 use craft_odf::units;
 use craft_xml::{El, Node};
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{NotePrintMode, Orientation, PageOrder, PrintSettings, paper};
+use gridcraft_model::{DEFAULT_FONT_SIZE, NotePrintMode, Orientation, PageOrder, PrintSettings, paper};
 
 use crate::ReadReport;
 
@@ -16,22 +16,66 @@ use crate::ReadReport;
 const DEFAULT_DISTANCE_IN: f32 = 1.3 / 2.54;
 /// The longest a page side or margin may be, in inches; a larger length from a file is capped.
 const MAX_INCHES: f32 = 200.0;
-/// The most characters one header or footer keeps, as an XLSX file holds them.
-const MAX_HF_CHARS: usize = 255;
+/// The most characters one header or footer part keeps. A cell's text is held to the same length
+/// in every format; a longer part from a file is cut, and the cut is named.
+const MAX_HF_CHARS: usize = 32_767;
 /// The page layout name of the default master page.
 pub(super) const DEFAULT_MASTER: &str = "Default";
-/// The height LibreOffice gives one line of a header or footer paragraph in its default size (10 pt).
-/// LibreOffice places the body after a header's distance, its gap and this line when the header has
-/// text; the gap alone when it has none. Measured on this build with hand-made and written files.
-pub(super) const LINE_IN: f32 = 0.1389;
+/// The font size, in points, of header and footer text that states none, and the least height of
+/// a line: LibreOffice lays out every line at least this tall (measured: 8 pt text takes a 10 pt line).
+pub(super) const TEXT_PT: f32 = 10.0;
 
-/// Whether LibreOffice counts one line of text in the margins of a header or footer. `default`,
-/// `first` and `even` say whether each part has text (a part the file does not show has none). When
-/// the first page differs, only the first page's part counts; otherwise the default part and, when the
-/// even pages differ, the even part. Measured on this build: an empty first-page header drops the line
-/// even with a default header that has text.
-pub(super) fn line_counts(default: bool, first: bool, even: bool, different_first: bool, different_odd_even: bool) -> bool {
-    if different_first { first } else { default || (different_odd_even && even) }
+/// One paragraph of a header or footer region, as far as its height depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Para {
+    /// Whether the paragraph has text or a field. An empty paragraph has neither.
+    pub(super) text: bool,
+    /// The largest font size of its text, in points.
+    pub(super) largest: f32,
+    /// The font size of its last text, in points: an empty paragraph after it is as tall as this.
+    pub(super) last: f32,
+}
+
+/// The height in points of one region: each paragraph is one line, as tall as its largest text, or,
+/// when it is empty, as tall as the text before it in the region. No line is shorter than [`TEXT_PT`].
+/// An empty paragraph with no text before it in the region takes the document's default font size,
+/// which the files this crate writes carry as their default cell style (measured with LibreOffice:
+/// a leading empty paragraph before 10 pt text makes a header 21 pt tall). Measured on this build:
+/// `[10 pt, empty, 20 pt]` is 40 pt, and an empty paragraph after 20 pt text is 20 pt.
+pub(super) fn region_pt(paras: &[Para]) -> f32 {
+    let mut before = DEFAULT_FONT_SIZE;
+    let mut total = 0.0;
+    for p in paras {
+        if p.text {
+            before = p.last;
+            total += p.largest.max(TEXT_PT);
+        } else {
+            total += before.max(TEXT_PT);
+        }
+    }
+    total
+}
+
+/// The height in inches that a header or footer part adds to its margin, from its regions: the
+/// tallest region that has text. A region with no text has no height, so a part with no text adds
+/// nothing (both measured with LibreOffice's XLSX export).
+pub(super) fn part_height_in(regions: &[Vec<Para>]) -> f32 {
+    let tallest = regions.iter().filter(|r| r.iter().any(|p| p.text)).map(|r| region_pt(r)).fold(0.0_f32, f32::max);
+    tallest / 72.0
+}
+
+/// The part of a header or footer that LibreOffice lays out in the margin: the first-page part when
+/// the first page differs, else the even-page part when the pages differ by side, else the default
+/// part. The other parts do not move the body (measured: with the pages differing by side, an empty
+/// even-page part adds nothing even when the default part has text).
+pub(super) fn counted_part<'a>(default: &'a str, first: &'a str, even: &'a str, different_first: bool, different_odd_even: bool) -> &'a str {
+    if different_first {
+        first
+    } else if different_odd_even {
+        even
+    } else {
+        default
+    }
 }
 
 /// The name of the master page a table names, or the default master page when it names none.
@@ -128,27 +172,28 @@ fn read_margins(layout: &PageLayout, master: &El, print: &mut PrintSettings) {
     let top = inches(attr("fo:margin-top")).unwrap_or(0.0);
     let bottom = inches(attr("fo:margin-bottom")).unwrap_or(0.0);
     if header_on {
-        let line = counts_line(&print.header, &print.first_header, &print.even_header, print);
+        let height = part_height(&print.header, &print.first_header, &print.even_header, print);
         print.margins[4] = top;
-        print.margins[2] = (top + spacing(&layout.header, "fo:margin-bottom") + line).min(MAX_INCHES);
+        print.margins[2] = (top + spacing(&layout.header, "fo:margin-bottom") + height).min(MAX_INCHES);
     } else {
         print.margins[4] = DEFAULT_DISTANCE_IN;
         print.margins[2] = top;
     }
     if footer_on {
-        let line = counts_line(&print.footer, &print.first_footer, &print.even_footer, print);
+        let height = part_height(&print.footer, &print.first_footer, &print.even_footer, print);
         print.margins[5] = bottom;
-        print.margins[3] = (bottom + spacing(&layout.footer, "fo:margin-top") + line).min(MAX_INCHES);
+        print.margins[3] = (bottom + spacing(&layout.footer, "fo:margin-top") + height).min(MAX_INCHES);
     } else {
         print.margins[5] = DEFAULT_DISTANCE_IN;
         print.margins[3] = bottom;
     }
 }
 
-/// The line of text a header or footer adds to the margin: [`LINE_IN`] when it counts one, else none.
-fn counts_line(default: &str, first: &str, even: &str, print: &PrintSettings) -> f32 {
-    let has = |text: &str| !text.is_empty();
-    if line_counts(has(default), has(first), has(even), print.different_first, print.different_odd_even) { LINE_IN } else { 0.0 }
+/// The height in inches the counted part of a header or footer adds to its margin (see
+/// [`counted_part`] and [`part_height_in`]). The writer computes the same height for the same text.
+fn part_height(default: &str, first: &str, even: &str, print: &PrintSettings) -> f32 {
+    let text = counted_part(default, first, even, print.different_first, print.different_odd_even);
+    super::write::print::text_height_in(text)
 }
 
 /// The scale: a percentage, or the pages wide and tall a fit asks for (an absent side is automatic).
@@ -194,6 +239,9 @@ fn read_header_footer(master: &El, styles: &Styles, print: &mut PrintSettings, r
     if lost.digit_sizes {
         report.warn("A header or footer font size that a digit follows has no Excel code (the code takes the digit too), so it is left out.");
     }
+    if lost.long {
+        report.warn(format!("A header or footer longer than {MAX_HF_CHARS} characters is cut to that length."));
+    }
 }
 
 /// What the reader left out of the header and footer parts, named once in the report.
@@ -204,6 +252,8 @@ struct Lost {
     /// A font size that the text after it starts with a digit: Excel's size code has no end, so the
     /// digit would be read as part of the size.
     digit_sizes: bool,
+    /// A part longer than [`MAX_HF_CHARS`], which is cut.
+    long: bool,
 }
 
 /// The Excel code of a header or footer part: its left, centre and right regions in that order,
@@ -228,15 +278,19 @@ fn part_code(el: &El, styles: &Styles, lost: &mut Lost) -> String {
             out.push_str(&body);
         }
     }
+    if out.chars().count() > MAX_HF_CHARS {
+        lost.long = true;
+    }
     out.chars().take(MAX_HF_CHARS).collect()
 }
 
-/// The paragraphs of a region joined with line feeds.
+/// The paragraphs of a region joined with line feeds. An empty paragraph keeps its line: the joined
+/// text has one line feed between each two paragraphs, even when the first is empty.
 fn paragraphs(region: &El, styles: &Styles, lost: &mut Lost) -> String {
     let mut out = String::new();
     let mut fmt = Format::default();
-    for p in region.elements().filter(|e| e.name == "text:p" || e.name == "text:h") {
-        if !out.is_empty() {
+    for (index, p) in region.elements().filter(|e| e.name == "text:p" || e.name == "text:h").enumerate() {
+        if index > 0 {
             out.push('\n');
         }
         inline(p, styles, &Format::default(), &mut fmt, &mut out, lost);
@@ -252,25 +306,36 @@ struct Format {
     bold: bool,
     italic: bool,
     underline: bool,
+    /// Double underline (`&E`), which Excel's codes keep apart from the single one.
+    double: bool,
     color: Option<String>,
 }
 
 impl Format {
-    /// The codes that turn the state into `want`: a name, size or colour when `want` states one,
-    /// and the toggles only where the state differs. `next` is the first character of the text the
-    /// codes come before: a size code is not written in front of a digit, which it would take.
+    /// The codes that turn the state into `want`: a name or colour when `want` states one, the size
+    /// (the default size when `want` states none, so a size that ends is reset), and the toggles
+    /// where the state differs. `next` is the first character of the text the codes come before: a
+    /// size code is not written in front of a digit, which it would take.
     fn change(&mut self, want: &Format, next: Option<char>, out: &mut String, lost: &mut Lost) {
         if want.name.is_some() && want.name != self.name {
             let name = want.name.as_deref().unwrap_or_default().replace('"', "'");
             out.push_str(&format!("&\"{name}\""));
             self.name = want.name.clone();
         }
-        if want.size.is_some() && want.size != self.size {
+        // A size the run states is written when it differs from the state. A run that states none
+        // is the default size, so a size code before it is reset to the default.
+        let default = TEXT_PT as u32;
+        let size = match want.size {
+            Some(pt) if self.size != Some(pt) => Some(pt),
+            None if self.size.is_some_and(|pt| pt != default) => Some(default),
+            _ => None,
+        };
+        if let Some(pt) = size {
             if next.is_some_and(|c| c.is_ascii_digit()) {
                 lost.digit_sizes = true;
             } else {
-                out.push_str(&format!("&{}", want.size.unwrap_or(11)));
-                self.size = want.size;
+                out.push_str(&format!("&{pt}"));
+                self.size = Some(pt);
             }
         }
         if want.bold != self.bold {
@@ -284,6 +349,10 @@ impl Format {
         if want.underline != self.underline {
             out.push_str("&U");
             self.underline = want.underline;
+        }
+        if want.double != self.double {
+            out.push_str("&E");
+            self.double = want.double;
         }
         if want.color.is_some() && want.color != self.color {
             out.push_str(&format!("&K{}", want.color.as_deref().unwrap_or("000000")));
@@ -349,12 +418,17 @@ fn field_code(field: &El) -> &'static str {
 fn run_format(styles: &Styles, style: &str) -> Format {
     let props = styles.resolve("text", Some(style));
     let get = |attr: &str| props.get("style:text-properties", attr);
+    // LibreOffice writes a double line as a solid style with the type `double`; this writer's own
+    // files state the style `double`. Either one is the double underline.
+    let style_underline = get("style:text-underline-style");
+    let double = style_underline == Some("double") || get("style:text-underline-type") == Some("double");
     Format {
         name: get("style:font-name").or_else(|| get("fo:font-family")).map(|n| n.trim().trim_matches(|c| c == '\'' || c == '"').to_string()),
         size: get("fo:font-size").and_then(units::length_pt).filter(|pt| pt.is_finite() && *pt > 0.0).map(|pt| (pt.round() as u32).clamp(1, 409)),
         bold: get("fo:font-weight") == Some("bold"),
         italic: get("fo:font-style") == Some("italic"),
-        underline: get("style:text-underline-style").is_some_and(|u| u != "none"),
+        underline: !double && style_underline.is_some_and(|u| u != "none" && u != "double"),
+        double,
         color: get("fo:color").map(|c| c.trim_start_matches('#').to_uppercase()).filter(|c| c.len() == 6 && c.chars().all(|x| x.is_ascii_hexdigit())),
     }
 }

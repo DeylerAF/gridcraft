@@ -9,26 +9,22 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 use gridcraft_core::RangeRef;
-use gridcraft_model::{
-    Color, DEFAULT_FONT, DEFAULT_FONT_SIZE, Font, NotePrintMode, Orientation, PageOrder, PrintSettings, Underline, Workbook, paper,
-};
+use gridcraft_model::{Color, DEFAULT_FONT, Font, NotePrintMode, Orientation, PageOrder, PrintSettings, Underline, Workbook, paper};
 
 use super::Losses;
 use super::styles::Autos;
 use super::text::inline_text;
-use crate::ods::print::{LINE_IN, line_counts};
+use crate::ods::print::{Para, TEXT_PT, counted_part, part_height_in};
 
 /// The master page of the default page settings.
 pub(super) const DEFAULT_MASTER: &str = "Default";
 /// The layout of the default page settings.
 const DEFAULT_LAYOUT: &str = "pm1";
-/// The paragraph LibreOffice reads back as no text: the empty one a header or footer part is written with.
-const EMPTY_PARAGRAPH: &str = "<text:p></text:p>";
 /// The notes of the margins the file cannot hold exactly (see [`Losses::gaps`]).
 const HEADER_DISTANCE: &str = "a header distance larger than the top margin is written as the top margin";
 const FOOTER_DISTANCE: &str = "a footer distance larger than the bottom margin is written as the bottom margin";
-const HEADER_LINE: &str = "a header area shorter than one line of its text makes the top margin larger than asked";
-const FOOTER_LINE: &str = "a footer area shorter than one line of its text makes the bottom margin larger than asked";
+const HEADER_LINE: &str = "a header area shorter than its text makes the top margin larger than asked";
+const FOOTER_LINE: &str = "a footer area shorter than its text makes the bottom margin larger than asked";
 
 /// One master page and its layout, as XML.
 struct Master {
@@ -124,6 +120,8 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     let landscape = p.orientation == Orientation::Landscape;
     let (w, h) = if landscape { (ph, pw) } else { (pw, ph) };
     let m = p.margins;
+    // A file holds one of the two: a percentage or a fit to pages. The other is named, and so is a
+    // fit with no page count, which the file cannot state (no page count is no attribute).
     let scale = match p.fit_to {
         Some((wide, tall)) => {
             let wide = if wide > 0 { format!(" style:scale-to-X=\"{wide}\"") } else { String::new() };
@@ -156,8 +154,8 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     let orientation = if landscape { "landscape" } else { "portrait" };
     // The header's and footer's minimum heights are their areas: the top margin less the header
     // distance, and the bottom margin less the footer distance. LibreOffice places the body after the
-    // distance, the gap written with the part and, when the part counts a line of its text, that line
-    // (see `line_counts`). So the gap is the area less the line.
+    // distance, the gap written with the part and the height of the part's text (see `counted_part`
+    // and `part_height_in`). So the gap is the area less that height.
     if m[4] > m[2] {
         losses.gaps.insert(HEADER_DISTANCE);
     }
@@ -166,10 +164,10 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     }
     let header_min = (m[2] - m[4]).max(0.0);
     let footer_min = (m[3] - m[5]).max(0.0);
-    let header_line = line_counts(has_text(&p.header), has_text(&p.first_header), has_text(&p.even_header), p.different_first, p.different_odd_even);
-    let footer_line = line_counts(has_text(&p.footer), has_text(&p.first_footer), has_text(&p.even_footer), p.different_first, p.different_odd_even);
-    let header_gap = gap(header_min, header_line, HEADER_LINE, losses);
-    let footer_gap = gap(footer_min, footer_line, FOOTER_LINE, losses);
+    let header_text = text_height_in(counted_part(&p.header, &p.first_header, &p.even_header, p.different_first, p.different_odd_even));
+    let footer_text = text_height_in(counted_part(&p.footer, &p.first_footer, &p.even_footer, p.different_first, p.different_odd_even));
+    let header_gap = gap(header_min, header_text, HEADER_LINE, losses);
+    let footer_gap = gap(footer_min, footer_text, FOOTER_LINE, losses);
     format!(
         "<style:page-layout style:name=\"{name}\"><style:page-layout-properties fo:page-width=\"{w}\" fo:page-height=\"{h}\" \
          style:print-orientation=\"{orientation}\" fo:margin-top=\"{top}\" fo:margin-bottom=\"{bottom}\" fo:margin-left=\"{left}\" \
@@ -190,22 +188,23 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     )
 }
 
-/// The gap written with a header or footer of `area` inches: the area less one line when the part
-/// counts a line of text. An area shorter than the line keeps the line, so the margin grows; that is named.
-fn gap(area: f32, line: bool, note: &'static str, losses: &mut Losses) -> f32 {
-    if !line {
+/// The gap written with a header or footer of `area` inches whose text is `text_in` inches tall: the
+/// area less that height. An area shorter than the text keeps the text, so the margin grows; that is named.
+fn gap(area: f32, text_in: f32, note: &'static str, losses: &mut Losses) -> f32 {
+    if text_in <= 0.0 {
         return area;
     }
-    if area + 1e-4 < LINE_IN {
+    if area + 1e-4 < text_in {
         losses.gaps.insert(note);
     }
-    (area - LINE_IN).max(0.0)
+    (area - text_in).max(0.0)
 }
 
-/// Whether a header or footer text has text that reads back: a paragraph with text or a field. An
-/// empty paragraph reads back as none, so it adds no line.
-fn has_text(text: &str) -> bool {
-    parse(text, &mut Autos::default(), &mut Losses::default()).iter().flatten().any(|p| p != EMPTY_PARAGRAPH)
+/// The height in inches that the Excel codes of a header or footer part take in LibreOffice: the
+/// tallest region with text (see `part_height_in`), computed from the same paragraphs the file holds.
+pub(in crate::ods) fn text_height_in(text: &str) -> f32 {
+    let (_, layout) = parse(text, &mut Autos::default(), &mut Losses::default());
+    part_height_in(&layout)
 }
 
 /// `style:master-page`: the header and the footer, each with its first-page and even-page
@@ -229,7 +228,7 @@ fn master_xml(name: &str, layout: &str, p: &PrintSettings, autos: &mut Autos, lo
 /// The content of a header or footer: its left, centre and right regions, or an empty paragraph.
 fn body(text: &str, autos: &mut Autos, losses: &mut Losses) -> String {
     const REGIONS: [&str; 3] = ["style:region-left", "style:region-center", "style:region-right"];
-    let sections = parse(text, autos, losses);
+    let (sections, _) = parse(text, autos, losses);
     let mut out = String::new();
     for (tag, paras) in REGIONS.iter().zip(sections) {
         if !paras.is_empty() {
@@ -247,13 +246,30 @@ struct Run {
     bold: bool,
     italic: bool,
     underline: bool,
+    /// Double underline (`&E`). Both underlines are one `Underline` in the file: double wins.
+    double: bool,
     color: Option<u32>,
 }
 
 /// Reads Excel's header and footer codes into the paragraphs of each section: left, centre (where
-/// text with no section code goes) and right.
-fn parse(text: &str, autos: &mut Autos, losses: &mut Losses) -> [Vec<String>; 3] {
-    let mut p = Parser { section: 1, sections: Default::default(), para: String::new(), text: String::new(), run: Run::default(), autos, losses };
+/// text with no section code goes) and right. Each paragraph is also described by its height (see
+/// [`Para`]), so the margin the part takes is computed from the same paragraphs the file holds.
+/// One paragraph is written for each line feed plus one: a text ending in a line feed ends in an
+/// empty paragraph, as a reader joins them.
+fn parse(text: &str, autos: &mut Autos, losses: &mut Losses) -> ([Vec<String>; 3], [Vec<Para>; 3]) {
+    let mut p = Parser {
+        section: 1,
+        sections: Default::default(),
+        layout: Default::default(),
+        para: String::new(),
+        para_text: false,
+        para_largest: 0.0,
+        para_last: 0.0,
+        text: String::new(),
+        run: Run::default(),
+        autos,
+        losses,
+    };
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -266,16 +282,22 @@ fn parse(text: &str, autos: &mut Autos, losses: &mut Losses) -> [Vec<String>; 3]
         }
     }
     p.flush();
-    p.end_paragraph(false);
-    p.sections
+    p.end_paragraph(text.ends_with('\n'));
+    (p.sections, p.layout)
 }
 
 struct Parser<'a> {
     /// The section being filled: 0 left, 1 centre, 2 right.
     section: usize,
     sections: [Vec<String>; 3],
+    /// The height of each paragraph of each section, in step with `sections`.
+    layout: [Vec<Para>; 3],
     /// The XML of the paragraph being filled.
     para: String,
+    /// Whether the paragraph being filled has text or a field, and the sizes of its text in points.
+    para_text: bool,
+    para_largest: f32,
+    para_last: f32,
     /// Literal text not yet written, in the current run.
     text: String,
     run: Run,
@@ -291,21 +313,36 @@ impl Parser<'_> {
             self.text.clear();
             let styled = self.span(&xml);
             self.para.push_str(&styled);
+            self.note_text(self.run.size.unwrap_or(TEXT_PT));
         }
     }
 
-    /// The XML of `inner` in the current run: a text span when the run states a format.
+    /// Records that the paragraph being filled has text of `pt` points.
+    fn note_text(&mut self, pt: f32) {
+        self.para_text = true;
+        self.para_largest = self.para_largest.max(pt);
+        self.para_last = pt;
+    }
+
+    /// The XML of `inner` in the current run: a text span when the run states a format. A run with
+    /// no size states the header default, which LibreOffice lays out as the paragraphs are.
     fn span(&mut self, inner: &str) -> String {
         let run = &self.run;
-        if run.name.is_none() && run.size.is_none() && !run.bold && !run.italic && !run.underline && run.color.is_none() {
+        if run.name.is_none() && run.size.is_none() && !run.bold && !run.italic && !run.underline && !run.double && run.color.is_none() {
             return inner.to_string();
         }
         let font = Font {
             name: run.name.clone().unwrap_or_else(|| DEFAULT_FONT.to_string()),
-            size: run.size.unwrap_or(DEFAULT_FONT_SIZE),
+            size: run.size.unwrap_or(TEXT_PT),
             bold: run.bold,
             italic: run.italic,
-            underline: if run.underline { Underline::Single } else { Underline::None },
+            underline: if run.double {
+                Underline::Double
+            } else if run.underline {
+                Underline::Single
+            } else {
+                Underline::None
+            },
             color: run.color.map_or(Color::Auto, Color::Rgb),
             ..Font::default()
         };
@@ -318,7 +355,10 @@ impl Parser<'_> {
         if force || !self.para.is_empty() {
             let para = std::mem::take(&mut self.para);
             self.sections[self.section].push(format!("<text:p>{para}</text:p>"));
+            let layout = Para { text: self.para_text, largest: self.para_largest, last: self.para_last };
+            self.layout[self.section].push(layout);
         }
+        (self.para_text, self.para_largest, self.para_last) = (false, 0.0, 0.0);
     }
 
     /// The code after an `&`: a section, a field, a format or a literal `&`.
@@ -353,10 +393,12 @@ impl Parser<'_> {
                 };
                 let styled = self.span(&field);
                 self.para.push_str(&styled);
+                self.note_text(self.run.size.unwrap_or(TEXT_PT));
             }
             'B' => self.run.bold = !self.run.bold,
             'I' => self.run.italic = !self.run.italic,
-            'U' | 'E' => self.run.underline = !self.run.underline,
+            'U' => self.run.underline = !self.run.underline,
+            'E' => self.run.double = !self.run.double,
             '"' => {
                 let spec: String = chars.by_ref().take_while(|&x| x != '"').collect();
                 let (name, style) = spec.split_once(',').unwrap_or((spec.as_str(), ""));
