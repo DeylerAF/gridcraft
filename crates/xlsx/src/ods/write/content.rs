@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, Sheet, StyleId, Visibility, Workbook};
+use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
 
 use super::formula;
 use super::numfmt::ValueKind;
@@ -514,10 +514,27 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
         (!sheet.slicers.is_empty(), "slicers"),
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
+        (!sheet.cond_formats.is_empty(), "conditional formats"),
+        (!sheet.validations.is_empty(), "data validations"),
+        (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
+        (sheet.print != PrintSettings::default(), "print settings"),
+        (view_options_set(sheet), "sheet view options"),
     ];
     for (present, what) in kinds {
         if present {
             losses.features.insert(what);
         }
     }
+}
+
+/// Whether the sheet sets a view or outline option away from its default, which the file does not
+/// hold yet.
+fn view_options_set(sheet: &Sheet) -> bool {
+    !sheet.show_headings
+        || sheet.show_formulas
+        || !sheet.show_zeros
+        || !sheet.show_outline_symbols
+        || !sheet.summary_below
+        || !sheet.summary_right
+        || sheet.show_page_breaks
 }

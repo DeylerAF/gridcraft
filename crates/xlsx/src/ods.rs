@@ -20,7 +20,8 @@ use crate::{IoError, ReadReport};
 
 pub use write::{write_ods, write_ods_report};
 
-const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
+/// The media type of a spreadsheet, and of a spreadsheet template (`.ots`), which reads the same.
+const MIMES: [&[u8]; 2] = [b"application/vnd.oasis.opendocument.spreadsheet", b"application/vnd.oasis.opendocument.spreadsheet-template"];
 /// Rows and columns whose size, visibility or outline level one read keeps, over all sheets.
 const MAX_LINES: u64 = 1_000_000;
 /// Cells with content one read keeps, over all sheets.
@@ -40,11 +41,12 @@ pub(crate) fn has_mimetype(bytes: &[u8]) -> bool {
         return false;
     }
     let Ok(mut file) = zip.by_name("mimetype") else { return false };
-    if file.size() != MIME.len() as u64 {
+    let size = file.size();
+    if !MIMES.iter().any(|m| size == m.len() as u64) {
         return false;
     }
     let mut value = Vec::new();
-    (&mut file).take(MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && value == MIME
+    (&mut file).take(size + 1).read_to_end(&mut value).is_ok() && MIMES.iter().any(|m| value == *m)
 }
 
 /// The names of the sheets as the document has them, and as the workbook names them.
@@ -66,7 +68,8 @@ impl SheetMap {
 
 /// Imports ODS sheets: values, formulas, displayed text and merged ranges. A formula the engine
 /// reads is a live formula; one it does not read keeps its saved result. The report lists, one
-/// warning per kind, what was left out. Writing ODS is not supported.
+/// warning per kind, what was left out. A template (`.ots`) reads the same as a spreadsheet. The
+/// writer is [`write_ods`], whose file reads back the same workbook.
 pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     // The exact mimetype, as `sniff` requires: craft-odf alone accepts some near misses.
     if !has_mimetype(bytes) {

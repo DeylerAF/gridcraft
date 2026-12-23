@@ -155,6 +155,7 @@ fn libreoffice_round_trip_keeps_the_workbook_it_was_written_from() {
         eprintln!("skipped: soffice is not on the PATH");
         return;
     }
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
     let orig = fixture();
     let xlsx = write_xlsx(&orig).expect("the fixture is written as XLSX");
     let ods = convert(&scratch, &xlsx).expect("LibreOffice converts the XLSX to ODS");

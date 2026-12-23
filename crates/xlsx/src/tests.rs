@@ -1,5 +1,8 @@
 //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
 
+/// LibreOffice keeps one profile per run, so the tests that start it take this lock in turn.
+pub(crate) static LIBREOFFICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 mod array_export;
 mod cellmetadata;
 mod chart_book_names;
