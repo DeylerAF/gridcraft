@@ -750,8 +750,10 @@ fn merge_style(mut base: Json, patch: &Json) -> Json {
     merge_json(base, patch)
 }
 
-/// A gradient fill takes its solid colour from its first stop, as `Fill::gradient` sets it.
-fn settle_fill(fill: Fill) -> Fill {
+/// A gradient fill takes its solid colour from its first stop, as `Fill::gradient` sets it. Every
+/// path that stores a style (cells and conditional formats alike) settles its fill this way, so a
+/// gradient is shown the same before and after a save.
+pub(crate) fn settle_fill(fill: Fill) -> Fill {
     match fill.gradient {
         Some(g) => Fill::gradient(std::sync::Arc::unwrap_or_clone(g)),
         None => fill,

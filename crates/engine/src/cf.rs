@@ -797,4 +797,30 @@ mod tests {
         // Does not contain "a": #N/A and xyz, not abc.
         assert_eq!([look("D1"), look("D2"), look("D3")], [true, false, true]);
     }
+
+    /// A gradient in a conditional format is settled as a cell's gradient is by `home.formatCells`:
+    /// solid for its first stop's colour, whatever `fg` or `pattern` the rule states. Left as it was,
+    /// the rule showed nothing on screen or in print until a save wrote the gradient out.
+    #[test]
+    fn a_gradient_rule_is_settled_like_a_cell_gradient_and_survives_a_save() {
+        let gradient = json!({"type": "linear", "degree": 0, "stops": [{"position": 0, "color": {"Rgb": 0xFF0000}}, {"position": 1, "color": {"Rgb": 0x0000FF}}]});
+        for fill in [
+            json!({"gradient": gradient.clone()}),
+            json!({"fg": {"Rgb": 0x00FF00}, "gradient": gradient.clone()}),
+            json!({"pattern": "Gray50", "fg": {"Rgb": 0}, "gradient": gradient.clone()}),
+        ] {
+            let mut s = crate::Session::new();
+            s.new_workbook();
+            s.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+            s.execute("home.conditionalFormat", json!({"range": "A1", "rule": {"type": "expression", "formula": "=TRUE", "style": {"fill": fill}}}))
+                .unwrap();
+            let wb = s.doc().unwrap().wb.clone();
+            let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
+            let fill_of = |wb: &Workbook| CfCache::new().look(wb, 0, CellRef::new(0, 0)).and_then(|l| l.style).unwrap().fill;
+            let (before, after) = (fill_of(&wb), fill_of(&reopened));
+            assert_eq!((before.pattern, before.fg), (PatternType::Solid, Color::Rgb(0xFF0000)), "{fill}");
+            assert!(before.gradient.is_some(), "{fill}");
+            assert_eq!(before, after, "{fill}");
+        }
+    }
 }

@@ -149,7 +149,11 @@ fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
         Some(st) if !st.is_null() => {
             let st = cf_style_json(st, cmd)?;
             let base = serde_json::to_value(Style::default()).map_err(|e| EngineError::Other(e.to_string()))?;
-            Ok(serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?)
+            let mut style: Style = serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?;
+            // A gradient is settled as `home.formatCells` settles it (solid, first stop's colour), so
+            // the rule's fill is the one a save writes and the grid and print draw.
+            style.fill = crate::cmd::format::settle_fill(std::mem::take(&mut style.fill));
+            Ok(style)
         }
         _ => Ok(preset_style(g("preset").as_deref().unwrap_or("lightRedFillDarkRedText"))),
     }
