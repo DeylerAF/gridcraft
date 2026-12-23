@@ -328,19 +328,39 @@ fn push_text(out: &mut String, text: &str) {
 }
 
 /// The print ranges of the table's `table:print-ranges` (a space-separated list such as
-/// `Sheet.A1:Sheet.B2`), each as a range. An entry that is no cell range is left out.
+/// `Sheet.A1:Sheet.B2`), each as a range. An entry that is no cell range is left out. A sheet name
+/// with a space is quoted (`'My Sheet'.A1:'My Sheet'.B2`), so the list is split outside quotes only.
 pub(super) fn print_ranges(text: &str) -> Vec<RangeRef> {
-    text.split_whitespace().filter_map(range_of).collect()
+    split_outside_quotes(text, char::is_whitespace).into_iter().filter(|t| !t.is_empty()).filter_map(range_of).collect()
 }
 
 /// One cell range in OpenDocument spelling: an optional sheet name before each corner (`$'A b'.$A$1`),
 /// the second corner optionally without its sheet (`.$B$2`).
 fn range_of(text: &str) -> Option<RangeRef> {
-    let (a, b) = match text.split_once(':') {
-        Some((a, b)) => (a, b),
-        None => (text, text),
+    let (a, b) = match split_outside_quotes(text, |c| c == ':').as_slice() {
+        [one] => (*one, *one),
+        [a, b] => (*a, *b),
+        _ => return None,
     };
     Some(RangeRef::new(corner(a)?, corner(b)?))
+}
+
+/// `text` cut at each character `is_sep` accepts, outside single quotes. A quoted sheet name keeps
+/// its separators, and a quote inside it is written twice (`'It''s'`), so the quotes stay balanced.
+fn split_outside_quotes(text: &str, is_sep: impl Fn(char) -> bool) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut quoted = false;
+    let mut start = 0;
+    for (at, c) in text.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted && is_sep(c) {
+            parts.push(&text[start..at]);
+            start = at + c.len_utf8();
+        }
+    }
+    parts.push(&text[start..]);
+    parts
 }
 
 fn corner(text: &str) -> Option<CellRef> {

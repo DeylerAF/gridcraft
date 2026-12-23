@@ -5,13 +5,14 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Orientation, PageOrder, PrintSettings, Workbook};
+use gridcraft_model::{Orientation, PageOrder, PrintSettings, Sheet, Workbook};
 
 use super::make_zip;
-use super::ods_write_tests::through_libreoffice;
-use crate::{read_ods, write_ods, write_ods_report};
+use super::ods_write_tests::{soffice, through_libreoffice};
+use crate::{read_ods, write_ods, write_ods_report, write_xlsx};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const MANIFEST: &[u8] = br#"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"#;
@@ -218,6 +219,7 @@ fn libreoffice_reads_the_print_settings_the_writer_gives_it() {
         eprintln!("skipped: soffice is not on the PATH");
         return;
     }
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
     fs::create_dir_all(&scratch).expect("the scratch directory");
     let want = rich_print();
     let back = through_libreoffice(&scratch, "print_settings", &sheet_with(want.clone()));
@@ -229,4 +231,63 @@ fn libreoffice_reads_the_print_settings_the_writer_gives_it() {
     for (i, (g, w)) in got.margins.iter().zip(want.margins).enumerate() {
         assert!((g - w).abs() < 1e-3, "margin {i}: {g} is not {w}");
     }
+}
+
+/// A workbook with one sheet called `name`, holding a value at A1 and the print settings `print`.
+fn named_sheet(name: &str, print: PrintSettings) -> Workbook {
+    let mut sheet = Sheet::new(name);
+    sheet.set_value(CellRef::new(0, 0), Value::Number(1.0));
+    sheet.print = print;
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(sheet));
+    wb
+}
+
+#[test]
+fn a_print_area_on_a_sheet_whose_name_has_a_space_reads_back() {
+    let print = PrintSettings { print_area: RangeRef::parse("A1:B2"), ..PrintSettings::default() };
+    let (bytes, warnings) = write_ods_report(&named_sheet("My Sheet", print), &|_, _| String::new()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let (back, report) = read_ods(&bytes).unwrap();
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    assert_eq!(back.sheets[0].name, "My Sheet");
+    assert_eq!(back.sheets[0].print.print_area, RangeRef::parse("A1:B2"));
+}
+
+#[test]
+fn print_ranges_written_the_way_libreoffice_writes_them_keep_their_spaces_and_apostrophes() {
+    // LibreOffice writes the quotes of a sheet name as `&apos;` in the attribute, which reads back as `'`.
+    let table = r##"<table:table table:name="My Sheet" table:print-ranges="&apos;My Sheet&apos;.A1:&apos;My Sheet&apos;.B2"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"##;
+    let (back, report) = read_ods(&package("", "", "", table)).unwrap();
+    assert_eq!(back.sheets[0].print.print_area, RangeRef::parse("A1:B2"));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+
+    let apostrophe = r##"<table:table table:name="It's" table:print-ranges="&apos;It&apos;&apos;s&apos;.C3:&apos;It&apos;&apos;s&apos;.D4 &apos;It&apos;&apos;s&apos;.A1:&apos;It&apos;&apos;s&apos;.B2"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"##;
+    let (back, report) = read_ods(&package("", "", "", apostrophe)).unwrap();
+    assert_eq!(back.sheets[0].print.print_area, RangeRef::parse("C3:D4"));
+    assert!(report.warnings.iter().any(|w| w.contains("several print ranges")), "{:?}", report.warnings);
+}
+
+#[test]
+fn libreoffice_keeps_a_print_area_on_a_sheet_whose_name_has_a_space() {
+    // Its own folder, so its LibreOffice profile is its own: tests run in parallel and two LibreOffice
+    // runs cannot share a profile.
+    let Some(scratch) = std::env::var_os("GRIDCRAFT_ODS_SCRATCH").map(|d| PathBuf::from(d).join("print-area-space")) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH to a directory to run the LibreOffice conversions");
+        return;
+    };
+    if Command::new("soffice").arg("--version").output().is_err() {
+        eprintln!("skipped: soffice is not on the PATH");
+        return;
+    }
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
+    fs::create_dir_all(&scratch).expect("the scratch directory");
+    let print = PrintSettings { print_area: RangeRef::parse("A1:B2"), ..PrintSettings::default() };
+    let xlsx = write_xlsx(&named_sheet("My Sheet", print)).expect("the xlsx is written");
+    let path = scratch.join("print_area_space.xlsx");
+    fs::write(&path, xlsx).expect("the scratch file is written");
+    let ods = soffice(&scratch, "ods", &path).expect("soffice converts the xlsx to ods");
+    let (back, _) = read_ods(&fs::read(&ods).expect("the ods")).expect("the ods reads");
+    assert_eq!(back.sheets[0].print.print_area, RangeRef::parse("A1:B2"));
 }
