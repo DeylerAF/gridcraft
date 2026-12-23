@@ -550,7 +550,13 @@ fn source_arg(cmd: &str, wb: &Workbook, host: usize, p: &Json) -> Result<Option<
     if source_range(wb, host, &text).is_none() {
         return Err(bad(cmd, format!("`{text}` isn't a range of this workbook; the source must be a range such as $A$1:$A$9")));
     }
-    Ok(Some(Some(text)))
+    // A sheet name that needs quotes is quoted as a link's is, or Excel and LibreOffice drop the list.
+    let (sheet, body) = split_sheet(&text);
+    let stored = match sheet {
+        Some(name) => format!("{}!{}", gridcraft_formula::quote_sheet(&name), body.trim()),
+        None => text.to_string(),
+    };
+    Ok(Some(Some(stored)))
 }
 
 /// A drop-down's rows from `lines`: 1 to 100.

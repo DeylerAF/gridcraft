@@ -347,3 +347,18 @@ fn a_linked_position_past_the_control_range_is_no_choice() {
     s.execute("cell.set", json!({"cell": "B1", "input": "1048576"})).unwrap();
     assert_eq!(entry(&mut s, big)["value"], json!(1_048_576));
 }
+
+#[test]
+fn a_source_with_a_sheet_name_that_needs_quotes_is_stored_quoted() {
+    let mut s = s();
+    s.execute("home.insertSheet", json!({"name": "My Sheet"})).unwrap();
+    s.execute("sheet.activate", json!({"sheet": 1})).unwrap();
+    fruit(&mut s);
+    s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
+    let plain = id(&s.execute("insert.dropDownControl", json!({"at": "D2", "source": "My Sheet!$A$1:$A$3"})).unwrap());
+    let quoted = id(&s.execute("insert.dropDownControl", json!({"at": "D5", "source": "'My Sheet'!$A$1:$A$3"})).unwrap());
+    // The source is stored as a link is, so Excel and LibreOffice find the list.
+    assert_eq!(refs_of(&s, 0, plain).1.as_deref(), Some("'My Sheet'!$A$1:$A$3"));
+    assert_eq!(refs_of(&s, 0, quoted).1.as_deref(), Some("'My Sheet'!$A$1:$A$3"));
+    assert_eq!(entry(&mut s, plain)["items"], json!(["apple", "2", "pear"]));
+}
