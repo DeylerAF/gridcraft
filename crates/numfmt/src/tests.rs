@@ -101,6 +101,13 @@ fn conditions() {
     assert_eq!(f("[<1]0.00;0", -5.0), "5.00");
     assert_eq!(f("[>=1000]0,\"K\";0", -5.0), "5");
     assert_eq!(f("[>=1000]0,\"K\"", -5.0), "-5");
+    // The same rule for custom conditions: the engine shows no minus sign. The ODS writer's check
+    // against LibreOffice counts LibreOffice's sign as a known difference; Excel is not checked here.
+    assert_eq!(f("[Red][<=-1]0;[Blue][>=1]0;0", -1.0), "1");
+    assert_eq!(f("[Red][<=-1]0;[Blue][>=1]0;0", -987.654), "988");
+    assert_eq!(f("[<-5]0;[>5]0.00;0.000", -987.654), "988");
+    assert_eq!(f("[<-5]0;[>5]0.00;0.000", -45000.25), "45000");
+    assert_eq!(f("[>=100]0;[<100]0.0;@", -987.654), "987.7");
     let phone = "[<=9999999]###-####;(###) ###-####";
     assert_eq!(f(phone, 5551234.0), "555-1234");
     assert_eq!(f(phone, 2125551234.0), "(212) 555-1234");
