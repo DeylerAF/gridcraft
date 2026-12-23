@@ -9,6 +9,26 @@ struct SortKey {
     desc: bool,
     by: String,
     list: Option<Vec<String>>,
+    /// The one colour a colour key brings together, as `key_val` numbers it: those lines come first,
+    /// or last when it is descending, and the others keep their order.
+    color: Option<u32>,
+}
+
+/// The number a sort gives to a colour a cell shows: no fill, or the automatic font colour, comes last.
+fn color_key(rgb: Option<[u8; 3]>) -> u32 {
+    rgb.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
+}
+
+/// The colour of a key of `data.sort`: `#RRGGBB`, or `none` or `auto` for the cells without one.
+fn key_color(k: &Json) -> Result<Option<u32>> {
+    let Some(text) = k.get("color").and_then(Json::as_str) else { return Ok(None) };
+    if matches!(text.trim(), "none" | "auto") {
+        return Ok(Some(color_key(None)));
+    }
+    match gridcraft_model::Color::from_hex(text) {
+        Some(gridcraft_model::Color::Rgb(rgb)) => Ok(Some(rgb)),
+        _ => Err(bad("data.sort", "a key's color is #RRGGBB, none or auto")),
+    }
 }
 
 /// The sheet and range a sort works on: the sheet `sheet` or a `Sheet!` prefix on `range` names,
@@ -49,7 +69,7 @@ pub(super) fn quick_sort(s: &mut Session, p: &Json, asc: bool) -> Result<Json> {
     let d = s.doc()?;
     let sh = d.wb.sheet(sheet).ok_or(EngineError::NoDocument)?;
     let header = guess_header(&d.wb, sh, r);
-    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None }], false, false)
+    do_sort(s, sheet, r, header, vec![SortKey { col, desc: !asc, by: "values".into(), list: None, color: None }], false, false)
 }
 
 pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
@@ -80,6 +100,7 @@ pub(super) fn sort(s: &mut Session, p: &Json) -> Result<Json> {
             desc: k.get("order").and_then(Json::as_str) == Some("desc"),
             by: k.get("by").and_then(Json::as_str).unwrap_or("values").to_string(),
             list: k.get("customList").and_then(Json::as_array).map(|l| l.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()),
+            color: key_color(k)?,
         });
     }
     if keys.is_empty() {
@@ -125,7 +146,7 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 "cellColor" | "fontColor" => {
                     let look = crate::cmd::print::draw::cell_look(wb, sheet, sh, c, cf);
                     let rgb = if k.by == "cellColor" { look.fill } else { look.style.font.color.resolve(&wb.theme) };
-                    rgb.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])).unwrap_or(u32::MAX)
+                    color_key(rgb)
                 }
                 _ => 0,
             };
@@ -164,8 +185,13 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
                 } else {
                     plain()
                 };
-                // Blanks always sort last, whatever the order.
-                let o = if k.desc && !(va.is_empty() || vb.is_empty()) { o.reverse() } else { o };
+                // Blanks always sort last, whatever the order. A colour is not about what the cells hold.
+                let o = match k.color.filter(|_| k.by != "values") {
+                    Some(color) => (*cb == color).cmp(&(*ca == color)),
+                    None => o,
+                };
+                let blank = k.color.is_none() && (va.is_empty() || vb.is_empty());
+                let o = if k.desc && !blank { o.reverse() } else { o };
                 if o != Ordering::Equal {
                     return o;
                 }

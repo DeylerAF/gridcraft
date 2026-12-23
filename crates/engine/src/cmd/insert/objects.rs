@@ -217,7 +217,7 @@ pub(super) fn shape_set_text(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// The floating object a `{kind, id}` command names on the active sheet. Unknown kinds and
 /// objects are errors, so a stale id never succeeds silently.
-fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
+pub(super) fn object_param(s: &Session, p: &Json, cmd: &str) -> Result<(usize, ObjRef)> {
     let id = u32_param(p, "id").ok_or_else(|| bad(cmd, "missing `id`"))?;
     let kind = str_param(p, "kind")
         .and_then(ObjKind::parse)

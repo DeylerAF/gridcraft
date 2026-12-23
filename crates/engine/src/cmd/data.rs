@@ -58,7 +58,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Sort…",
             ["Data", "Sort & Filter"],
             None,
-            "{range?, header?: bool, keys: [{column: \"B\", order: asc|desc, by?: values|cellColor|fontColor, customList?: [..]}], orientation?: rows|columns, matchCase?}",
+            "{range?, header?: bool, keys: [{column: \"B\", order: asc|desc, by?: values|cellColor|fontColor, color?: \"#RRGGBB\"|none|auto (with a color, its rows come first, or last with desc, and the others stay as they are), customList?: [..]}], orientation?: rows|columns, matchCase?}",
             has_doc,
             sort
         ),

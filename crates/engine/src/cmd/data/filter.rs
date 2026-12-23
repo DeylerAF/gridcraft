@@ -787,6 +787,13 @@ impl<'a> PreparedFilter<'a> {
         (look.fill, look.style.font.color.resolve(&wb.theme))
     }
 
+    /// The year, month and day of `c`, whose value is `v`, when the cell is shown as a date.
+    fn day_of(&self, wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value) -> Option<(i32, u8, u8)> {
+        let look = self.shown_look(wb, sh, c);
+        let t = datetime_from_serial(self.date_sys, date_serial(look.style.num_fmt.as_str(), v)?)?;
+        Some((t.year, t.month as u8, t.day as u8))
+    }
+
     /// Whether the date `v` of `c` falls in one of the date-tree items `groups`.
     fn date_item_matches(&self, wb: &Workbook, sh: &Sheet, c: CellRef, v: &Value, groups: &[DateGroup]) -> bool {
         if groups.is_empty() {
@@ -1219,6 +1226,9 @@ pub struct FilterChoice {
     pub value: Option<String>,
     pub identity: Option<String>,
     pub checked: bool,
+    /// The year, month and day of a cell shown as a date: what `data.filterBy` takes as one of its
+    /// `dates`, and what groups the choices as the date tree of [`filter_date_tree_at`] does.
+    pub day: Option<(i32, u8, u8)>,
 }
 
 /// Builds the `data.filterBy` parameters from the AutoFilter dropdown's `(choice, checked)` state.
@@ -1543,7 +1553,7 @@ fn range_filter_choices(
             let on = selected.is_none_or(|(i, (crit_off, crit))| prepared.criterion_matches(wb, sh, row, i, *crit_off, crit, false, false, None));
             seen.entry(None).and_modify(|(_, entry, _)| entry.checked |= on).or_insert((
                 sort_key(&Value::Empty),
-                FilterChoice { label: "(Blanks)".to_string(), value: None, identity: None, checked: on },
+                FilterChoice { label: "(Blanks)".to_string(), value: None, identity: None, checked: on, day: None },
                 (String::new(), ""),
             ));
             continue;
@@ -1587,11 +1597,10 @@ fn range_filter_choices(
         } else {
             kind_label.to_string()
         };
-        seen.entry(Some(id.clone())).and_modify(|(_, entry, _)| entry.checked |= on).or_insert((
-            sort,
-            FilterChoice { label: base_label, value: raw_value, identity: Some(id), checked: on },
-            (qualifier, kind_label),
-        ));
+        seen.entry(Some(id.clone())).and_modify(|(_, entry, _)| entry.checked |= on).or_insert_with(|| {
+            let day = if v.as_f64().is_some() { prepared.day_of(wb, sh, c, &v) } else { None };
+            (sort, FilterChoice { label: base_label, value: raw_value, identity: Some(id), checked: on, day }, (qualifier, kind_label))
+        });
     }
     let mut values: Vec<_> = seen.into_iter().collect();
     values.sort_by(|(id_a, (sort_a, choice_a, _)), (id_b, (sort_b, choice_b, _))| {
@@ -1906,6 +1915,7 @@ mod unicode_filter_tests {
                 value: identity.map(|_| label.into()),
                 identity: identity.map(Into::into),
                 checked: label != "text" || text_checked,
+                day: (label == "3/15/2023").then_some((2023, 3, 15)),
             })
             .to_vec()
         };

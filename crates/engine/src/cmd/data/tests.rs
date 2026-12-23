@@ -1303,3 +1303,42 @@ fn a_colour_sort_orders_by_the_colour_the_cell_shows() {
     // Blue, then the two reds in their order, then the conditional light red, then no fill last.
     assert_eq!(names, [json!("q"), json!("p"), json!("t"), json!("s"), json!("r")]);
 }
+
+#[test]
+fn a_colour_sort_brings_the_rows_of_one_colour_to_the_top_or_the_bottom() {
+    let sorted = |key: serde_json::Value| {
+        let mut s = coloured_cells();
+        s.execute("range.setValues", json!({"range": "B1", "values": [["Name"], ["p"], ["q"], ["r"], ["s"], ["t"]]})).unwrap();
+        s.execute("data.sort", json!({"range": "A1:B6", "header": true, "keys": [key]})).unwrap();
+        (2..=6)
+            .map(|r| s.execute("cell.get", json!({"cell": format!("B{r}")})).unwrap()["value"].as_str().unwrap_or_default().to_string())
+            .collect::<String>()
+    };
+    let mut filtered = coloured_cells();
+    filtered.execute("data.filter", json!({"range": "A1:A6"})).unwrap();
+    let colors = filter_colors_at(&filtered.doc().unwrap().wb, 0, CellRef::parse("A1").unwrap());
+    let red = format!("#{:02X}{:02X}{:02X}", colors.fills[0][0], colors.fills[0][1], colors.fills[0][2]);
+    assert_eq!(sorted(json!({"column": "A", "by": "cellColor", "color": red})), "ptqrs", "the others keep their order");
+    assert_eq!(sorted(json!({"column": "A", "by": "cellColor", "color": red, "order": "desc"})), "qrspt");
+    assert_eq!(sorted(json!({"column": "A", "by": "cellColor", "color": "none"})), "rpqst");
+    let mut s = coloured_cells();
+    assert!(s.execute("data.sort", json!({"range": "A1:B6", "keys": [{"column": "A", "by": "cellColor", "color": "reddish"}]})).is_err());
+}
+
+#[test]
+fn the_choices_of_a_filter_say_which_day_a_date_is() {
+    let mut s = dated_session(DateSystem::D1900);
+    s.execute("cell.set", json!({"cell": "A3", "input": "a text"})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    let head = CellRef::parse("A1").unwrap();
+    let tree: Vec<(i32, u8, u8)> = filter_date_tree_at(&wb, 0, head)
+        .iter()
+        .flat_map(|y| y.months.iter().flat_map(|m| m.days.iter().map(|d| (y.year, m.month, d.day))))
+        .collect();
+    let mut days: Vec<(i32, u8, u8)> = filter_choices_at(&wb, 0, head).iter().filter_map(|c| c.day).collect();
+    days.sort_unstable();
+    days.dedup();
+    assert!(tree.len() > 1);
+    assert_eq!(days, tree);
+    assert!(filter_choices_at(&wb, 0, head).iter().any(|c| c.label == "a text" && c.day.is_none()));
+}

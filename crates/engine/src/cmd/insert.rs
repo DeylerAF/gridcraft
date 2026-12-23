@@ -18,6 +18,7 @@ use super::{
 use crate::selection::current_region;
 mod chart;
 mod cond_format;
+mod copying;
 pub(super) mod links;
 mod objects;
 mod shape_change;
@@ -28,6 +29,8 @@ pub(super) use chart::update_data_table;
 pub use chart::{build_chart, chart_kind, recommend_charts, scatter_x_from_first, series_from_range};
 use chart::{chart_delete, chart_set, chart_switch, insert_chart};
 use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
+pub use copying::ObjectClip;
+use copying::{copy_object, cut_object, paste_object};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
 use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
 pub use shape_format::holds_text;
@@ -182,6 +185,25 @@ pub fn specs() -> Vec<CommandSpec> {
             shape_change::shape_change
         ),
         cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape|slicer|equation|control, id}", has_doc, delete_object),
+        cmd!(noundo "object.copy", "Copy Object", [], None, "{kind: chart|image|shape|slicer|equation|control|kept, id} (for object.paste)", has_doc, copy_object),
+        cmd!(
+            "object.cut",
+            "Cut Object",
+            [],
+            None,
+            "{kind: chart|image|shape|slicer|equation|control|kept, id} (for object.paste)",
+            has_doc,
+            cut_object
+        ),
+        cmd!(
+            "object.paste",
+            "Paste Object",
+            [],
+            None,
+            "{at?: \"C3\" (without it, beside the one it was copied from or pasted last)} → {pasted: {kind, id}}. On the active sheet. In another workbook a chart keeps its values, not its cells, a form control works no cell and runs nothing, and a slicer is refused",
+            has_doc,
+            paste_object
+        ),
         cmd!(
             "object.move",
             "Move Object",

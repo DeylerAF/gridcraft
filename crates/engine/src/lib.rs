@@ -663,6 +663,9 @@ pub struct Session {
     /// Window activation counter (most recently used order).
     activation: u64,
     pub clipboard: Option<Clipboard>,
+    /// The floating object copied last (`object.copy`), apart from the cells: a program that has the system clipboard
+    /// decides which of the two was copied last.
+    pub object_clip: Option<cmd::insert::ObjectClip>,
     pub prefs: Prefs,
     /// Per-launch selection; serialized preferences retain the user's deliberate choice.
     region_override: Option<&'static gridcraft_core::Region>,
