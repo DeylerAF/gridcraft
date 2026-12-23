@@ -7,7 +7,7 @@ use craft_xml::esc_attr;
 use gridcraft_model::{Alignment, BorderLine, BorderStyle, Color, Font, HAlign, PatternType, Style, StyleId, Underline, VAlign, VertAlign, Workbook};
 
 use super::Losses;
-use super::numfmt::{self, DataStyle, ValueKind};
+use super::numfmt::{self, DataStyle, Piece, ValueKind};
 use crate::ods::styles::MAX_INDENT;
 
 /// The automatic styles written into `content.xml`, and what they refer to.
@@ -95,13 +95,33 @@ impl Autos {
         found
     }
 
+    /// Writes the main style, which maps each condition to its volatile clause, and the clauses.
     fn write_data_style(&mut self, d: DataStyle) -> (String, ValueKind) {
         let n = self.counts.entry("N").or_insert(0);
         *n += 1;
         let name = format!("N{n}");
-        self.list.push(format!("<number:{el} style:name=\"{name}\">{inner}</number:{el}>", el = d.element, inner = d.inner));
+        let mut maps = String::new();
+        let mut clauses = Vec::with_capacity(d.clauses.len());
+        for (i, (cond, piece)) in d.clauses.iter().enumerate() {
+            let clause = format!("{name}P{i}");
+            maps.push_str(&format!("<style:map style:condition=\"{}\" style:apply-style-name=\"{clause}\"/>", esc_attr(cond)));
+            clauses.push(data_style_xml(&clause, piece, " style:volatile=\"true\"", ""));
+        }
+        self.list.push(data_style_xml(&name, &d.main, "", &maps));
+        self.list.extend(clauses);
         (name, d.kind)
     }
+}
+
+/// One data style element: its name, its extra attributes, its own attributes, its content and
+/// the maps that follow the content.
+fn data_style_xml(name: &str, piece: &Piece, extra: &str, maps: &str) -> String {
+    format!(
+        "<number:{el} style:name=\"{name}\"{extra}{attrs}>{inner}{maps}</number:{el}>",
+        el = piece.element,
+        attrs = piece.attrs,
+        inner = piece.inner
+    )
 }
 
 /// The inner XML of an automatic cell style: its text, paragraph and cell properties.

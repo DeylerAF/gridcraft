@@ -36,6 +36,7 @@ mod ods_everything_tests;
 mod ods_formula_tests;
 mod ods_indent_cursor_tests;
 mod ods_line_tests;
+mod ods_numfmt_tests;
 mod ods_objects_tests;
 mod ods_roundtrip_tests;
 mod ods_sheet_tests;

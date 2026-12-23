@@ -3437,6 +3437,7 @@ dependencies = [
  "gridcraft-functions",
  "gridcraft-math",
  "gridcraft-model",
+ "gridcraft-numfmt",
  "quick-xml 0.42.0",
  "serde_json",
  "sha2 0.11.1",
