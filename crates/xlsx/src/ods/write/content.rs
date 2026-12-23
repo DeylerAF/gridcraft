@@ -505,9 +505,14 @@ fn number_attrs(ctx: &mut Ctx, wb: &Workbook, cell: &Cell, n: f64) -> String {
     }
 }
 
-/// A serial date (with its time, when it has one) as ISO 8601.
+/// A serial date (with its time, when it has one) as ISO 8601. The reader takes only the dates of
+/// the calendar from 1900 to 9999: serial 0 to 1 (day 0) and the spreadsheet's 1900-02-29 are not
+/// ISO dates, so such a value is written as a number and keeps its format.
 fn iso_date(wb: &Workbook, n: f64) -> Option<String> {
     let d = gridcraft_core::date::datetime_from_serial(wb.date_system, n)?;
+    if d.day == 0 || !(1900..=9999).contains(&d.year) || (d.year == 1900 && d.month == 2 && d.day == 29) {
+        return None;
+    }
     let mut text = format!("{:04}-{:02}-{:02}", d.year, d.month, d.day);
     if n.fract() != 0.0 {
         text.push_str(&format!("T{:02}:{:02}:{:02}", d.hour, d.minute, d.second));
@@ -518,13 +523,19 @@ fn iso_date(wb: &Workbook, n: f64) -> Option<String> {
     Some(text)
 }
 
-/// A serial time as an ISO 8601 duration (`PT12H30M00S`).
+/// Most days a spreadsheet time may hold: the last day a spreadsheet counts, the reader's limit too.
+const MAX_DURATION_DAYS: f64 = 2_958_465.0;
+
+/// A time as an ISO 8601 duration to the millisecond (`PT12H30M00.500S`). A negative time, or one
+/// past the last day a spreadsheet counts, is written as a number and keeps its format.
 fn duration(n: f64) -> Option<String> {
-    if !n.is_finite() || n < 0.0 {
+    if !n.is_finite() || !(0.0..=MAX_DURATION_DAYS).contains(&n) {
         return None;
     }
-    let total = (n * 86_400.0).round() as u64;
-    Some(format!("PT{}H{:02}M{:02}S", total / 3600, (total / 60) % 60, total % 60))
+    let ms = (n * 86_400_000.0).round() as u64;
+    let (total, milli) = (ms / 1000, ms % 1000);
+    let fraction = if milli == 0 { String::new() } else { format!(".{milli:03}") };
+    Some(format!("PT{}H{:02}M{:02}{fraction}S", total / 3600, (total / 60) % 60, total % 60))
 }
 
 /// A note as `office:annotation`: its author (left out while personal information is removed)
