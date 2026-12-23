@@ -675,6 +675,39 @@ pub fn format_cells_style_json(style: &Style) -> serde_json::Result<Json> {
     Ok(value)
 }
 
+/// The patch a Format Cells OK sends: the values of the style the dialog now holds (`after`) that differ
+/// from the style it opened with (`before`), in the place they have in a style. A range keeps each
+/// cell's own values for the rest, so the active cell's bold or gradient is not copied to the others.
+/// Both are normalised the way the dialog holds a style, so a representation difference is no change.
+pub fn format_cells_changes(before: &Json, after: &Json) -> Json {
+    let normal = |v: &Json| serde_json::from_value::<Style>(v.clone()).ok().and_then(|st| format_cells_style_json(&st).ok());
+    match (normal(before), normal(after)) {
+        (Some(before), Some(after)) => changed_values(&before, &after).unwrap_or_else(|| json!({})),
+        _ => json!({}),
+    }
+}
+
+/// The values of `after` that differ from `before`, in the shape of `after`, or `None` when none do.
+/// Objects are compared key by key, so a changed font size is sent without the font's other keys.
+fn changed_values(before: &Json, after: &Json) -> Option<Json> {
+    match (before, after) {
+        (Json::Object(old), Json::Object(new)) => {
+            let changed: serde_json::Map<String, Json> = new
+                .iter()
+                .filter_map(|(key, value)| {
+                    let changed = match old.get(key) {
+                        Some(previous) => changed_values(previous, value),
+                        None => changed_values(&Json::Null, value),
+                    };
+                    changed.map(|c| (key.clone(), c))
+                })
+                .collect();
+            (!changed.is_empty()).then_some(Json::Object(changed))
+        }
+        _ => (before != after).then(|| after.clone()),
+    }
+}
+
 fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     let Some(mut patch) = p.get("style").map(snake_case_keys) else {
         // Menu invocation without params: the UI opens the dialog.
@@ -1592,5 +1625,32 @@ mod gradient_tests {
         send(&mut s, &st);
         let f = fill(&mut s, "A1");
         assert_eq!((f["pattern"].clone(), f["gradient"].is_null()), (json!("None"), true));
+    }
+
+    /// Format Cells OK sends only what the dialog changed. The dialog opens with the active cell's
+    /// style, so sending all of it copied that cell's gradient and bold onto every other cell of the
+    /// range; with nothing changed, B1 keeps its own fill and its own plain font.
+    #[test]
+    fn format_cells_ok_on_a_range_sends_only_what_the_dialog_changed() {
+        let mut s = session();
+        s.execute("cell.set", json!({"cell": "A1", "input": 1})).unwrap();
+        s.execute("cell.set", json!({"cell": "B1", "input": 2})).unwrap();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 0})).unwrap();
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"font": {"bold": true}}})).unwrap();
+        s.execute("home.fillColor", json!({"range": "B1", "color": "#FFFF00"})).unwrap();
+        let shown = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": format_cells_changes(&shown, &shown)})).unwrap();
+        let b1 = |s: &mut crate::Session| s.execute("cell.get", json!({"cell": "B1"})).unwrap()["style"].clone();
+        assert_eq!((fill(&mut s, "B1")["fg"].clone(), fill(&mut s, "B1")["gradient"].is_null()), (json!({"Rgb": 0xFFFF00}), true));
+        assert_eq!(b1(&mut s)["font"]["bold"], json!(false));
+        // A change the dialog made (italic) reaches both cells; bold and the gradient stay as each had them.
+        let mut ticked = shown.clone();
+        ticked["font"]["italic"] = json!(true);
+        s.execute("home.formatCells", json!({"range": "A1:B1", "style": format_cells_changes(&shown, &ticked)})).unwrap();
+        assert_eq!((b1(&mut s)["font"]["italic"].clone(), b1(&mut s)["font"]["bold"].clone()), (json!(true), json!(false)));
+        assert_eq!(fill(&mut s, "B1")["fg"], json!({"Rgb": 0xFFFF00}));
+        let a1 = s.execute("cell.get", json!({"cell": "A1"})).unwrap()["style"].clone();
+        assert_eq!((a1["font"]["bold"].clone(), a1["font"]["italic"].clone()), (json!(true), json!(true)));
+        assert_eq!(fill(&mut s, "A1")["gradient"]["type"], json!("linear"));
     }
 }
