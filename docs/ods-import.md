@@ -13,8 +13,8 @@ saved.
 
 Sheets, numbers, text, booleans, dates and times, repeated cells and rows, merged cells, column
 widths and row heights, hidden and grouped rows and columns, cell styles (font, fill, borders,
-alignment, number format, protection), names, notes, hyperlinks, frozen panes, zoom, gridlines,
-tab colours, hidden sheets and the active sheet.
+alignment, number format, protection), data validations, pictures, charts and drawn shapes, names,
+notes, hyperlinks, frozen panes, zoom, gridlines, tab colours, hidden sheets and the active sheet.
 
 A formula GridCraft reads becomes a live formula. A formula it does not read keeps its **last
 saved result**, which may be out of date if the source application did not recalculate before
@@ -26,15 +26,18 @@ report lists, one warning per kind, what was left out.
 The same set of workbook features: values with their displayed text, formulas in OpenFormula form,
 number formats where they translate to a data style, cell styles, column widths, row heights,
 hidden and grouped lines, repeated cells and rows, merges, names (workbook and sheet scope), notes,
-hyperlinks, frozen and split panes, zoom, gridlines, the active sheet, tab colours and hidden
-sheets.
+hyperlinks, frozen and split panes, zoom, gridlines, the active sheet, tab colours, hidden sheets,
+data validations, pictures, charts and drawn shapes.
 
 `file.save`, `file.saveAs` and `file.saveBytes` return a `warnings` list naming what the file cannot
 hold yet:
 
-- charts, pictures, shapes, sparklines, PivotTables, slicers, form controls and objects kept from
-  an XLSX file;
-- conditional formats, data validations, tables and filters;
+- sparklines, PivotTables, slicers, form controls, pictures in cells and objects kept from an XLSX
+  file;
+- icons, ink, WordArt and equations; treemap, sunburst and box-and-whisker charts; pictures in a
+  format the file does not hold; objects under merged cells (histogram, Pareto, waterfall, funnel
+  and stock charts are written as the nearest chart kind);
+- conditional formats, tables and filters;
 - print settings;
 - sheet view options: headings, shown formulas, hidden zeros, outline symbols, summary position
   and page breaks;
