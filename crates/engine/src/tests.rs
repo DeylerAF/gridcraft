@@ -7281,11 +7281,74 @@ fn icon_set_thresholds_from_files_pick_the_icon() {
             thresholds: vec![CfValueKind::Percent(0.0), CfValueKind::Number(10.0), CfValueKind::Number(25.0)],
             reverse: false,
             show_value: true,
+            look: None,
         },
         priority: 1,
         stop_if_true: false,
     }];
     assert_eq!([icon(&s, "A1"), icon(&s, "A2"), icon(&s, "A3"), icon(&s, "A4")], [Some(0), Some(1), Some(1), Some(2)]);
+}
+
+/// The looks of data bars and icon sets that Excel 2010 added, asked for as parameters and evaluated.
+#[test]
+fn data_bars_and_icons_look_as_their_rules_say() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["-50"], ["0"], ["25"], ["100"], ["text"]]})).unwrap();
+    let look = |s: &Session, a: &str| crate::cf::CfCache::new().look(&s.doc().unwrap().wb, 0, CellRef::parse(a).unwrap());
+    let bar = |s: &mut Session, rule: serde_json::Value| {
+        s.execute("home.clearRules", json!({"range": "A1:A5"})).unwrap();
+        let mut rule = rule;
+        rule["type"] = json!("dataBar");
+        s.execute("home.conditionalFormat", json!({"range": "A1:A5", "rule": rule})).unwrap();
+        ["A1", "A2", "A3", "A4"].map(|a| look(s, a).and_then(|l| l.bar).unwrap())
+    };
+    let reach = |bars: [crate::cf::Bar; 4]| bars.map(|b| ((b.from * 1000.0).round() as i32, (b.to * 1000.0).round() as i32));
+    // Excel 2007: one way, from a tenth of the cell to nine
+    let old = bar(&mut s, json!({}));
+    assert_eq!(reach(old), [(0, 100), (0, 367), (0, 500), (0, 900)]);
+    assert!(old.iter().all(|b| b.axis.is_none() && !b.backwards && b.color == [0x63, 0x8E, 0xC6]));
+    // since 2010: from zero to both sides, red below it
+    let new = bar(&mut s, json!({"min": {"type": "auto"}, "max": {"type": "auto"}, "border": "#112233"}));
+    assert_eq!(reach(new), [(0, 333), (333, 333), (333, 500), (333, 1000)]);
+    assert_eq!(new.map(|b| b.backwards), [true, false, false, false]);
+    assert_eq!((new[0].color, new[3].color, new[3].border), ([255, 0, 0], [0x63, 0x8E, 0xC6], Some([0x11, 0x22, 0x33])));
+    assert!(new.iter().all(|b| b.axis.is_some_and(|(at, color)| (at - 1.0 / 3.0).abs() < 1e-3 && color == [0, 0, 0])));
+    // zero in the middle: the two sides have one scale
+    assert_eq!(reach(bar(&mut s, json!({"axis": "middle", "negativeColor": false}))), [(250, 500), (500, 500), (500, 625), (500, 1000)]);
+    // the other way round, and with ends of its own: what is past them is as long as they are
+    let turned =
+        bar(&mut s, json!({"direction": "rightToLeft", "min": {"type": "num", "value": 0}, "max": {"type": "num", "value": 50}, "maxLength": 80}));
+    assert_eq!(reach(turned), [(1000, 1000), (1000, 1000), (600, 1000), (200, 1000)]);
+    assert!(turned.iter().all(|b| b.backwards));
+    assert!(look(&s, "A5").is_none(), "a text has no bar");
+    // all the values below zero: they grow from the other side
+    s.execute("range.setValues", json!({"range": "A1", "values": [["-50"], ["-10"], ["-25"], ["-20"]]})).unwrap();
+    assert_eq!(reach(bar(&mut s, json!({"axis": "automatic"}))), [(0, 1000), (800, 1000), (500, 1000), (600, 1000)]);
+
+    s.execute("range.setValues", json!({"range": "A1", "values": [["1"], ["2"], ["3"], ["4"]]})).unwrap();
+    let icons = |s: &mut Session, rule: serde_json::Value| {
+        s.execute("home.clearRules", json!({"range": "A1:A5"})).unwrap();
+        s.execute("home.conditionalFormat", json!({"range": "A1:A5", "rule": rule})).unwrap();
+        ["A1", "A2", "A3", "A4"]
+            .map(|a| look(s, a).map(|l| (l.icon.map(|(set, at)| format!("{set}{at}")).unwrap_or_default(), l.hide_value)).unwrap())
+    };
+    let given = json!({"type": "iconSet", "set": "3Stars", "showValue": false, "thresholds": [{"type": "percent"}, {"type": "num", "value": 2, "above": true}, {"type": "num", "value": 4}]});
+    assert_eq!(icons(&mut s, given), [("3Stars0".into(), true), ("3Stars0".into(), true), ("3Stars1".into(), true), ("3Stars2".into(), true)]);
+    let chosen = json!({"type": "iconSet", "set": "3Arrows", "icons": [{"set": "3Flags", "index": 2}, null, {"set": "5Boxes", "index": 4}]});
+    assert_eq!(icons(&mut s, chosen), [("3Flags2".into(), false), (String::new(), false), (String::new(), false), ("5Boxes4".into(), false)]);
+
+    for wrong in [
+        json!({"type": "dataBar", "minLength": 120}),
+        json!({"type": "dataBar", "minLength": 60, "maxLength": 20}),
+        json!({"type": "dataBar", "axis": "left"}),
+        json!({"type": "dataBar", "border": "nothing"}),
+        json!({"type": "iconSet", "set": "3Arrows", "thresholds": [{"type": "min"}]}),
+        json!({"type": "iconSet", "set": "3Arrows", "icons": [{"set": "3Flags", "index": 3}, null, null]}),
+        json!({"type": "iconSet", "set": "3Arrows", "thresholds": [{"type": "min"}, {"type": "formula", "value": "1+"}, {"type": "max"}]}),
+    ] {
+        assert!(s.execute("home.conditionalFormat", json!({"range": "A1:A5", "rule": wrong})).is_err(), "{wrong}");
+    }
 }
 
 /// `home.conditionalFormat` styles take colours the way the other formatting commands do, refuse

@@ -176,12 +176,14 @@ fn sample() -> Workbook {
             color: Color::Rgb(0x638EC6),
             gradient: true,
             show_value: false,
+            look: None,
         },
         CfRule::IconSet {
             set: "3Arrows".into(),
             thresholds: vec![CfValueKind::Percent(0.0), CfValueKind::Percent(33.0), CfValueKind::Percent(67.0)],
             reverse: true,
             show_value: false,
+            look: None,
         },
     ];
     for (i, rule) in cfs.into_iter().enumerate() {
@@ -1159,7 +1161,7 @@ fn icon_sets_always_write_one_cfvo_per_icon() {
     {
         s.cond_formats.push(CondFormat {
             ranges: vec![rr(&format!("A{}", i + 1))],
-            rule: CfRule::IconSet { set: set.into(), thresholds, reverse: false, show_value: true },
+            rule: CfRule::IconSet { set: set.into(), thresholds, reverse: false, show_value: true, look: None },
             priority: i as u32 + 1,
             stop_if_true: false,
         });
@@ -1204,15 +1206,15 @@ const X14_CF_SHEET: &str = r#"<sheetData/>
 
 /// Rules in the `x14:conditionalFormattings` extension (such as those referring to other sheets)
 /// carry `xm:f` formulas and an inline `x14:dxf`; their priorities interleave with the main
-/// section's. A data bar's linked extension adds no rule, only the bar's solid fill (its other
-/// settings are skipped with a warning); x14 icon sets are skipped with a warning.
+/// section's. A data bar's linked extension adds no rule, only how the bar looks; the icon sets of
+/// Excel 2010 are rules of their own there.
 #[test]
 fn x14_conditional_formats_are_read() {
     let (wb, rep) = read_xlsx(&super::minimal(X14_CF_SHEET, &[], "", "")).unwrap();
     let mut cfs = wb.sheet(0).unwrap().cond_formats.clone();
     cfs.sort_by_key(|cf| cf.priority);
-    assert_eq!(cfs.iter().map(|cf| cf.priority).collect::<Vec<_>>(), [1, 2, 3], "{cfs:?}");
-    let [expr, bar, cell] = &cfs[..] else { panic!("{cfs:?}") };
+    assert_eq!(cfs.iter().map(|cf| cf.priority).collect::<Vec<_>>(), [1, 2, 3, 4], "{cfs:?}");
+    let [expr, bar, cell, stars] = &cfs[..] else { panic!("{cfs:?}") };
     assert_eq!(expr.ranges, [rr("A1:A10"), rr("C1")]);
     assert!(expr.stop_if_true);
     match &expr.rule {
@@ -1222,8 +1224,19 @@ fn x14_conditional_formats_are_read() {
         }
         r => panic!("{r:?}"),
     }
-    assert!(matches!(bar.rule, CfRule::DataBar { gradient: false, .. }), "{bar:?}");
+    match &bar.rule {
+        CfRule::DataBar { gradient: false, look: Some(look), .. } => {
+            assert_eq!((look.auto_min, look.auto_max, look.min_length, look.max_length, look.axis), (true, true, 0, 100, BarAxis::Automatic));
+        }
+        r => panic!("{r:?}"),
+    }
     assert_eq!(bar.ranges, [rr("B1:B5")]);
+    match &stars.rule {
+        CfRule::IconSet { set, thresholds, look: None, .. } => {
+            assert_eq!((set.as_str(), thresholds.as_slice()), ("3Stars", [0.0, 33.0, 67.0].map(CfValueKind::Percent).as_slice()));
+        }
+        r => panic!("{r:?}"),
+    }
     match &cell.rule {
         CfRule::CellIs { op, a, b, style } => {
             assert_eq!((*op, a.as_str(), b.as_deref()), (CfOperator::Between, "Lists!$A$1", Some("Lists!$A$2")));
@@ -1235,10 +1248,90 @@ fn x14_conditional_formats_are_read() {
         }
         r => panic!("{r:?}"),
     }
-    // Unsupported x14 kinds still warn, by name; nothing else does.
-    assert!(rep.warnings.iter().any(|w| w.contains("\"dataBar\"")), "{:?}", rep.warnings);
-    assert!(rep.warnings.iter().any(|w| w.contains("\"iconSet\"")), "{:?}", rep.warnings);
-    assert_eq!(rep.warnings.iter().filter(|w| w.contains("conditional format")).count(), 2, "{:?}", rep.warnings);
+    assert!(!rep.warnings.iter().any(|w| w.contains("conditional format")), "{:?}", rep.warnings);
+}
+
+/// How data bars and icon sets look since Excel 2010 comes back whole, each rule in the section Excel keeps it in: a set of
+/// 2010 in the main section, or a threshold there that refers to another sheet, is a file Excel calls damaged.
+#[test]
+fn the_looks_of_data_bars_and_icon_sets_round_trip() {
+    let bar = |min: CfValueKind, gradient: bool, show_value: bool, look: Option<BarLook>| CfRule::DataBar {
+        min,
+        max: CfValueKind::Max,
+        color: Color::Rgb(0x638EC6),
+        gradient,
+        show_value,
+        look: look.map(Box::new),
+    };
+    let icons = |set: &str, thresholds: Vec<CfValueKind>, look: Option<IconLook>| CfRule::IconSet {
+        set: set.into(),
+        thresholds,
+        reverse: false,
+        show_value: false,
+        look: look.map(Box::new),
+    };
+    let steps = |last: CfValueKind| vec![CfValueKind::Percent(0.0), CfValueKind::Number(4.0), last];
+    let edged = BarLook { border: Some(Color::Theme(5, 0)), negative_border: Some(Color::Rgb(0x112233)), ..Default::default() };
+    let middle = BarLook {
+        auto_max: false,
+        axis: BarAxis::Middle,
+        axis_color: Some(Color::Rgb(0xAABBCC)),
+        direction: BarDirection::RightToLeft,
+        ..Default::default()
+    };
+    let old = BarLook { min_length: 0, max_length: 100, ..BarLook::OLD };
+    // the rule, and whether it is in the main section, in the other one, or in both
+    let rules = [
+        (bar(CfValueKind::Min, true, true, Some(edged)), (true, true)),
+        (bar(CfValueKind::Number(-3.0), false, false, Some(BarLook { auto_min: false, ..middle })), (true, true)),
+        (bar(CfValueKind::Min, true, true, Some(old)), (true, false)),
+        (bar(CfValueKind::Formula("Lists!$A$1".into()), true, true, Some(BarLook { auto_min: false, ..Default::default() })), (false, true)),
+        (icons("3Arrows", steps(CfValueKind::Number(8.0)), Some(IconLook { above: vec![false, true, false], icons: vec![] })), (true, false)),
+        (icons("3Stars", steps(CfValueKind::Percentile(70.0)), None), (false, true)),
+        (icons("3Flags", steps(CfValueKind::Formula("Lists!$A$2".into())), None), (false, true)),
+        (
+            icons(
+                "3Signs",
+                steps(CfValueKind::Percent(50.0)),
+                Some(IconLook { above: vec![], icons: vec![Some(("5Boxes".into(), 4)), None, Some(("3Symbols".into(), 1))] }),
+            ),
+            (false, true),
+        ),
+        (
+            CfRule::ColorScale {
+                stops: vec![(CfValueKind::Min, Color::Rgb(0xFF0000)), (CfValueKind::Formula("Lists!$A$3".into()), Color::Theme(4, 400))],
+            },
+            (false, true),
+        ),
+    ];
+    let mut wb = Workbook::new();
+    let lists = wb.blank_sheet("Lists");
+    wb.sheets.push(std::sync::Arc::new(lists));
+    for (i, (rule, _)) in rules.iter().enumerate() {
+        let cells = RangeRef::new(CellRef::new(0, i as u32), CellRef::new(9, i as u32));
+        wb.sheet_mut(0).unwrap().cond_formats.push(CondFormat {
+            ranges: vec![cells],
+            rule: rule.clone(),
+            priority: i as u32 + 1,
+            stop_if_true: i == 5,
+        });
+    }
+    let bytes = write_xlsx(&wb).unwrap();
+    let (xml, _) = sheet1_xml(&bytes);
+    let (main, extension) = xml.split_once("<x14:conditionalFormattings").expect("an extension");
+    for (i, (rule, (here, there))) in rules.iter().enumerate() {
+        let cells = &wb.sheets[0].cond_formats[i].ranges[0].a1();
+        assert_eq!(main.contains(&format!("<conditionalFormatting sqref=\"{cells}\"")), *here, "{rule:?} in the main section: {main}");
+        assert_eq!(extension.contains(&format!("<xm:sqref>{cells}</xm:sqref>")), *there, "{rule:?} in the extension: {extension}");
+    }
+    let (back, rep) = read_xlsx(&bytes).unwrap();
+    assert!(rep.warnings.is_empty(), "{:?}", rep.warnings);
+    let mut found = back.sheets[0].cond_formats.clone();
+    found.sort_by_key(|cf| cf.priority);
+    for (own, read) in wb.sheets[0].cond_formats.iter().zip(&found) {
+        assert_eq!(own, read);
+    }
+    assert_eq!(found.len(), rules.len());
 }
 
 /// A rule referring to another sheet is written in the x14 extension (as the LibreOffice-saved
@@ -2225,8 +2318,14 @@ fn solid_data_bar_survives_with_sparklines_and_gradient_neighbours() {
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
     s.set_value(at("A1"), Value::Number(1.0));
-    let bar =
-        |gradient: bool, max: CfValueKind| CfRule::DataBar { min: CfValueKind::Min, max, color: Color::Rgb(0x638EC6), gradient, show_value: true };
+    let bar = |gradient: bool, max: CfValueKind| CfRule::DataBar {
+        min: CfValueKind::Min,
+        max,
+        color: Color::Rgb(0x638EC6),
+        gradient,
+        show_value: true,
+        look: None,
+    };
     let rules = [(true, "A1", CfValueKind::Max), (false, "B1", CfValueKind::Formula("$C$1".into())), (false, "D1:D3", CfValueKind::Number(9.0))];
     for (i, (gradient, range, max)) in rules.into_iter().enumerate() {
         s.cond_formats.push(CondFormat { ranges: vec![rr(range)], rule: bar(gradient, max), priority: i as u32 + 1, stop_if_true: false });

@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellRef, RangeRef, Value, compare};
 use gridcraft_model::{
-    CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Table, Underline, Workbook, default_icon_thresholds,
+    BarAxis, BarDirection, BarLook, CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Table, Underline, Workbook,
+    default_icon_thresholds,
 };
 
 /// The conditional look of one cell.
@@ -15,8 +16,7 @@ pub struct CfLook {
     pub style: Option<Style>,
     /// Fill from a colour scale (RGB).
     pub scale_fill: Option<[u8; 3]>,
-    /// Data bar: fraction 0..=1 of the cell width, colour, gradient.
-    pub bar: Option<(f32, [u8; 3], bool)>,
+    pub bar: Option<Bar>,
     /// Icon: set name and index (0 = lowest).
     pub icon: Option<(String, usize)>,
     pub hide_value: bool,
@@ -36,6 +36,72 @@ struct RuleStats {
     avg: f64,
     std: f64,
     counts: HashMap<String, usize>,
+}
+
+/// The data bar of a cell. Its places are parts of the cell's width, from the side the sheet starts at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    pub from: f32,
+    pub to: f32,
+    pub color: [u8; 3],
+    /// It fades towards its tip.
+    pub fades: bool,
+    /// Its tip is at `from`: it goes back towards the side the sheet starts at.
+    pub backwards: bool,
+    pub border: Option<[u8; 3]>,
+    /// Where the line of zero is, and its colour.
+    pub axis: Option<(f32, [u8; 3])>,
+}
+
+/// Where the data bar of `n` starts and ends when the ends of its rule are `lo` and `hi`, and where zero is if it shows.
+fn bar_reach(n: f64, (lo, hi): (f64, f64), look: &BarLook) -> (f64, f64, Option<f64>) {
+    let least = f64::from(look.min_length.min(100)) / 100.0;
+    let most = (f64::from(look.max_length.min(100)) / 100.0).max(least);
+    // a bar that is `part` of the way from the shortest to the longest
+    let long = |part: f64| least + (most - least) * part.clamp(0.0, 1.0);
+    let way = |from: f64, to: f64| {
+        if from == to { f64::from(u8::from(n > from || (n == from && n != 0.0))) } else { (n - from) / (to - from) }
+    };
+    match look.axis {
+        BarAxis::Automatic if lo < 0.0 && hi <= 0.0 => (1.0 - long(way(hi, lo)), 1.0, Some(1.0)),
+        BarAxis::Automatic if lo >= 0.0 => (0.0, long(way(lo, hi)), None),
+        BarAxis::None => (0.0, long(way(lo, hi)), None),
+        axis => {
+            // equal values of both signs have equal bars
+            let far = lo.abs().max(hi.abs()).max(f64::MIN_POSITIVE);
+            let (zero, below, above) = if axis == BarAxis::Middle { (0.5, far, far) } else { (-lo / (hi - lo), -lo, hi) };
+            let (from, to) = match n.partial_cmp(&0.0) {
+                Some(std::cmp::Ordering::Less) => (zero - zero * long(-n / below), zero),
+                Some(std::cmp::Ordering::Greater) => (zero, zero + (1.0 - zero) * long(n / above)),
+                _ => (zero, zero),
+            };
+            (from, to, Some(zero))
+        }
+    }
+}
+
+/// The data bar of `n` as it is drawn on `sheet`.
+fn data_bar(wb: &Workbook, sheet: &Sheet, n: f64, ends: (f64, f64), (color, fades): (Color, bool), look: &BarLook) -> Bar {
+    let rgb = |c: Color, other: [u8; 3]| c.resolve(&wb.theme).unwrap_or(other);
+    let (from, to, zero) = bar_reach(n, ends, look);
+    let below = n < 0.0;
+    let own = rgb(color, [0x63, 0x8E, 0xC6]);
+    let flipped = match look.direction {
+        BarDirection::Context => false,
+        BarDirection::LeftToRight => sheet.right_to_left,
+        BarDirection::RightToLeft => !sheet.right_to_left,
+    };
+    let place = |at: f64| (if flipped { 1.0 - at } else { at }) as f32;
+    let border = if below { look.border.and(look.negative_border).or(look.border) } else { look.border };
+    Bar {
+        from: place(if flipped { to } else { from }),
+        to: place(if flipped { from } else { to }),
+        color: look.negative_fill.filter(|_| below).map_or(own, |c| rgb(c, own)),
+        fades,
+        backwards: (below && zero.is_some()) != flipped,
+        border: border.map(|c| rgb(c, own)),
+        axis: zero.map(|at| (place(at), look.axis_color.map_or([0, 0, 0], |c| rgb(c, [0, 0, 0])))),
+    }
 }
 
 /// Which statistics a rule reads. Scanning the rule's whole range for them costs O(range), so
@@ -297,6 +363,7 @@ impl CfCache {
         rules.sort_by_key(|(_, cf)| cf.priority);
         let v = sh.value(c);
         let no_stats = RuleStats::default();
+        let mut icon_given = false;
         for (idx, cf) in rules {
             let first = RangeRef::top_left(&cf.ranges).unwrap_or(c);
             let st: &RuleStats = match stats_need(&cf.rule) {
@@ -356,25 +423,19 @@ impl CfCache {
                     }
                     None
                 }
-                CfRule::DataBar { min, max, color, gradient, show_value } => {
-                    if let Some(n) = v.as_f64() {
-                        let lo = threshold(wb, sheet, c, st, min);
-                        let hi = threshold(wb, sheet, c, st, max);
-                        let lo = if lo > 0.0 { 0.0 } else { lo };
-                        let frac = if hi > lo { ((n - lo) / (hi - lo)).clamp(0.0, 1.0) } else { 1.0 };
-                        if out.bar.is_none() {
-                            out.bar = Some((
-                                (frac as f32) * 0.9 + 0.1 * (frac > 0.0) as u8 as f32,
-                                color.resolve(&wb.theme).unwrap_or([0x63, 0x8E, 0xC6]),
-                                *gradient,
-                            ));
-                            out.hide_value |= !show_value;
-                            any = true;
-                        }
+                CfRule::DataBar { min, max, color, gradient, show_value, look } => {
+                    if let Some(n) = v.as_f64().filter(|_| out.bar.is_none()) {
+                        let look = look.as_deref().unwrap_or(&BarLook::OLD);
+                        let end = |kind: &CfValueKind| threshold(wb, sheet, c, st, kind);
+                        let lo = if look.auto_min { end(&CfValueKind::Min).min(0.0) } else { end(min) };
+                        let hi = if look.auto_max { end(&CfValueKind::Max).max(0.0) } else { end(max) };
+                        out.bar = Some(data_bar(wb, sh, n, (lo, hi), (*color, *gradient), look));
+                        out.hide_value |= !show_value;
+                        any = true;
                     }
                     None
                 }
-                CfRule::IconSet { set, thresholds, reverse, show_value } => {
+                CfRule::IconSet { set, thresholds, reverse, show_value, look } => {
                     if let Some(n) = v.as_f64() {
                         let k = icon_count(set);
                         // One threshold per icon, the first being the lower bound (as in the file);
@@ -388,13 +449,26 @@ impl CfCache {
                                 defaults.get(1..).unwrap_or_default()
                             }
                         };
-                        let cuts: Vec<f64> = lower.iter().map(|t| threshold(wb, sheet, c, st, t)).collect();
-                        let mut idx = cuts.iter().filter(|cut| n >= **cut).count();
+                        // the comparisons are listed as the thresholds are: the last ones are those of `lower`
+                        let above = |i: usize| {
+                            let own = look.as_deref().map(|l| l.above.as_slice()).unwrap_or_default();
+                            own.len().checked_sub(lower.len()).and_then(|skip| own.get(skip + i)).copied().unwrap_or(false)
+                        };
+                        let reached = |(i, t): (usize, &CfValueKind)| {
+                            let cut = threshold(wb, sheet, c, st, t);
+                            if above(i) { n > cut } else { n >= cut }
+                        };
+                        let mut idx = lower.iter().enumerate().filter(|step| reached(*step)).count().min(k - 1);
                         if *reverse {
-                            idx = k - 1 - idx.min(k - 1);
+                            idx = k - 1 - idx;
                         }
-                        if out.icon.is_none() {
-                            out.icon = Some((set.clone(), idx.min(k - 1)));
+                        // a rule may settle that there is no icon
+                        if !icon_given {
+                            icon_given = true;
+                            out.icon = match look.as_deref().filter(|l| !l.icons.is_empty()) {
+                                Some(own) => own.icons.get(idx).cloned().flatten().map(|(set, at)| (set, usize::from(at))),
+                                None => Some((set.clone(), idx)),
+                            };
                             out.hide_value |= !show_value;
                             any = true;
                         }

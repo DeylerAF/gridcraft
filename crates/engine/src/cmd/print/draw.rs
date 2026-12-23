@@ -115,23 +115,38 @@ fn pattern_share(pattern: PatternType) -> f32 {
     }
 }
 
-/// Paints the data bar of a rule: its colour alone, or fading to the right as Excel has it unless a rule says otherwise.
-fn draw_bar(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), rgb: Rgb, fades: bool, gradients: &mut GradientBudget, wb: &Workbook) {
-    if w <= 0.0 || h <= 0.0 {
+/// Paints the data bar of a rule in the cell `(x, y, w, h)`, in its colour alone or fading towards its tip, with its
+/// border and the line of zero.
+fn draw_bar(pg: &mut Page, b: &Block, (x, y, w, h): (f32, f32, f32, f32), bar: &crate::cf::Bar, gradients: &mut GradientBudget) {
+    let pad = 1.5 * b.k;
+    let (left, room, high) = (x + pad, w - 2.0 * pad, h - 2.0 * pad);
+    if room <= 0.0 || high <= 0.0 {
         return;
     }
-    if !fades || !gradients.take(STRIPS) {
-        return pg.fill_rect(x, y, w, h, rgb);
+    let (from, wide) = (left + room * bar.from, room * (bar.to - bar.from));
+    if wide > 0.0 {
+        let rect = (b.text_x(from, wide), y + pad, wide, high);
+        if bar.fades && gradients.take(STRIPS) {
+            let [red, green, blue] = bar.color;
+            let stop = |position: u32, alpha: u8| {
+                let [r, g, b] = blend([red, green, blue, alpha]);
+                gridcraft_model::style::GradientStop { position, color: Color::rgb(r, g, b) }
+            };
+            // its tip is on the right of the paper, unless one of the two turns it around
+            let (start, end) = if bar.backwards == b.sh.right_to_left { (230, 50) } else { (50, 230) };
+            let stops = vec![stop(0, start), stop(gridcraft_model::style::GRADIENT_FRACTION_SCALE, end)];
+            draw_gradient(pg, rect, &GradientFill { kind: GradientKind::Linear { degree: 0 }, stops }, b.wb);
+        } else {
+            pg.fill_rect(rect.0, rect.1, rect.2, rect.3, bar.color);
+        }
+        if let Some(border) = bar.border {
+            pg.rect_stroke(rect.0, rect.1, rect.2, rect.3, 0.75 * b.k, border);
+        }
     }
-    let stop = |position: u32, alpha: u8| {
-        let [r, g, b] = blend([rgb[0], rgb[1], rgb[2], alpha]);
-        gridcraft_model::style::GradientStop { position, color: Color::rgb(r, g, b) }
-    };
-    let fade = GradientFill {
-        kind: GradientKind::Linear { degree: 0 },
-        stops: vec![stop(0, 230), stop(gridcraft_model::style::GRADIENT_FRACTION_SCALE, 50)],
-    };
-    draw_gradient(pg, (x, y, w, h), &fade, wb);
+    if let Some((at, color)) = bar.axis {
+        let at = b.point_x(left + room * at);
+        pg.stroke_line_dashed(Point::new(at, y), Point::new(at, y + h), 0.75 * b.k, color, &[2.0 * b.k, 2.0 * b.k]);
+    }
 }
 
 /// Draws the icon of a rule in the cell `(x, y, w, h)`, as high as its letters, and says how much of the cell it takes
@@ -572,10 +587,8 @@ pub(super) fn draw_block(
         if merged && gridlines {
             pg.rect_stroke(b.text_x(x, w), y, w, h, (0.35 * b.scale).clamp(0.1, 0.5), [0xB0, 0xB0, 0xB0]);
         }
-        if let Some((frac, rgb, fades)) = l.cf.as_ref().and_then(|cf| cf.bar) {
-            let pad = 1.5 * b.k;
-            let bwid = ((w - 2.0 * pad) * frac.clamp(0.0, 1.0)).max(0.0);
-            draw_bar(pg, (b.text_x(x + pad, bwid), y + pad, bwid, h - 2.0 * pad), rgb, fades, gradients, b.wb);
+        if let Some(bar) = l.cf.as_ref().and_then(|cf| cf.bar) {
+            draw_bar(pg, b, (x, y, w, h), &bar, gradients);
         }
     }
     // Borders.

@@ -1,3 +1,5 @@
+use gridcraft_model::{BarAxis, BarDirection, BarLook, IconLook};
+
 use super::*;
 
 fn cf_op_name(op: CfOperator) -> &'static str {
@@ -11,6 +13,11 @@ fn cf_op_name(op: CfOperator) -> &'static str {
         CfOperator::GreaterOrEqual => "greaterThanOrEqual",
         CfOperator::LessOrEqual => "lessThanOrEqual",
     }
+}
+
+/// A `cfvo` a value has to be above, not only reach.
+fn above(cfvo: String, strictly: bool) -> String {
+    if strictly { cfvo.replacen("cfvo ", "cfvo gte=\"0\" ", 1) } else { cfvo }
 }
 
 fn cfvo_xml(v: &CfValueKind) -> String {
@@ -28,14 +35,14 @@ fn quote(t: &str) -> String {
     format!("\"{}\"", t.replace('"', "\"\""))
 }
 
-/// The id linking a solid data bar's `cfRule` to its x14 extension; unique per sheet because priorities are.
-pub(super) fn solid_bar_id(priority: u32) -> String {
+/// The id linking a data bar's `cfRule` to its x14 extension; unique per sheet because priorities are.
+pub(super) fn bar_id(priority: u32) -> String {
     format!("{{00000000-0000-0000-0000-{priority:012}}}")
 }
 
-/// The `cfRule` extension that points a solid data bar at its x14 rule.
-fn solid_bar_ext(priority: u32) -> String {
-    let id = solid_bar_id(priority);
+/// The `cfRule` extension that points a data bar at its x14 rule.
+fn bar_ext(priority: u32) -> String {
+    let id = bar_id(priority);
     format!("<extLst><ext uri=\"{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}\" xmlns:x14=\"{X14_NS}\"><x14:id>{id}</x14:id></ext></extLst>")
 }
 
@@ -149,15 +156,24 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
             b.push_str("</colorScale>");
             format!("<cfRule type=\"colorScale\" priority=\"{priority}\"{stop}>{b}</cfRule>")
         }
-        CfRule::DataBar { min, max, color, show_value, gradient } => format!(
-            "<cfRule type=\"dataBar\" priority=\"{priority}\"{stop}><dataBar{}>{}{}<color {}/></dataBar>{}</cfRule>",
-            if *show_value { "" } else { " showValue=\"0\"" },
-            cfvo_xml(min),
-            cfvo_xml(max),
-            if *color == Color::Auto { "rgb=\"FF638EC6\"".to_string() } else { color_attrs(color) },
-            if *gradient { String::new() } else { solid_bar_ext(priority) }
-        ),
-        CfRule::IconSet { set, thresholds, reverse, show_value } => {
+        CfRule::DataBar { min, max, color, show_value, gradient, look } => {
+            let own = look.as_deref().unwrap_or(&BarLook::OLD);
+            // the lengths of a bar that has an extension are said there; here Excel leaves its first ones
+            let lengths = if own.is_old() && *own != BarLook::OLD {
+                format!(" minLength=\"{}\" maxLength=\"{}\"", own.min_length.min(100), own.max_length.min(100))
+            } else {
+                String::new()
+            };
+            format!(
+                "<cfRule type=\"dataBar\" priority=\"{priority}\"{stop}><dataBar{lengths}{}>{}{}<color {}/></dataBar>{}</cfRule>",
+                if *show_value { "" } else { " showValue=\"0\"" },
+                cfvo_xml(min),
+                cfvo_xml(max),
+                bar_color(color),
+                if *gradient && own.is_old() { String::new() } else { bar_ext(priority) }
+            )
+        }
+        CfRule::IconSet { set, thresholds, reverse, show_value, look } => {
             let mut b = format!("<iconSet iconSet=\"{}\"", esc_attr(set));
             if *reverse {
                 b.push_str(" reverse=\"1\"");
@@ -166,16 +182,8 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
                 b.push_str(" showValue=\"0\"");
             }
             b.push('>');
-            // CT_IconSet needs one cfvo per icon (minOccurs 2); the first is the lower bound.
-            let k = icon_count(set);
-            let defaults = default_icon_thresholds(set);
-            let cfvos: Vec<&CfValueKind> = match thresholds.len() {
-                n if n == k => thresholds.iter().collect(),
-                n if n + 1 == k => defaults.iter().take(1).chain(thresholds).collect(),
-                _ => defaults.iter().collect(),
-            };
-            for t in cfvos {
-                b.push_str(&cfvo_xml(t));
+            for (step, strictly) in icon_steps(set, thresholds, look.as_deref()) {
+                b.push_str(&above(cfvo_xml(&step), strictly));
             }
             b.push_str("</iconSet>");
             format!("<cfRule type=\"iconSet\" priority=\"{priority}\"{stop}>{b}</cfRule>")
@@ -183,15 +191,134 @@ pub(super) fn cf_rule_xml(cf: &CondFormat, priority: u32, out: &mut Out) -> Stri
     }
 }
 
-/// The x14 rule a solid data bar's `cfRule` links to (it holds the fill); `None` for other rules.
-/// GridCraft draws negative values in the bar's colour from the low end, with no axis; the x14
-/// defaults are an automatic axis and a separate negative colour, so both are written out.
-pub(super) fn solid_bar_x14(cf: &CondFormat, priority: u32) -> Option<String> {
-    let CfRule::DataBar { min, max, gradient: false, .. } = &cf.rule else { return None };
-    let (id, lo, hi) = (solid_bar_id(priority), x14_cfvo(min), x14_cfvo(max));
-    Some(format!(
-        "<x14:cfRule type=\"dataBar\" id=\"{id}\"><x14:dataBar gradient=\"0\" negativeBarColorSameAsPositive=\"1\" axisPosition=\"none\">{lo}{hi}</x14:dataBar></x14:cfRule>"
-    ))
+fn bar_color(color: &Color) -> String {
+    if *color == Color::Auto { "rgb=\"FF638EC6\"".to_string() } else { color_attrs(color) }
+}
+
+/// The steps of an icon set, one for each icon (CT_IconSet asks for as many `cfvo`), the first being the lower bound, and
+/// whether a value has to be above each.
+fn icon_steps(set: &str, thresholds: &[CfValueKind], look: Option<&IconLook>) -> Vec<(CfValueKind, bool)> {
+    let (count, defaults) = (icon_count(set), default_icon_thresholds(set));
+    let steps: Vec<CfValueKind> = match thresholds.len() {
+        n if n == count => thresholds.to_vec(),
+        n if n + 1 == count => defaults.into_iter().take(1).chain(thresholds.iter().cloned()).collect(),
+        _ => defaults,
+    };
+    // what is said of the thresholds is listed as they are: the last ones are the same
+    let above = look.map(|look| look.above.as_slice()).unwrap_or_default();
+    let skip = steps.len().saturating_sub(above.len());
+    steps.into_iter().enumerate().map(|(i, step)| (step, i.checked_sub(skip).and_then(|i| above.get(i)).copied().unwrap_or(false))).collect()
+}
+
+/// The x14 `dataBar` of a bar and all that Excel 2010 lets it say, left out where it is what the schema takes for granted.
+/// `alone` is for a bar with no rule in the main section, where its colour would be.
+fn bar_x14(cf: &CondFormat, alone: bool) -> Option<String> {
+    let CfRule::DataBar { min, max, color, gradient, show_value, look } = &cf.rule else { return None };
+    let look = look.as_deref().unwrap_or(&BarLook::OLD);
+    let mut s = String::from("<x14:dataBar");
+    let mut say = |name: &str, value: &str| {
+        let _ = write!(s, " {name}=\"{value}\"");
+    };
+    if look.min_length != 10 {
+        say("minLength", &look.min_length.min(100).to_string());
+    }
+    if look.max_length != 90 {
+        say("maxLength", &look.max_length.min(100).to_string());
+    }
+    if !*show_value {
+        say("showValue", "0");
+    }
+    if look.border.is_some() {
+        say("border", "1");
+    }
+    if !*gradient {
+        say("gradient", "0");
+    }
+    match look.direction {
+        BarDirection::Context => {}
+        BarDirection::LeftToRight => say("direction", "leftToRight"),
+        BarDirection::RightToLeft => say("direction", "rightToLeft"),
+    }
+    if look.negative_fill.is_none() {
+        say("negativeBarColorSameAsPositive", "1");
+    }
+    if look.negative_border.is_some() {
+        say("negativeBarBorderColorSameAsPositive", "0");
+    }
+    match look.axis {
+        BarAxis::Automatic => {}
+        BarAxis::Middle => say("axisPosition", "middle"),
+        BarAxis::None => say("axisPosition", "none"),
+    }
+    s.push('>');
+    s.push_str(&if look.auto_min { "<x14:cfvo type=\"autoMin\"/>".to_string() } else { x14_cfvo(min) });
+    s.push_str(&if look.auto_max { "<x14:cfvo type=\"autoMax\"/>".to_string() } else { x14_cfvo(max) });
+    if alone {
+        let _ = write!(s, "<x14:fillColor {}/>", bar_color(color));
+    }
+    let colors = [
+        ("borderColor", look.border),
+        ("negativeFillColor", look.negative_fill),
+        ("negativeBorderColor", look.negative_border),
+        ("axisColor", look.axis_color),
+    ];
+    for (name, color) in colors {
+        if let Some(color) = color {
+            let _ = write!(s, "<x14:{name} {}/>", bar_color(&color));
+        }
+    }
+    s.push_str("</x14:dataBar>");
+    Some(s)
+}
+
+/// The x14 rule the `cfRule` of a data bar links to, with how it looks; `None` for a bar the main section says all of, and
+/// for other rules.
+pub(super) fn linked_bar_x14(cf: &CondFormat, priority: u32) -> Option<String> {
+    let CfRule::DataBar { gradient, look, .. } = &cf.rule else { return None };
+    if *gradient && look.as_deref().is_none_or(BarLook::is_old) {
+        return None;
+    }
+    Some(format!("<x14:cfRule type=\"dataBar\" id=\"{}\">{}</x14:cfRule>", bar_id(priority), bar_x14(cf, false)?))
+}
+
+/// The body of a rule of icons, bars or colours that only the x14 section can hold: a set of Excel 2010, icons chosen one by
+/// one, or a threshold that refers to another sheet.
+fn graded_x14(cf: &CondFormat, elsewhere: bool) -> Option<(&'static str, String)> {
+    match &cf.rule {
+        CfRule::IconSet { set, thresholds, reverse, show_value, look } => {
+            let icons = look.as_deref().map(|look| look.icons.as_slice()).unwrap_or_default();
+            if !elsewhere && icons.is_empty() && !matches!(set.as_str(), "3Stars" | "3Triangles" | "5Boxes") {
+                return None;
+            }
+            let mut b = format!("<x14:iconSet iconSet=\"{}\"", esc_attr(set));
+            for (name, on) in [(" showValue=\"0\"", !*show_value), (" reverse=\"1\"", *reverse), (" custom=\"1\"", !icons.is_empty())] {
+                b.push_str(if on { name } else { "" });
+            }
+            b.push('>');
+            for (step, strictly) in icon_steps(set, thresholds, look.as_deref()) {
+                b.push_str(&above(x14_cfvo(&step), strictly));
+            }
+            for icon in icons {
+                let (set, at) = icon.as_ref().map_or(("NoIcons", 0), |(set, at)| (set.as_str(), *at));
+                let _ = write!(b, "<x14:cfIcon iconSet=\"{}\" iconId=\"{at}\"/>", esc_attr(set));
+            }
+            b.push_str("</x14:iconSet>");
+            Some(("iconSet", b))
+        }
+        CfRule::DataBar { .. } if elsewhere => Some(("dataBar", bar_x14(cf, true)?)),
+        CfRule::ColorScale { stops } if elsewhere => {
+            let mut b = String::from("<x14:colorScale>");
+            for (step, _) in stops {
+                b.push_str(&x14_cfvo(step));
+            }
+            for (_, color) in stops {
+                let _ = write!(b, "<x14:color {}/>", color_attrs(color));
+            }
+            b.push_str("</x14:colorScale>");
+            Some(("colorScale", b))
+        }
+        _ => None,
+    }
 }
 
 /// Whether formula `f` refers to a sheet other than `own`, and whether it refers to a 3-D span of
@@ -207,8 +334,8 @@ fn sheet_refs(f: &str, own: &str) -> (bool, bool) {
     (other, span)
 }
 
-/// The Excel 2010 form (`x14:cfRule`, `xm:f` formulas, inline `x14:dxf`) of a cell-value or
-/// formula rule that refers to another sheet; `None` for rules that belong in the main section.
+/// The Excel 2010 form (`x14:cfRule`, `xm:f` formulas, inline `x14:dxf`) of a rule that refers to
+/// another sheet, or that the main section has no words for; `None` for rules that belong there.
 /// MS-XLSX 2.6.27 (CT_CfRule) forbids 3-D spans (`sheet-range-reference`) in `xm:f`, so a rule
 /// with one stays in the main section.
 pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &mut Out) -> Option<String> {
@@ -217,7 +344,14 @@ pub(super) fn x14_cf_rule_xml(cf: &CondFormat, own: &str, priority: u32, out: &m
             ("cellIs", format!(" operator=\"{}\"", cf_op_name(*op)), std::iter::once(a.as_str()).chain(b.as_deref()).collect(), style)
         }
         CfRule::Expression { formula, style } => ("expression", String::new(), vec![formula.as_str()], style),
-        _ => return None,
+        graded => {
+            let refs: Vec<(bool, bool)> = graded.formulas().into_iter().map(|f| sheet_refs(f, own)).collect();
+            let elsewhere = refs.iter().any(|&(other, _)| other) && !refs.iter().any(|&(_, span)| span);
+            let (ty, body) = graded_x14(cf, elsewhere)?;
+            out.x14_cf_rules += 1;
+            let (stop, id) = (if cf.stop_if_true { " stopIfTrue=\"1\"" } else { "" }, x14_cf_rule_guid(out.x14_cf_rules));
+            return Some(format!("<x14:cfRule type=\"{ty}\" priority=\"{priority}\"{stop} id=\"{id}\">{body}</x14:cfRule>"));
+        }
     };
     let refs: Vec<(bool, bool)> = formulas.iter().map(|f| sheet_refs(f, own)).collect();
     if !refs.iter().any(|&(other, _)| other) || refs.iter().any(|&(_, span)| span) {

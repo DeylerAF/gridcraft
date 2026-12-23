@@ -180,8 +180,8 @@ impl HfRun {
     /// `TT+NNN`), and how many characters it takes.
     fn take_color(&mut self, code: &str) -> usize {
         let Some(code) = code.get(..6) else { return code.chars().count() };
-        let theme =
-            || Some((code.get(..2)?.parse::<u8>().ok()?, code.get(2..)?.parse::<i16>().ok()?)).filter(|_| matches!(code.as_bytes()[2], b'+' | b'-'));
+        let signed = matches!(code.as_bytes()[2], b'+' | b'-');
+        let theme = || signed.then_some((code.get(..2)?.parse::<u8>().ok()?, code.get(2..)?.parse::<i16>().ok()?));
         if let Some((slot, tint)) = theme() {
             self.color = Color::Theme(slot, tint.clamp(-100, 100) * 10);
         } else if let Some(color) = Color::from_hex(code) {

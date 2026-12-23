@@ -318,9 +318,9 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
         return true;
     }
     if let Some(l) = cfl
-        && let Some((frac, rgb, gradient)) = l.bar
+        && let Some(bar) = &l.bar
     {
-        paint_data_bar(p, rect, frac, rgb, gradient);
+        paint_data_bar(p, rect, bar);
     }
     if let Some(l) = cfl
         && let Some((set, idx)) = &l.icon
@@ -338,23 +338,35 @@ fn paint_cell_decorations(q: &QuadrantPaint<'_>, c: CellRef, rect: Rect, lk: &Lo
 /// Most repeats of a fill character laid out in one cell.
 const MAX_FILL_REPEATS: usize = 8192;
 
-fn paint_data_bar(p: &egui::Painter, rect: Rect, frac: f32, rgb: [u8; 3], gradient: bool) {
-    let bar = Rect::from_min_size(pos2(rect.left() + 2.0, rect.top() + 2.0), vec2((rect.width() - 4.0) * frac, rect.height() - 4.0));
+fn paint_data_bar(p: &egui::Painter, rect: Rect, look: &gridcraft_engine::cf::Bar) {
+    let room = rect.shrink(2.0);
+    let place = |part: f32| room.left() + room.width() * part;
+    let bar = Rect::from_min_max(pos2(place(look.from), room.top()), pos2(place(look.to), room.bottom()));
+    let rgb = look.color;
     let col = theme::color32(rgb);
-    if gradient {
+    if bar.width() <= 0.0 {
+        // a value of zero has no bar, only the line it would start at
+    } else if look.fades {
         let mut mesh = egui::Mesh::default();
         let light =
             Color32::from_rgb(((rgb[0] as u16 + 255 * 3) / 4) as u8, ((rgb[1] as u16 + 255 * 3) / 4) as u8, ((rgb[2] as u16 + 255 * 3) / 4) as u8);
         let i = mesh.vertices.len() as u32;
-        for (pt, cc) in [(bar.left_top(), col), (bar.right_top(), light), (bar.right_bottom(), light), (bar.left_bottom(), col)] {
+        let (first, last) = if look.backwards { (light, col) } else { (col, light) };
+        for (pt, cc) in [(bar.left_top(), first), (bar.right_top(), last), (bar.right_bottom(), last), (bar.left_bottom(), first)] {
             mesh.colored_vertex(pt, cc);
         }
         mesh.add_triangle(i, i + 1, i + 2);
         mesh.add_triangle(i, i + 2, i + 3);
         p.add(mesh);
-        p.rect_stroke(bar, 0.0, Stroke::new(1.0, col), StrokeKind::Inside);
     } else {
         p.rect_filled(bar, 0.0, col);
+    }
+    if let Some(border) = look.border.filter(|_| bar.width() > 0.0) {
+        p.rect_stroke(bar, 0.0, Stroke::new(1.0, theme::color32(border)), StrokeKind::Inside);
+    }
+    if let Some((zero, color)) = look.axis {
+        let line = [pos2(place(zero), rect.top()), pos2(place(zero), rect.bottom())];
+        p.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, theme::color32(color)), 2.0, 2.0));
     }
 }
 

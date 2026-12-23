@@ -1636,7 +1636,8 @@ pub fn image_density(bytes: &[u8]) -> Option<(f32, f32)> {
             match bytes.get(at.checked_add(4)?..at.checked_add(8)?)? {
                 b"pHYs" => {
                     let metre = |at: usize| dots(f64::from(long(at)?) * 0.0254);
-                    return Some((metre(at + 8)?, metre(at + 12)?)).filter(|_| bytes.get(at + 16) == Some(&1));
+                    // a density with no unit only says the shape of a dot
+                    return (bytes.get(at + 16) == Some(&1)).then_some((metre(at + 8)?, metre(at + 12)?));
                 }
                 b"IDAT" | b"IEND" => return None,
                 _ => at = at.checked_add(12)?.checked_add(long(at)? as usize)?,

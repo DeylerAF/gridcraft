@@ -1,6 +1,7 @@
 use super::{
-    Anchor, BorderLine, BorderStyle, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, EngineError, Fill, Json, Result, Session, Shape,
-    ShapeKind, Style, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, ok, str_param, target_ranges, target_sheet, u32_param,
+    Anchor, BarAxis, BarDirection, BarLook, BorderLine, BorderStyle, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, EngineError, Fill,
+    IconLook, Json, Result, Session, Shape, ShapeKind, Style, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, ok, str_param,
+    target_ranges, target_sheet, u32_param,
 };
 
 #[cfg(test)]
@@ -138,6 +139,11 @@ fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
                 check_cf_value(cmd, "color scale threshold", kind)?;
             }
         }
+        CfRule::IconSet { thresholds, .. } => {
+            for kind in thresholds {
+                check_cf_value(cmd, "icon threshold", kind)?;
+            }
+        }
         _ => {}
     }
     Ok(())
@@ -234,8 +240,8 @@ fn regional_value(text: &str, sys: gridcraft_core::date::DateSystem, region: &gr
 }
 
 /// The rule with the values of a `regional: true` rule read in the session's region: `value`,
-/// `value2`, `formula`, colour-scale `stops` and data-bar `min`/`max` become the en-US text or
-/// numbers the file keeps. A rule without the flag is returned unchanged.
+/// `value2`, `formula`, colour-scale `stops`, icon-set `thresholds` and data-bar `min`/`max` become the
+/// en-US text or numbers the file keeps. A rule without the flag is returned unchanged.
 fn regional_rule(s: &Session, rule: &Json) -> Result<Json> {
     let mut out = rule.clone();
     if rule.get("regional").and_then(Json::as_bool) != Some(true) {
@@ -252,9 +258,11 @@ fn regional_rule(s: &Session, rule: &Json) -> Result<Json> {
         if let Some(text) = rule.get("formula").and_then(Json::as_str) {
             o.insert("formula".into(), Json::String(crate::cmd::edit::canonical_formula(text, region)?));
         }
-        if let Some(list) = rule.get("stops").and_then(Json::as_array) {
-            let stops = list.iter().map(|stop| regional_stop(stop, sys, region)).collect::<Result<Vec<_>>>()?;
-            o.insert("stops".into(), Json::Array(stops));
+        for key in ["stops", "thresholds"] {
+            if let Some(list) = rule.get(key).and_then(Json::as_array) {
+                let stops = list.iter().map(|stop| regional_stop(stop, sys, region)).collect::<Result<Vec<_>>>()?;
+                o.insert(key.into(), Json::Array(stops));
+            }
         }
         for key in ["min", "max"] {
             if let Some(bound) = rule.get(key) {
@@ -263,6 +271,77 @@ fn regional_rule(s: &Session, rule: &Json) -> Result<Json> {
         }
     }
     Ok(out)
+}
+
+/// What the parameters of a data bar say of its look: nothing when they are those of a bar of Excel 2007, and else a
+/// new bar of Excel 2010 with what they change.
+fn bar_look(rule: &Json, cmd: &str) -> Result<Option<BarLook>> {
+    let auto = |key: &str| rule.get(key).and_then(|v| v.get("type")).and_then(Json::as_str) == Some("auto");
+    let keys = ["minLength", "maxLength", "border", "negativeColor", "negativeBorder", "axis", "axisColor", "direction"];
+    if !keys.iter().any(|key| rule.get(*key).is_some()) && !auto("min") && !auto("max") {
+        return Ok(None);
+    }
+    let mut look =
+        BarLook { auto_min: auto("min") || rule.get("min").is_none(), auto_max: auto("max") || rule.get("max").is_none(), ..BarLook::default() };
+    let length = |key: &str, own: u8| match rule.get(key) {
+        None => Ok(own),
+        Some(v) => v.as_u64().and_then(|n| u8::try_from(n).ok()).filter(|n| *n <= 100).ok_or_else(|| bad(cmd, format!("`{key}` must be 0 to 100"))),
+    };
+    (look.min_length, look.max_length) = (length("minLength", look.min_length)?, length("maxLength", look.max_length)?);
+    if look.min_length > look.max_length {
+        return Err(bad(cmd, "the shortest bar is longer than the longest"));
+    }
+    // `false` is no colour of its own
+    let color = |key: &str, own: Option<Color>| match rule.get(key) {
+        None => Ok(own),
+        Some(Json::Bool(false) | Json::Null) => Ok(None),
+        given => crate::cmd::format::color_param(given).map(Some).ok_or_else(|| bad(cmd, format!("`{key}` must be a colour or false"))),
+    };
+    look.border = color("border", look.border)?;
+    look.negative_fill = color("negativeColor", look.negative_fill)?;
+    look.negative_border = color("negativeBorder", look.negative_border)?;
+    look.axis_color = color("axisColor", look.axis_color)?;
+    look.axis = match rule.get("axis").and_then(Json::as_str) {
+        None | Some("automatic") => BarAxis::Automatic,
+        Some("middle") => BarAxis::Middle,
+        Some("none") => BarAxis::None,
+        Some(other) => return Err(bad(cmd, format!("unknown axis `{other}`"))),
+    };
+    look.direction = match rule.get("direction").and_then(Json::as_str) {
+        None | Some("context") => BarDirection::Context,
+        Some("leftToRight") => BarDirection::LeftToRight,
+        Some("rightToLeft") => BarDirection::RightToLeft,
+        Some(other) => return Err(bad(cmd, format!("unknown direction `{other}`"))),
+    };
+    Ok(Some(look))
+}
+
+/// The thresholds of an icon set and what else its steps have: `thresholds` has one for each icon, the first being the
+/// lowest value there is, and `icons` names the icon of each step where they are chosen one by one.
+fn icon_steps(rule: &Json, set: &str, cmd: &str) -> Result<(Vec<CfValueKind>, Option<IconLook>)> {
+    let count = gridcraft_model::icon_count(set);
+    let list = |key: &str| match rule.get(key) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(Json::Array(list)) if list.is_empty() || list.len() == count => Ok(list.iter().collect()),
+        Some(_) => Err(bad(cmd, format!("`{key}` must list one for each of the {count} icons"))),
+    };
+    let steps: Vec<&Json> = list("thresholds")?;
+    let thresholds = steps.iter().map(|step| cf_value_kind(Some(step), CfValueKind::Percent(0.0), cmd)).collect::<Result<Vec<_>>>()?;
+    let mut look = IconLook { above: steps.iter().map(|step| step.get("above").and_then(Json::as_bool) == Some(true)).collect(), icons: Vec::new() };
+    if !look.above.contains(&true) {
+        look.above.clear();
+    }
+    for icon in list("icons")? {
+        look.icons.push(match icon {
+            Json::Null => None,
+            icon => {
+                let own = icon.get("set").and_then(Json::as_str).ok_or_else(|| bad(cmd, "an icon needs the `set` it is from"))?;
+                let at = icon.get("index").and_then(Json::as_u64).filter(|at| *at < gridcraft_model::icon_count(own) as u64);
+                Some((own.to_string(), at.ok_or_else(|| bad(cmd, format!("`{own}` has no such icon")))? as u8))
+            }
+        });
+    }
+    Ok((thresholds, Some(look).filter(|look| *look != IconLook::default())))
 }
 
 fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
@@ -349,19 +428,32 @@ fn cf_rule(rule: &Json, cmd: &str) -> Result<CfRule> {
             };
             Ok(CfRule::ColorScale { stops })
         }
-        "dataBar" => Ok(CfRule::DataBar {
-            min: cf_value_kind(rule.get("min"), CfValueKind::Min, cmd)?,
-            max: cf_value_kind(rule.get("max"), CfValueKind::Max, cmd)?,
-            color: crate::cmd::format::color_param(rule.get("color")).unwrap_or(Color::rgb(0x63, 0x8E, 0xC6)),
-            gradient: rule.get("gradient").and_then(Json::as_bool).unwrap_or(true),
-            show_value: true,
-        }),
-        "iconSet" => Ok(CfRule::IconSet {
-            set: g("set").unwrap_or_else(|| "3TrafficLights1".into()),
-            thresholds: vec![],
-            reverse: rule.get("reverse").and_then(Json::as_bool).unwrap_or(false),
-            show_value: true,
-        }),
+        "dataBar" => {
+            let look = bar_look(rule, cmd)?;
+            let end = |key: &str, own: CfValueKind| {
+                let given = rule.get(key).filter(|v| v.get("type").and_then(Json::as_str) != Some("auto"));
+                cf_value_kind(given, own, cmd)
+            };
+            Ok(CfRule::DataBar {
+                min: end("min", CfValueKind::Min)?,
+                max: end("max", CfValueKind::Max)?,
+                color: crate::cmd::format::color_param(rule.get("color")).unwrap_or(Color::rgb(0x63, 0x8E, 0xC6)),
+                gradient: rule.get("gradient").and_then(Json::as_bool).unwrap_or(true),
+                show_value: rule.get("showValue").and_then(Json::as_bool).unwrap_or(true),
+                look: look.map(Box::new),
+            })
+        }
+        "iconSet" => {
+            let set = g("set").unwrap_or_else(|| "3TrafficLights1".into());
+            let (thresholds, look) = icon_steps(rule, &set, cmd)?;
+            Ok(CfRule::IconSet {
+                set,
+                thresholds,
+                reverse: rule.get("reverse").and_then(Json::as_bool).unwrap_or(false),
+                show_value: rule.get("showValue").and_then(Json::as_bool).unwrap_or(true),
+                look: look.map(Box::new),
+            })
+        }
         other => Err(bad(cmd, format!("unknown rule type `{other}`"))),
     }
 }

@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::{Color, Style};
 
+mod graded;
 mod pivot;
 mod print;
 
+pub use graded::{BarAxis, BarDirection, BarLook, IconLook};
 pub use print::ErrorPrintMode;
 
 pub use pivot::{
@@ -235,6 +237,8 @@ pub enum CfRule {
         color: Color,
         gradient: bool,
         show_value: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Box<BarLook>>,
     },
     /// Icon set name (`3Arrows`, `3TrafficLights1`, `4Rating`, `5Quarters`…).
     IconSet {
@@ -242,6 +246,8 @@ pub enum CfRule {
         thresholds: Vec<CfValueKind>,
         reverse: bool,
         show_value: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        look: Option<Box<IconLook>>,
     },
 }
 

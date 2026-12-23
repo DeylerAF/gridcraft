@@ -1494,7 +1494,7 @@ fn column_b_values(s: &mut Session, rows: std::ops::RangeInclusive<u32>) -> Vec<
 
 #[test]
 fn sorting_by_colour_orders_own_pattern_and_conditional_fills_as_they_show() {
-    // The shown colours: blue (an own fill), red on white in a Gray 12.5% pattern (#FFBFBF, the
+    // The shown colours: blue (an own fill), red on white in a pattern that covers a quarter (#FFBFBF, the
     // blend the sort compares), light red from a conditional format (#FFC7CE), and no fill.
     let build = || {
         let mut s = Session::new();
@@ -1504,7 +1504,7 @@ fn sorting_by_colour_orders_own_pattern_and_conditional_fills_as_they_show() {
         s.execute("home.fillColor", json!({"range": "A2", "color": "#0000FF"})).unwrap();
         s.execute(
             "home.formatCells",
-            json!({"range": "A3", "style": {"fill": {"pattern": "Gray125", "fg": {"Rgb": 0xFF0000}, "bg": {"Rgb": 0xFFFFFF}}}}),
+            json!({"range": "A3", "style": {"fill": {"pattern": "LightGrid", "fg": {"Rgb": 0xFF0000}, "bg": {"Rgb": 0xFFFFFF}}}}),
         )
         .unwrap();
         s.execute(
