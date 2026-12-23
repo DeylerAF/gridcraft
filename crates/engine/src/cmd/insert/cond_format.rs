@@ -143,6 +143,20 @@ fn check_cf_rule(cmd: &str, rule: &CfRule) -> Result<()> {
     Ok(())
 }
 
+/// A gradient in a conditional format must have two stops and a first stop with a colour. Settled, it
+/// is a solid fill of its first stop's colour: with no colour that is an automatic fill, which paints
+/// over the cell's own fill wherever the rule matches. `home.formatCells` gives the same two-stop refusal.
+fn check_cf_gradient(cmd: &str, fill: &Fill) -> Result<()> {
+    let Some(g) = fill.gradient.as_deref() else { return Ok(()) };
+    if g.stops.len() < 2 {
+        return Err(bad(cmd, "a gradient fill needs at least two stops"));
+    }
+    if g.first_color() == Color::Auto {
+        return Err(bad(cmd, "a gradient fill's first stop needs a colour"));
+    }
+    Ok(())
+}
+
 fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
     let g = |k: &str| rule.get(k).and_then(Json::as_str).map(str::to_string);
     match rule.get("style") {
@@ -150,6 +164,7 @@ fn cf_style(rule: &Json, cmd: &str) -> Result<Style> {
             let st = cf_style_json(st, cmd)?;
             let base = serde_json::to_value(Style::default()).map_err(|e| EngineError::Other(e.to_string()))?;
             let mut style: Style = serde_json::from_value(crate::cmd::format::merge_json(base, &st)).map_err(|e| bad(cmd, e.to_string()))?;
+            check_cf_gradient(cmd, &style.fill)?;
             // A gradient is settled as `home.formatCells` settles it (solid, first stop's colour), so
             // the rule's fill is the one a save writes and the grid and print draw.
             style.fill = crate::cmd::format::settle_fill(std::mem::take(&mut style.fill));

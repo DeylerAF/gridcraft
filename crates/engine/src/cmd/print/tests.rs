@@ -2287,3 +2287,27 @@ fn a_gradient_cell_prints_a_fixed_number_of_pieces_whatever_its_stops() {
     let pieces: usize = pdf_pages(&mut s).iter().map(|page| page.matches(" re f\n").count()).sum();
     assert_eq!(pieces, 50 * 144);
 }
+
+/// A conditional-format gradient needs two stops and a first stop with a colour: settled, it becomes a
+/// solid fill of that colour, which paints over the cell's own fill wherever the rule matches. Such a
+/// rule is refused, and the cell prints as it did before.
+#[test]
+fn a_conditional_gradient_that_settles_to_no_colour_is_refused_and_keeps_the_cells_fill() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": 5})).unwrap();
+    s.execute("home.fillColor", json!({"range": "A1", "color": "#FF0000"})).unwrap();
+    let printed = pdf_pages(&mut s);
+    let refused = [
+        json!([]),
+        json!([{"position": 0, "color": {"Rgb": 0x00FF00}}]),
+        json!([{"position": 0, "color": "Auto"}, {"position": 1, "color": {"Rgb": 0x0000FF}}]),
+    ];
+    for stops in refused {
+        let gradient = json!({"type": "linear", "degree": 0, "stops": stops});
+        let rule = json!({"type": "expression", "formula": "=TRUE", "style": {"fill": {"gradient": gradient}}});
+        let err = s.execute("home.conditionalFormat", json!({"range": "A1", "rule": rule})).unwrap_err();
+        assert!(err.to_string().contains("gradient fill"), "{err}");
+    }
+    assert!(s.doc().unwrap().wb.active().unwrap().cond_formats.is_empty(), "no rule was kept");
+    assert_eq!(pdf_pages(&mut s), printed, "the cell prints as before");
+}
