@@ -119,12 +119,49 @@ const CODES: &[&str] = &[
     "[>=100]0;[<100]0.0;@",
     "[Red][<=-1]0;[Blue][>=1]0;0",
     "[<-5]0;[>5]0.00;0.000",
+    "0;-0;0;",
+    "0;0;;",
+    "0;-0;;",
+    "0;;;",
+    "#,##0;;;",
+    "0;0;0;",
+    "[Red]0;[Blue]0;;",
+    "0;-0;0;\"lit\"",
+    "0_0",
+    "0.00E+00_)",
+    "0.00E+00_)_)",
+    "0.0E+00_-",
+    "#.##E+00",
+    "[>1e300]0.0;0",
+    "[>=1e308]0;0",
+    "[>0.000001]0.00;0",
 ];
 
 /// Codes the file cannot hold as data styles: they are refused with a warning and their cells show
 /// General. Each would show other digits than the engine's in LibreOffice, because ODF's minimum
-/// digit count counts only forced digits (`0#` shows `1` where the engine shows `01`).
-const REFUSED: &[&str] = &["0#", "00#", "0##", "0\\-#", "0\\-0#", "##0\\-####", "0#.0"];
+/// digit count counts only forced digits (`0#` shows `1` where the engine shows `01`). A zero
+/// placeholder in a fraction is refused too: the reader keeps only `?` there, so `00/00` would
+/// read back as `??/??`. A scaling comma cannot scale a fraction, which ODF has no factor for. A
+/// point with no fraction digits is lost by the reader (`0.E+00` reads back as `0E+00`), and text in
+/// two sections is a section LibreOffice and the engine pick differently (`"x"@;"neg"@`).
+const REFUSED: &[&str] = &[
+    "0#",
+    "00#",
+    "0##",
+    "0\\-#",
+    "0\\-0#",
+    "##0\\-####",
+    "0#.0",
+    "00/00",
+    "# 00/00",
+    "0 00/00",
+    "0.E+00",
+    "\"x\"@;\"neg\"@",
+    "@;\"neg\"@",
+    "# ?/?,",
+    "#,##0 ?/?,",
+    "# ??/100,",
+];
 
 /// Codes whose `?` placeholders pad with spaces. The reader of ODF data styles does not read
 /// `number:decimal-replacement`, so the padding is not written back: the comparison ignores the
@@ -149,6 +186,9 @@ fn values() -> Vec<Value> {
         Value::Number(1e20),
         Value::Number(45000.0),
         Value::Number(45000.75),
+        // Times under a minute and with fractions of a second, as the time codes show them.
+        Value::Number(0.123456),
+        Value::Number(0.0006),
         Value::text("text"),
         Value::Bool(true),
     ]
@@ -284,8 +324,10 @@ fn libreoffice_shows(wb: &Workbook, rows: usize) -> Option<Vec<String>> {
     let csv = dir.join("numfmt-table-Codes.csv");
     fs::write(&ods, write_ods(wb).expect("writes")).expect("the table is written");
     let _ = fs::remove_file(&csv);
+    // Its own profile: LibreOffice hands a second run that shares a profile to the first and fails,
+    // and the other ODS check converts into the scratch folder's `profile` at the same time.
     let run = Command::new("soffice")
-        .arg(format!("-env:UserInstallation=file://{}", dir.join("profile").display()))
+        .arg(format!("-env:UserInstallation=file://{}", dir.join("profile-numfmt").display()))
         .args(["--headless", "--convert-to", SAVE_AS_SHOWN, "--outdir"])
         .arg(dir)
         .arg(&ods)
@@ -314,6 +356,9 @@ fn known_difference(code: &str, v: f64, engine: &str, libre: &str) -> Option<&'s
     let parsed = NumberFormat::parse(code);
     let secs = parsed.sections();
     let dated = secs.iter().any(|s| s.kind == SecKind::Date);
+    // A calendar date counts from the day zero; a time of day does not, so only a date is tested
+    // against the day zero (a time below 61 days was skipped before, along with every date).
+    let calendar = secs.iter().any(|s| s.needs_date);
     let scientific = secs.iter().any(|s| s.exp);
     let conditional = secs.iter().any(|s| s.cond.is_some());
     let fraction = secs.iter().any(|s| s.fraction);
@@ -324,7 +369,7 @@ fn known_difference(code: &str, v: f64, engine: &str, libre: &str) -> Option<&'s
     }
     // The day zero of a date is 1900-01-00 (Excel's 1900 leap day). LibreOffice counts from
     // 1899-12-30, so its first days differ, and so do the negative values.
-    if dated && v < 61.0 {
+    if calendar && v < 61.0 {
         return Some("a date before 1900-03-01 (LibreOffice's day zero is 1899-12-30)");
     }
     // The engine drops the minus sign in a conditional section; LibreOffice shows it.
@@ -350,7 +395,31 @@ fn known_difference(code: &str, v: f64, engine: &str, libre: &str) -> Option<&'s
     if scientific && v == 0.0 {
         return Some("the places of a zero in an engineering code");
     }
+    // LibreOffice drops the decimal point of a scientific number with no fraction digits (`0.E+00`
+    // shows `1E+00`); its own import of the same code drops it too.
+    if scientific && engine.contains(".E") && libre == engine.replacen('.', "", 1) {
+        return Some("the decimal point of a scientific number with no fraction digits");
+    }
+    // LibreOffice truncates the seconds of a time and the engine rounds them: 0.123456 days is
+    // 02:57:47 in the engine and 02:57:46 in LibreOffice, whose own import of the same value does
+    // the same. The stored value is exact, so only the seconds of the display differ.
+    let time = !secs.is_empty() && secs.iter().all(|s| s.kind == SecKind::Date) && !calendar;
+    if time && !engine.contains('.') && clock_seconds(libre).zip(clock_seconds(engine)).is_some_and(|(l, e)| l.checked_add(1) == Some(e)) {
+        return Some("the seconds of a time: LibreOffice truncates them, the engine rounds them");
+    }
     None
+}
+
+/// The seconds of a time shown as `h:mm:ss` or `mm:ss` (digits only, and an ` AM` or ` PM` after
+/// it), or `None` for any other text.
+fn clock_seconds(text: &str) -> Option<u64> {
+    let text = text.strip_suffix(" AM").or_else(|| text.strip_suffix(" PM")).unwrap_or(text);
+    let fields = text.split(':').map(|f| f.parse::<u64>().ok()).collect::<Option<Vec<u64>>>()?;
+    match fields.as_slice() {
+        [m, s] => m.checked_mul(60)?.checked_add(*s),
+        [h, m, s] => h.checked_mul(3600)?.checked_add(m.checked_mul(60)?)?.checked_add(*s),
+        _ => None,
+    }
 }
 
 /// Writes the table to the scratch folder, converts it with LibreOffice and compares what it shows
