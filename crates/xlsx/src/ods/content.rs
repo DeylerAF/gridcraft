@@ -530,6 +530,17 @@ fn apply_view(sheet: &mut Sheet, view: &TableView) {
             active_pane: None,
         });
     }
+    // The cursor and the scroll position: a cell outside the grid is left out.
+    let cell = |(x, y): (i64, i64)| -> Option<CellRef> {
+        let in_grid = (0..i64::from(MAX_COLS)).contains(&x) && (0..i64::from(MAX_ROWS)).contains(&y);
+        in_grid.then(|| CellRef::new(y as u32, x as u32))
+    };
+    if let Some(at) = view.cursor.and_then(cell) {
+        sheet.view_active = at;
+    }
+    if let Some(at) = view.scroll.and_then(cell) {
+        sheet.view_top_left = at;
+    }
     if let Some(zoom) = view.zoom.and_then(|z| u16::try_from(z).ok()).filter(|z| (10..=400).contains(z)) {
         sheet.zoom = zoom;
     }

@@ -20,6 +20,10 @@ pub(super) struct TableView {
     pub(super) vertical: Split,
     pub(super) zoom: Option<i64>,
     pub(super) grid: Option<bool>,
+    /// The cursor's cell as (column, row), from `CursorPositionX` and `CursorPositionY`.
+    pub(super) cursor: Option<(i64, i64)>,
+    /// The first cell shown as (column, row), from `PositionLeft` and `PositionTop`.
+    pub(super) scroll: Option<(i64, i64)>,
 }
 
 /// The view settings of the document: the sheet that was active, and the view of each sheet by
@@ -63,11 +67,20 @@ pub(super) fn read(settings: &El) -> Views {
                     "false" => Some(false),
                     _ => None,
                 }),
+                cursor: pair(entry, "CursorPositionX", "CursorPositionY"),
+                scroll: pair(entry, "PositionLeft", "PositionTop"),
             };
             out.tables.insert(name.to_string(), table);
         }
     }
     out
+}
+
+/// A position read from two items (column, then row), when both are whole numbers.
+fn pair(entry: &El, x: &str, y: &str) -> Option<(i64, i64)> {
+    let x = item(entry, x)?.parse().ok()?;
+    let y = item(entry, y)?.parse().ok()?;
+    Some((x, y))
 }
 
 /// One direction's split: `{axis}SplitMode` and `{axis}SplitPosition`.

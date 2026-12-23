@@ -131,10 +131,18 @@ fn settings_xml(wb: &Workbook) -> String {
              <config:config-item config:name=\"VerticalSplitPosition\" config:type=\"int\">{v_pos}</config:config-item>\
              <config:config-item config:name=\"ZoomValue\" config:type=\"int\">{zoom}</config:config-item>\
              <config:config-item config:name=\"ShowGrid\" config:type=\"boolean\">{grid}</config:config-item>\
+             <config:config-item config:name=\"CursorPositionX\" config:type=\"int\">{cur_x}</config:config-item>\
+             <config:config-item config:name=\"CursorPositionY\" config:type=\"int\">{cur_y}</config:config-item>\
+             <config:config-item config:name=\"PositionLeft\" config:type=\"int\">{left}</config:config-item>\
+             <config:config-item config:name=\"PositionTop\" config:type=\"int\">{top}</config:config-item>\
              </config:config-item-map-entry>",
             name = esc_attr(&sheet.name),
             zoom = sheet.zoom,
             grid = sheet.show_gridlines,
+            cur_x = sheet.view_active.col,
+            cur_y = sheet.view_active.row,
+            left = sheet.view_top_left.col,
+            top = sheet.view_top_left.row,
         ));
     }
     let active = wb.sheets.get(wb.active_sheet()).map_or(String::new(), |s| esc(&s.name));

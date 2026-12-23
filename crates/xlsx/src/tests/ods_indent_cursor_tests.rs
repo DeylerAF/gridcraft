@@ -1,4 +1,5 @@
-//! Cell indent, a row's default cell style and blank styled cells of ODS files, read and written.
+//! Cell indent, a row's default cell style, blank styled cells, and the cursor and scroll place
+//! of ODS files, read and written.
 
 use std::sync::Arc;
 
@@ -120,4 +121,55 @@ fn a_row_default_style_is_written_and_read_back_with_the_cells_that_mask_it() {
 
 fn wb_indent(wb: &Workbook, id: StyleId) -> u8 {
     wb.styles.get(id).align.indent
+}
+
+const VIEWS_NS_HEAD: &str =
+    r##"<config:config-item-set config:name="ooo:view-settings"><config:config-item-map-indexed config:name="Views"><config:config-item-map-entry>"##;
+
+/// Settings with `S` as the active sheet and the given items for its view.
+fn view_settings(items: &str) -> String {
+    format!(
+        r##"{VIEWS_NS_HEAD}<config:config-item config:name="ActiveTable" config:type="string">S</config:config-item><config:config-item-map-named config:name="Tables"><config:config-item-map-entry config:name="S">{items}</config:config-item-map-entry></config:config-item-map-named></config:config-item-map-entry></config:config-item-map-indexed></config:config-item-set>"##
+    )
+}
+
+fn item(name: &str, value: &str) -> String {
+    format!(r#"<config:config-item config:name="{name}" config:type="int">{value}</config:config-item>"#)
+}
+
+#[test]
+fn the_cursor_and_the_scroll_place_are_read_from_the_settings() {
+    let body = r##"<table:table table:name="S"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"##;
+    let items = format!("{}{}{}{}", item("CursorPositionX", "2"), item("CursorPositionY", "4"), item("PositionLeft", "1"), item("PositionTop", "3"));
+    let (wb, _) = read_ods(&package("", body, Some(&view_settings(&items)))).unwrap();
+    assert_eq!(wb.sheets[0].view_active, CellRef::new(4, 2), "the cursor is row 5, column C");
+    assert_eq!(wb.sheets[0].view_top_left, CellRef::new(3, 1), "the first cell shown is row 4, column B");
+}
+
+#[test]
+fn a_cursor_or_scroll_place_outside_the_grid_or_negative_is_ignored() {
+    let body = r##"<table:table table:name="S"><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"##;
+    let items = format!(
+        "{}{}{}{}",
+        item("CursorPositionX", "99999999999"),
+        item("CursorPositionY", "-1"),
+        item("PositionLeft", "-5"),
+        item("PositionTop", "2000000")
+    );
+    let (wb, _) = read_ods(&package("", body, Some(&view_settings(&items)))).unwrap();
+    assert_eq!(wb.sheets[0].view_active, CellRef::new(0, 0), "neither position is kept");
+    assert_eq!(wb.sheets[0].view_top_left, CellRef::new(0, 0), "neither position is kept");
+}
+
+#[test]
+fn the_cursor_and_the_scroll_place_round_trip_through_the_writer() {
+    let mut wb = Workbook::new();
+    let mut sheet = Sheet::new("S");
+    sheet.view_active = CellRef::new(4, 2);
+    sheet.view_top_left = CellRef::new(3, 1);
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(sheet));
+    let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();
+    assert_eq!(back.sheets[0].view_active, CellRef::new(4, 2));
+    assert_eq!(back.sheets[0].view_top_left, CellRef::new(3, 1));
 }
