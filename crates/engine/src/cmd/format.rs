@@ -679,12 +679,17 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
 }
 
 /// Serialize a complete style for Format Cells, where an omitted key leaves the target unchanged.
+/// The font's effects and the fill's gradient are always written, `null` or `false` when off, so a
+/// dialog that picks a plain colour sends the gradient's removal.
 pub fn format_cells_style_json(style: &Style) -> serde_json::Result<Json> {
     let mut value = serde_json::to_value(style)?;
     if let Some(font) = value.get_mut("font").and_then(Json::as_object_mut) {
         for (key, enabled) in [("shadow", style.font.shadow), ("condense", style.font.condense), ("extend", style.font.extend)] {
             font.insert(key.into(), Json::Bool(enabled));
         }
+    }
+    if let Some(fill) = value.get_mut("fill").and_then(Json::as_object_mut) {
+        fill.entry("gradient").or_insert(Json::Null);
     }
     Ok(value)
 }
@@ -732,6 +737,7 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     if let Some(fill) = patch.get_mut("fill").and_then(Json::as_object_mut) {
         fill.entry("gradient").or_insert(Json::Null);
     }
+    check_patch_gradient(&patch)?;
     if let Some(fields) = patch.as_object_mut() {
         if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
             if !id
@@ -784,6 +790,23 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
         return Ok(json!({"warnings": [UNDRAWN_FONT_EFFECTS]}));
     }
     ok()
+}
+
+/// What `home.formatCells` refuses in a gradient the patch states, as `home.fillGradient` does: a degree
+/// outside 0 to 360 (the angle would wrap or saturate), and an automatic first stop (the gradient's solid
+/// colour would be automatic). Only a gradient in the patch is checked: a file's gradient that the
+/// dialog leaves alone is not refused.
+fn check_patch_gradient(patch: &Json) -> Result<()> {
+    const CMD: &str = "home.formatCells";
+    let Some(gradient) = patch.pointer("/fill/gradient").filter(|g| g.is_object()) else { return Ok(()) };
+    if gradient.get("degree").is_some_and(|d| !d.is_null() && !d.as_f64().is_some_and(|d| (0.0..=360.0).contains(&d))) {
+        return Err(bad(CMD, "a gradient's degree is a number from 0 to 360"));
+    }
+    let gradient: GradientFill = serde_json::from_value(gradient.clone()).map_err(|e| bad(CMD, e.to_string()))?;
+    if gradient.stops.first().is_some_and(|s| s.color == Color::Auto) {
+        return Err(bad(CMD, "a gradient fill's first stop needs a colour"));
+    }
+    Ok(())
 }
 
 /// Merges a style patch into a style's JSON. A gradient in the patch replaces the style's gradient as
@@ -1609,6 +1632,44 @@ mod gradient_tests {
         s.execute("edit.copy", json!({"range": "A1"})).unwrap();
         s.execute("edit.pasteSpecial", json!({"at": "B1", "what": "formats"})).unwrap();
         assert_eq!(fill(&mut s, "B1")["gradient"], fill(&mut s, "A1")["gradient"]);
+    }
+
+    /// The dialog sends only what it changed. Picking the first stop's colour on the Fill tab turns the
+    /// gradient into a plain fill, and the patch must say so: an omitted gradient key is no change.
+    #[test]
+    fn a_first_stop_colour_picked_on_the_fill_tab_clears_the_gradient_through_the_changes() {
+        let mut s = session();
+        s.execute("home.fillGradient", json!({"range": "A1", "stops": two_stops(), "degree": 90})).unwrap();
+        let before = format_cells_style_json(&active_style(&s).unwrap()).unwrap();
+        let mut picked = active_style(&s).unwrap();
+        picked.fill = Fill::solid(Color::Rgb(0xFF0000));
+        let after = format_cells_style_json(&picked).unwrap();
+        let patch = format_cells_changes(&before, &after);
+        assert!(patch.get("fill").is_some(), "the cleared gradient is a change: {patch}");
+        s.execute("home.formatCells", json!({"range": "A1", "style": patch})).unwrap();
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["fg"].clone(), f["gradient"].is_null()), (json!({"Rgb": 0xFF0000}), true));
+    }
+
+    /// `home.formatCells` refuses what `home.fillGradient` refuses: an automatic first stop, and a degree
+    /// outside 0 to 360 (which would otherwise wrap or saturate). A refused patch writes nothing.
+    #[test]
+    fn format_cells_refuses_an_automatic_first_stop_and_a_degree_out_of_range() {
+        let mut s = session();
+        s.execute("home.fillColor", json!({"range": "A1", "color": "#FF0000"})).unwrap();
+        let stops = json!([{"position": 0, "color": "Auto"}, {"position": 1, "color": {"Rgb": 0x0000FF}}]);
+        let auto_first = json!({"fill": {"gradient": {"stops": stops}}});
+        let degree = |d: Json| json!({"fill": {"gradient": {"degree": d, "stops": [{"position": 0, "color": {"Rgb": 0}}, {"position": 1, "color": {"Rgb": 1}}]}}});
+        for patch in [auto_first, degree(json!(361)), degree(json!(1e308)), degree(json!(-1)), degree(json!("90"))] {
+            assert!(s.execute("home.formatCells", json!({"range": "A1", "style": patch.clone()})).is_err(), "{patch}");
+        }
+        let f = fill(&mut s, "A1");
+        assert_eq!((f["fg"].clone(), f["gradient"].is_null()), (json!({"Rgb": 0xFF0000}), true));
+        // 360 is accepted, and stored as 0: the same direction, as home.fillGradient stores it.
+        s.execute("home.formatCells", json!({"range": "A1", "style": degree(json!(360))})).unwrap();
+        assert_eq!(fill(&mut s, "A1")["gradient"]["degree"], 0.0);
+        s.execute("home.formatCells", json!({"range": "A1", "style": degree(json!(359.5))})).unwrap();
+        assert_eq!(fill(&mut s, "A1")["gradient"]["degree"], 359.5);
     }
 
     /// The Format Cells dialog sends the whole style of the active cell back. A tab that does not touch
