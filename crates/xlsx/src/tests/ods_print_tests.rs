@@ -308,3 +308,22 @@ fn header_fonts_come_back_through_a_write_and_a_read_and_a_second_round() {
     assert_eq!(second.sheets[0].print.header, text);
     assert_eq!(second.sheets[0].print.footer, first.sheets[0].print.footer);
 }
+
+#[test]
+fn a_header_font_size_followed_by_a_digit_is_left_out_with_a_warning() {
+    // A 14 pt span whose text starts with a digit: Excel's size code has no end, so `&141st` would be
+    // read as 141 pt. The size is left out and named.
+    let styles = r##"<style:style style:name="T1" style:family="text"><style:text-properties fo:font-size="14pt"/></style:style>"##;
+    let header = r##"<style:region-center><text:p><text:span text:style-name="T1">1st Quarter</text:span> sales</text:p></style:region-center>"##;
+    let masters = format!(
+        r##"<style:master-page style:name="Default" style:page-layout-name="pm1"><style:header>{header}</style:header></style:master-page>"##
+    );
+    let layout = r##"<style:page-layout style:name="pm1"/>"##;
+    let table = format!(r##"<table:table table:name="S"><table:table-row>{}</table:table-row></table:table>"##, value("1"));
+    let (back, report) = read_ods(&package(&format!("{styles}{layout}"), &masters, "", &table)).unwrap();
+    assert_eq!(back.sheets[0].print.header, "&C1st Quarter sales");
+    assert!(report.warnings.iter().any(|w| w.contains("font size")), "{:?}", report.warnings);
+    // The file it writes reads back the same text.
+    let (again, _) = read_ods(&write_ods(&back).unwrap()).unwrap();
+    assert_eq!(again.sheets[0].print.header, "&C1st Quarter sales");
+}

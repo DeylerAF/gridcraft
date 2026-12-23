@@ -150,7 +150,7 @@ fn shown<'a>(master: &'a El, name: &str) -> Option<&'a El> {
 /// The header and footer of the master page: the odd pages' (and every page's, unless the others
 /// are shown), the even pages' and the first page's.
 fn read_header_footer(master: &El, styles: &Styles, print: &mut PrintSettings, report: &mut ReadReport) {
-    let mut dropped = false;
+    let mut lost = Lost::default();
     let parts = [
         ("style:header", &mut print.header),
         ("style:footer", &mut print.footer),
@@ -160,24 +160,37 @@ fn read_header_footer(master: &El, styles: &Styles, print: &mut PrintSettings, r
         ("style:footer-first", &mut print.first_footer),
     ];
     for (name, slot) in parts {
-        *slot = shown(master, name).map(|el| part_code(el, styles, &mut dropped)).unwrap_or_default();
+        *slot = shown(master, name).map(|el| part_code(el, styles, &mut lost)).unwrap_or_default();
     }
     print.different_first = shown(master, "style:header-first").is_some() || shown(master, "style:footer-first").is_some();
     print.different_odd_even = shown(master, "style:header-left").is_some() || shown(master, "style:footer-left").is_some();
-    if dropped {
+    if lost.fields {
         report.warn("Header and footer fields that Excel has no code for (title, chapter, author) are left out.");
     }
+    if lost.digit_sizes {
+        report.warn("A header or footer font size that a digit follows has no Excel code (the code takes the digit too), so it is left out.");
+    }
+}
+
+/// What the reader left out of the header and footer parts, named once in the report.
+#[derive(Default)]
+struct Lost {
+    /// Fields Excel has no code for (title, chapter, author...), and their text.
+    fields: bool,
+    /// A font size that the text after it starts with a digit: Excel's size code has no end, so the
+    /// digit would be read as part of the size.
+    digit_sizes: bool,
 }
 
 /// The Excel code of a header or footer part: its left, centre and right regions in that order,
 /// or, without regions, its paragraphs in the centre.
-pub(super) fn part_code(el: &El, styles: &Styles, dropped: &mut bool) -> String {
+fn part_code(el: &El, styles: &Styles, lost: &mut Lost) -> String {
     const REGIONS: [(&str, &str); 3] = [("style:region-left", "&L"), ("style:region-center", "&C"), ("style:region-right", "&R")];
     let mut out = String::new();
     if el.elements().any(|c| REGIONS.iter().any(|(tag, _)| c.name == *tag)) {
         for (tag, section) in REGIONS {
             if let Some(region) = el.child(tag) {
-                let body = paragraphs(region, styles, dropped);
+                let body = paragraphs(region, styles, lost);
                 if !body.is_empty() {
                     out.push_str(section);
                     out.push_str(&body);
@@ -185,7 +198,7 @@ pub(super) fn part_code(el: &El, styles: &Styles, dropped: &mut bool) -> String 
             }
         }
     } else {
-        let body = paragraphs(el, styles, dropped);
+        let body = paragraphs(el, styles, lost);
         if !body.is_empty() {
             out.push_str("&C");
             out.push_str(&body);
@@ -195,14 +208,14 @@ pub(super) fn part_code(el: &El, styles: &Styles, dropped: &mut bool) -> String 
 }
 
 /// The paragraphs of a region joined with line feeds.
-fn paragraphs(region: &El, styles: &Styles, dropped: &mut bool) -> String {
+fn paragraphs(region: &El, styles: &Styles, lost: &mut Lost) -> String {
     let mut out = String::new();
     let mut fmt = Format::default();
     for p in region.elements().filter(|e| e.name == "text:p" || e.name == "text:h") {
         if !out.is_empty() {
             out.push('\n');
         }
-        inline(p, styles, &Format::default(), &mut fmt, &mut out, dropped);
+        inline(p, styles, &Format::default(), &mut fmt, &mut out, lost);
     }
     out
 }
@@ -220,16 +233,21 @@ struct Format {
 
 impl Format {
     /// The codes that turn the state into `want`: a name, size or colour when `want` states one,
-    /// and the toggles only where the state differs.
-    fn change(&mut self, want: &Format, out: &mut String) {
+    /// and the toggles only where the state differs. `next` is the first character of the text the
+    /// codes come before: a size code is not written in front of a digit, which it would take.
+    fn change(&mut self, want: &Format, next: Option<char>, out: &mut String, lost: &mut Lost) {
         if want.name.is_some() && want.name != self.name {
             let name = want.name.as_deref().unwrap_or_default().replace('"', "'");
             out.push_str(&format!("&\"{name}\""));
             self.name = want.name.clone();
         }
         if want.size.is_some() && want.size != self.size {
-            out.push_str(&format!("&{}", want.size.unwrap_or(11)));
-            self.size = want.size;
+            if next.is_some_and(|c| c.is_ascii_digit()) {
+                lost.digit_sizes = true;
+            } else {
+                out.push_str(&format!("&{}", want.size.unwrap_or(11)));
+                self.size = want.size;
+            }
         }
         if want.bold != self.bold {
             out.push_str("&B");
@@ -252,35 +270,35 @@ impl Format {
 
 /// The runs, fields and spaces of a paragraph or span as Excel codes and text. `want` is the
 /// formatting of the text directly inside `el`: a span's own, else the paragraph's default.
-fn inline(el: &El, styles: &Styles, want: &Format, fmt: &mut Format, out: &mut String, dropped: &mut bool) {
+fn inline(el: &El, styles: &Styles, want: &Format, fmt: &mut Format, out: &mut String, lost: &mut Lost) {
     for node in &el.children {
         match node {
             Node::Text(t) | Node::CData(t) => {
-                fmt.change(want, out);
+                fmt.change(want, t.chars().next(), out, lost);
                 push_text(out, t);
             }
             Node::Comment(_) | Node::Pi { .. } => {}
             Node::El(c) => match c.name.as_str() {
                 "text:span" | "text:a" => {
                     let run = c.attr("text:style-name").map(|s| run_format(styles, s)).unwrap_or_default();
-                    inline(c, styles, &run, fmt, out, dropped);
+                    inline(c, styles, &run, fmt, out, lost);
                 }
                 "text:s" => {
-                    fmt.change(want, out);
+                    fmt.change(want, None, out, lost);
                     let count = c.attr("text:c").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 1024);
                     out.push_str(&" ".repeat(count));
                 }
                 "text:tab" => out.push('\t'),
                 "text:line-break" => out.push('\n'),
                 "text:page-number" | "text:page-count" | "text:date" | "text:time" | "text:sheet-name" | "text:file-name" => {
-                    fmt.change(want, out);
+                    fmt.change(want, None, out, lost);
                     out.push_str(field_code(c));
                 }
                 _ => {
                     // Fields Excel has no code for (title, chapter, author...) are left out, and
                     // their text with them.
-                    *dropped |= c.name.starts_with("text:");
-                    inline(c, styles, want, fmt, out, dropped);
+                    lost.fields |= c.name.starts_with("text:");
+                    inline(c, styles, want, fmt, out, lost);
                 }
             },
         }
