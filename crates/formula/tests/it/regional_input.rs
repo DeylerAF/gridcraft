@@ -127,3 +127,17 @@ fn hostile_text_never_panics() {
         }
     }
 }
+
+#[test]
+fn a_decimal_comma_after_an_operand_is_an_argument_separator() {
+    // A decimal comma needs a number before it: `A1,5` is not 1.5 beside A1, so it is refused as
+    // en-US refuses it, rather than read as the name `A1.5`.
+    let es = region("es-ES");
+    assert!(canonical("A1,5", es).is_err(), "A1,5 is refused");
+    assert!(canonical("1+A1,5", es).is_err(), "a decimal comma after a reference is refused");
+    // The en-US argument separator reads where it cannot be a decimal mark, and a number after a
+    // separator or an operator is still a decimal number.
+    assert_eq!(canonical("SUM(A1,5)", es).unwrap(), "SUM(A1,5)");
+    assert_eq!(canonical("SUM(1,5;A1)", es).unwrap(), "SUM(1.5,A1)");
+    assert_eq!(canonical("1,5*A1+,5", es).unwrap(), "1.5*A1+.5");
+}

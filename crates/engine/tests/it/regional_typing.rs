@@ -420,3 +420,15 @@ fn the_currency_preset_keeps_the_default_currency_when_a_region_is_chosen() {
     assert_ne!(snapshot(&regional, "A1").2, region_of("es-ES").currency_format, "the euro format doesn't apply");
     assert_eq!(snapshot(&regional, "A1").2, snapshot(&plain, "A1").2);
 }
+
+#[test]
+fn a_comma_after_a_reference_is_an_argument_separator_not_a_decimal_mark() {
+    let mut s = session("es-ES");
+    // A decimal comma needs a number before it: after a reference `A1,5` is not 1.5 beside A1. It is
+    // refused, as en-US refuses it, rather than stored as the name `A1.5`.
+    let refused = s.execute("cell.set", json!({"cell": "B1", "input": "=A1,5", "regional": true}));
+    assert!(refused.is_err(), "=A1,5 is refused: {refused:?}");
+    // The en-US argument separator still reads where it cannot be a decimal mark.
+    s.execute("cell.set", json!({"cell": "B2", "input": "=SUM(A1,5)", "regional": true})).unwrap();
+    assert_eq!(formula_text(&s, "B2").as_deref(), Some("SUM(A1,5)"));
+}
