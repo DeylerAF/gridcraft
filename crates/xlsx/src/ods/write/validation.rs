@@ -13,7 +13,7 @@ use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{CfOperator, ErrorStyle, Sheet, Validation, ValidationKind, Workbook};
 
 use super::Ctx;
-use super::formula::formula_text;
+use super::formula::{formula_text, unknown_functions};
 use super::text::inline_text;
 
 /// The most blank cells the validations of one sheet are written on. A rule over a whole column
@@ -50,6 +50,12 @@ pub(super) fn block(ctx: &mut Ctx, wb: &Workbook) -> String {
                 Some(xml) => {
                     out.push_str(&xml);
                     ctx.validations_written.insert((si, j));
+                    // The functions of the formulas written are named by the save (see `Losses`).
+                    for text in std::iter::once(&v.f1).chain(v.f2.as_ref()) {
+                        if let Ok(expr) = gridcraft_formula::parse(text.trim()) {
+                            unknown_functions(&expr, &mut ctx.losses.unknown_functions);
+                        }
+                    }
                     claimed.extend(v.ranges.iter().cloned());
                 }
                 None => {

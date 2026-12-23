@@ -108,6 +108,7 @@ pub(super) fn named_expressions(ctx: &mut Ctx, wb: &Workbook, keep: impl Fn(&gri
         };
         match formula::formula_text(&expr) {
             Ok(text) => {
+                formula::unknown_functions(&expr, &mut ctx.losses.unknown_functions);
                 let (n, t) = (esc_attr_counted(&name.name, &mut ctx.losses.text), esc_attr_counted(&text, &mut ctx.losses.text));
                 out.push_str(&format!("<table:named-expression table:name=\"{n}\" table:expression=\"{t}\"/>"))
             }
@@ -434,6 +435,7 @@ fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, span: (u32, u32)) -> 
     };
     match formula::formula_text(expr) {
         Ok(text) => {
+            formula::unknown_functions(expr, &mut ctx.losses.unknown_functions);
             let mut attrs = format!(" table:formula=\"{}\"", esc_attr_counted(&text, &mut ctx.losses.text));
             if f.array.is_some() {
                 attrs.push_str(&format!(" table:number-matrix-columns-spanned=\"{}\" table:number-matrix-rows-spanned=\"{}\"", span.1, span.0));

@@ -25,6 +25,10 @@ fn arithmetic_functions_and_literals_translate() {
     assert_eq!(engine("of:=50%").unwrap(), "50%");
     assert_eq!(engine("of:=\"a\"\"b\"&\"c\"").unwrap(), "\"a\"\"b\"&\"c\"");
     assert_eq!(engine("of:=TRUE").unwrap(), "TRUE");
+    // The constants as OpenFormula writes them are the constants again; with arguments TRUE is a call.
+    assert_eq!(engine("of:=TRUE()").unwrap(), "TRUE");
+    assert_eq!(engine("of:=FALSE()").unwrap(), "FALSE");
+    assert_eq!(engine("of:=TRUE(1)").unwrap(), "TRUE(1)");
     assert_eq!(engine("of:=SUM(1;2)").unwrap(), "SUM(1,2)");
     assert_eq!(engine("of:=IF([.A1]<>[.B1];1;\"\")").unwrap(), "IF(A1<>B1,1,\"\")");
     assert_eq!(engine("of:=-[.A1]").unwrap(), "-A1");
