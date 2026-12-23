@@ -11,6 +11,7 @@ use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings
 use super::formula;
 use super::numfmt::ValueKind;
 use super::text::paragraphs;
+use super::validation;
 use super::{Ctx, Losses};
 
 /// Positions a sheet's merged ranges may cover in one file; a merge past the budget is not written.
@@ -56,6 +57,7 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     out.push_str(&format!("<table:table table:name=\"{}\"{}{}>", esc_attr(&sheet.name), style_attr(style.as_deref()), protected));
     let names = named_expressions(ctx, wb, |n| n.scope == Some(index));
     out.push_str(&names);
+    ctx.cell_validation = validation::cell_names(ctx, index, sheet);
     let rows = placed_rows(ctx, sheet);
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
@@ -129,6 +131,10 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u3
     // A note or a link on a cell that holds nothing still needs the cell's element.
     for addr in sheet.comments.keys().chain(sheet.hyperlinks.keys()) {
         rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: sheet.cells.get(*addr), rows: 1, cols: 1 });
+    }
+    // A blank cell that carries a validation needs its element as well.
+    for addr in ctx.cell_validation.keys() {
+        rows.entry(addr.row).or_default().entry(addr.col).or_insert(Slot::Cell { cell: None, rows: 1, cols: 1 });
     }
     let mut budget = MAX_COVERED;
     for merge in &sheet.merges {
@@ -363,6 +369,9 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
     if note.is_some() || link.is_some() {
         plain = false;
     }
+    if let Some(name) = ctx.cell_validation.get(&addr) {
+        attrs.push_str(&format!(" table:content-validation-name=\"{}\"", esc_attr(name)));
+    }
     if span != (1, 1) && !matrix {
         attrs.push_str(&format!(" table:number-columns-spanned=\"{}\" table:number-rows-spanned=\"{}\"", span.1, span.0));
     }
@@ -522,7 +531,6 @@ pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),
         (!sheet.cond_formats.is_empty(), "conditional formats"),
-        (!sheet.validations.is_empty(), "data validations"),
         (!sheet.tables.is_empty() || sheet.autofilter.is_some(), "tables and filters"),
         (sheet.print != PrintSettings::default(), "print settings"),
         (view_options_set(sheet), "sheet view options"),

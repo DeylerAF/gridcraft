@@ -6,7 +6,7 @@ use gridcraft_core::CellRef;
 use gridcraft_model::{CfOperator, ErrorStyle, Validation, ValidationKind};
 
 use super::make_zip;
-use crate::read_ods;
+use crate::{read_ods, write_ods, write_ods_report};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const MANIFEST: &[u8] = br##"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"##;
@@ -167,4 +167,115 @@ fn a_block_past_the_definition_limit_is_counted_and_the_rest_is_read() {
     let (found, warnings) = validations(&sheet(&block(&defs), &rows));
     assert_eq!(found.len(), 1, "the first definition is read");
     assert!(warnings.iter().any(|w| w.contains("were not read")), "the rest is counted");
+}
+
+/// A workbook with one sheet `S` holding the validations and the cells `(row, col, value)`.
+fn workbook(validations: Vec<Validation>, cells: &[(u32, u32, f64)]) -> gridcraft_model::Workbook {
+    use gridcraft_model::{Cell, Sheet, StyleId, Workbook};
+    use std::sync::Arc;
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    let mut sheet = Sheet::new("S");
+    for &(row, col, value) in cells {
+        sheet
+            .cells
+            .set(CellRef::new(row, col), Cell { value: gridcraft_core::Value::Number(value), formula: None, style: StyleId::DEFAULT, py: None });
+    }
+    sheet.validations = validations;
+    wb.sheets.push(Arc::new(sheet));
+    wb
+}
+
+fn one_range(kind: ValidationKind, op: CfOperator, f1: &str, range: gridcraft_core::RangeRef) -> Validation {
+    Validation { ranges: vec![range], kind, op, f1: f1.into(), ..Validation::default() }
+}
+
+#[test]
+fn a_validation_survives_a_round_trip_through_the_writer() {
+    use gridcraft_core::RangeRef;
+    let mut list = one_range(ValidationKind::List, CfOperator::Between, "\"yes,no\"", RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1)));
+    list.error_message = "Only yes or no".into();
+    list.error_style = ErrorStyle::Information;
+    list.input_title = "Pick".into();
+    list.input_message = "Choose one".into();
+    list.show_input = true;
+    let between = Validation {
+        f2: Some("100".into()),
+        allow_blank: true,
+        ..one_range(ValidationKind::Whole, CfOperator::NotBetween, "1", RangeRef::new(CellRef::new(3, 2), CellRef::new(4, 2)))
+    };
+    // Kept apart from the list (A1:B2) so that its base cell is not covered by another validation.
+    let custom = one_range(ValidationKind::Custom, CfOperator::Between, "ISNUMBER(A1)", RangeRef::new(CellRef::new(1, 3), CellRef::new(3, 3)));
+    let wb = workbook(vec![list, between, custom], &[(0, 0, 1.0), (4, 2, 7.0)]);
+    let bytes = write_ods(&wb).expect("the workbook is written");
+    let (back, _) = read_ods(&bytes).expect("the written file reads back");
+    let found = &back.sheets[0].validations;
+    assert_eq!(found.len(), 3, "each validation is read back");
+
+    let list = found.iter().find(|v| v.kind == ValidationKind::List).expect("the list");
+    assert_eq!(list.f1, "\"yes,no\"");
+    assert_eq!(list.ranges, vec![RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1))]);
+    assert_eq!((list.input_title.as_str(), list.input_message.as_str(), list.show_input), ("Pick", "Choose one", true));
+    assert_eq!((list.error_message.as_str(), list.error_style), ("Only yes or no", ErrorStyle::Information));
+
+    let whole = found.iter().find(|v| v.kind == ValidationKind::Whole).expect("the whole number");
+    assert_eq!((whole.op, whole.f1.as_str(), whole.f2.as_deref(), whole.allow_blank), (CfOperator::NotBetween, "1", Some("100"), true));
+    assert_eq!(whole.ranges, vec![RangeRef::new(CellRef::new(3, 2), CellRef::new(4, 2))]);
+
+    let custom = found.iter().find(|v| v.kind == ValidationKind::Custom).expect("the custom formula");
+    assert_eq!(custom.f1, "ISNUMBER(A1)", "a formula relative to its range comes back relative to the same cell");
+    assert_eq!(custom.ranges, vec![RangeRef::new(CellRef::new(1, 3), CellRef::new(3, 3))]);
+}
+
+#[test]
+fn a_list_range_survives_a_round_trip_as_its_source() {
+    use gridcraft_core::RangeRef;
+    let range = one_range(ValidationKind::List, CfOperator::Between, "=$A$1:$A$3", RangeRef::new(CellRef::new(1, 2), CellRef::new(2, 2)));
+    let wb = workbook(vec![range], &[]);
+    let (back, _) = read_ods(&write_ods(&wb).unwrap()).unwrap();
+    let v = &back.sheets[0].validations[0];
+    assert_eq!(v.f1.replace('$', ""), "=A1:A3");
+    assert_eq!(v.ranges, vec![RangeRef::new(CellRef::new(1, 2), CellRef::new(2, 2))]);
+}
+
+#[test]
+fn a_validation_past_the_blank_cell_limit_keeps_its_content_cells_and_says_so() {
+    use gridcraft_core::RangeRef;
+    // A rule over a whole column with one cell far below the blank limit: the blanks above it are
+    // written up to the limit, and the content cell is named as well.
+    let rule = one_range(ValidationKind::Whole, CfOperator::Greater, "0", RangeRef::new(CellRef::new(0, 0), CellRef::new(1_048_575, 0)));
+    let mut wb = workbook(vec![rule], &[(500_000, 0, 5.0)]);
+    let _ = &mut wb;
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+    assert!(warnings.iter().any(|w| w.contains("validated blank cells past the save's limit")), "got: {warnings:?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    let covered = |at: CellRef| back.sheets[0].validations.iter().any(|v| v.ranges.iter().any(|r| r.contains(at)));
+    assert!(covered(CellRef::new(500_000, 0)), "the content cell keeps its validation");
+    assert!(covered(CellRef::new(0, 0)), "the blanks up to the limit are written");
+    assert!(!covered(CellRef::new(200_000, 0)), "the blanks past the limit are not");
+}
+
+#[test]
+fn a_validation_with_no_spelling_is_left_out_and_reported() {
+    use gridcraft_core::RangeRef;
+    let bad = one_range(ValidationKind::Custom, CfOperator::Between, "SUM(", RangeRef::new(CellRef::new(0, 0), CellRef::new(0, 0)));
+    let wb = workbook(vec![bad], &[(0, 0, 1.0)]);
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+    assert!(warnings.iter().any(|w| w.contains("data validations")), "got: {warnings:?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    assert!(back.sheets[0].validations.is_empty());
+}
+
+#[test]
+fn a_validation_whose_base_cell_another_one_covers_is_left_out_and_reported() {
+    use gridcraft_core::RangeRef;
+    // The list covers A1:B2, so B2, the base of the custom rule, is not free for it.
+    let list = one_range(ValidationKind::List, CfOperator::Between, "\"yes,no\"", RangeRef::new(CellRef::new(0, 0), CellRef::new(1, 1)));
+    let custom = one_range(ValidationKind::Custom, CfOperator::Between, "ISNUMBER(A1)", RangeRef::new(CellRef::new(1, 1), CellRef::new(3, 1)));
+    let wb = workbook(vec![list, custom], &[(0, 0, 1.0)]);
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
+    assert!(warnings.iter().any(|w| w.contains("top-left cell")), "got: {warnings:?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    assert_eq!(back.sheets[0].validations.len(), 1, "only the list is written");
+    assert_eq!(back.sheets[0].validations[0].kind, ValidationKind::List);
 }

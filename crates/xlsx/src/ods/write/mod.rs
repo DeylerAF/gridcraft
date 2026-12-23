@@ -11,8 +11,9 @@ mod formula;
 mod numfmt;
 mod styles;
 mod text;
+mod validation;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::{CellRef, Value};
@@ -32,6 +33,10 @@ pub(super) struct Ctx<'a> {
     text: &'a dyn Fn(&Sheet, CellRef) -> String,
     autos: styles::Autos,
     losses: Losses,
+    /// The validations written, as (sheet index, validation index).
+    validations_written: BTreeSet<(usize, usize)>,
+    /// The validation name of each position of the sheet being written that carries one.
+    cell_validation: BTreeMap<CellRef, String>,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -58,12 +63,21 @@ pub fn write_ods(wb: &Workbook) -> Result<Vec<u8>, IoError> {
 /// The workbook as the bytes of an `.ods` file, with the text of each cell taken from `text`
 /// (the program's display), and the warnings naming what the file does not hold.
 pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String) -> Result<(Vec<u8>, Vec<String>), IoError> {
-    let mut ctx = Ctx { wb, text, autos: styles::Autos::default(), losses: Losses::default() };
-    let mut body = content::named_expressions(&mut ctx, wb, |n| n.scope.is_none());
+    let mut ctx = Ctx {
+        wb,
+        text,
+        autos: styles::Autos::default(),
+        losses: Losses::default(),
+        validations_written: BTreeSet::new(),
+        cell_validation: BTreeMap::new(),
+    };
+    // The validations come before the sheets and the workbook's names after them, as ODS orders them.
+    let mut body = validation::block(&mut ctx, wb);
     for (index, sheet) in wb.sheets.iter().enumerate() {
         content::sheet_losses(sheet, &mut ctx.losses);
         body.push_str(&content::table(&mut ctx, index, sheet));
     }
+    body.push_str(&content::named_expressions(&mut ctx, wb, |n| n.scope.is_none()));
     let mut pkg = craft_odf::PackageWriter::new(MIME);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
     pkg.file("styles.xml", "text/xml", styles_xml().as_bytes());
