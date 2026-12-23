@@ -853,7 +853,11 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
         let Some(to) = RangeRef::top_left(&runs) else { continue };
         let mut rule = cf.rule.clone();
         for f in rule.relative_formulas_mut() {
-            *f = super::super::data::move_rule_formula(f, from, to);
+            *f = if plan.transpose {
+                super::super::data::transpose_rule_formula(f, from, to)
+            } else {
+                super::super::data::move_rule_formula(f, from, to)
+            };
         }
         copies.push(gridcraft_model::CondFormat { ranges: runs, rule, priority: cf.priority, stop_if_true: cf.stop_if_true });
     }

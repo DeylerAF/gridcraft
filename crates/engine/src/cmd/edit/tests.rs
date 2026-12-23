@@ -1411,6 +1411,16 @@ fn a_paste_to_another_sheet_copies_the_rule_and_moves_its_formula() {
 }
 
 #[test]
+fn a_transposed_copy_of_a_rule_turns_its_relative_references() {
+    // A2 is one row below A1, so once transposed it is one column right of C1: the copy reads D1.
+    let mut s = cf_book();
+    expression_rule(&mut s, "A1:A3", "=A2>2");
+    s.execute("edit.copy", json!({"range": "A1:A3"})).unwrap();
+    s.execute("edit.pasteSpecial", json!({"what": "all", "transpose": true, "at": "C1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 A1:A3 A2>2", "2 C1:E1 D1>2"]);
+}
+
+#[test]
 fn a_transposed_paste_of_a_rule_runs_down_the_rows() {
     let mut s = cf_book();
     expression_rule(&mut s, "A1:C1", "=A1>0");
@@ -1864,4 +1874,3 @@ fn leaving_a_sheet_keeps_its_selected_range_without_making_the_file_dirty() {
     s.execute("sheet.activate", json!({"sheet": 0})).unwrap();
     assert_eq!(s.doc().unwrap().selection.ranges, vec![gridcraft_core::RangeRef::parse("B2:C3").unwrap()]);
 }
-
