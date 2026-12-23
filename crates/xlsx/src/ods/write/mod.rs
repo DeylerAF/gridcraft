@@ -53,6 +53,8 @@ pub(super) struct Ctx<'a> {
     z_order: Arc<objects::ZOrder>,
     /// The named cell styles of the conditional formats, written into `styles.xml`.
     cond_styles: conditional::CondStyles,
+    /// The rules and ranges of the conditional formats written so far, against the file's budget.
+    cond_room: crate::ods::conditional::Room,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -91,6 +93,7 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         parts: objects::Parts::default(),
         z_order: Arc::default(),
         cond_styles: conditional::CondStyles::default(),
+        cond_room: crate::ods::conditional::Room::default(),
     };
     // The validations come before the sheets and the workbook's names after them, as ODS orders them.
     let mut body = validation::block(&mut ctx, wb);

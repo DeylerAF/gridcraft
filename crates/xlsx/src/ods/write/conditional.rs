@@ -17,6 +17,7 @@ use super::Ctx;
 use super::Losses;
 use super::styles::{align_h, alignment, borders, fill_props};
 use super::validation::{body, sheet_ref};
+use crate::ods::conditional::MAX_RANGES;
 
 /// The named cell styles of the conditional formats, in the order written.
 #[derive(Default)]
@@ -106,13 +107,27 @@ fn block_xml(ctx: &mut Ctx, block: &[&CondFormat], sref: &str) -> String {
         return String::new();
     };
     let at = |cell: CellRef| format!("{sref}.{}", cell.a1());
-    let targets: Vec<String> = first.ranges.iter().map(|r| format!("{}:{}", at(r.start), at(r.end))).collect();
+    // A format keeps the ranges the reader keeps; the rest are named, and so are the formats past the
+    // file's room for rules and ranges, which the reader would leave out.
+    if first.ranges.len() > MAX_RANGES {
+        ctx.losses.features.insert("ranges of a conditional format past the limit of a format");
+    }
+    let kept = first.ranges.len().min(MAX_RANGES);
+    let targets: Vec<String> = first.ranges.iter().take(MAX_RANGES).map(|r| format!("{}:{}", at(r.start), at(r.end))).collect();
     if block.last().is_some_and(|last| last.stop_if_true) {
         ctx.losses.features.insert("stop-if-true rules");
     }
     let mut children = String::new();
     for format in block {
-        children.push_str(&child_xml(ctx, format, base, &at));
+        let xml = child_xml(ctx, format, base, &at);
+        if xml.is_empty() {
+            continue;
+        }
+        if ctx.cond_room.take(kept) {
+            children.push_str(&xml);
+        } else {
+            ctx.losses.features.insert("conditional formats past the file's limit of rules or ranges");
+        }
     }
     if children.is_empty() {
         return String::new();

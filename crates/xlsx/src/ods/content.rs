@@ -264,6 +264,7 @@ impl<'a> Reader<'a> {
                         self.sheets,
                         &self.styles,
                         &mut self.counts.unread_conditional,
+                        &mut self.counts.unread_conditional_ranges,
                     )?;
                 }
                 Ok(())
@@ -656,6 +657,13 @@ impl Reader<'_> {
         }
         if c.unread_conditional > 0 {
             self.report.warn(format!("{} conditional formats, or parts of them, were not read.", c.unread_conditional));
+        }
+        if c.unread_conditional_ranges > 0 {
+            self.report.warn(format!(
+                "{} ranges of conditional formats were not read: GridCraft reads at most {} ranges of one format, and each must be a cell range.",
+                c.unread_conditional_ranges,
+                conditional::MAX_RANGES
+            ));
         }
         if c.unread_sparklines > 0 {
             self.report.warn(format!(

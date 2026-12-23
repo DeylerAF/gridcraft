@@ -29,6 +29,8 @@ pub(super) struct Counts {
     pub(super) unread_blocks: u64,
     /// Conditional formats, or a part of one, that are not read.
     pub(super) unread_conditional: u64,
+    /// Ranges of conditional formats not read: past the limit of one format, or not a cell range.
+    pub(super) unread_conditional_ranges: u64,
     /// Row or column sizes past the line limit, not kept.
     pub(super) lines_left_out: bool,
     /// Hyperlinks not kept: a second link in a cell, or a location GridCraft cannot read.

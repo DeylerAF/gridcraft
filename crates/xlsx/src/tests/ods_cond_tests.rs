@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use gridcraft_core::RangeRef;
+use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::style::DxfStated;
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, Fill, Font, HAlign, Sheet, Style, Underline,
@@ -292,7 +292,34 @@ fn many_ranges_keep_their_first_1024_and_count_the_rest() {
     let (formats, warnings) = read(&package(&many_ranges(300_000), ""));
     assert_eq!(formats.len(), 1);
     assert_eq!(formats[0].ranges.len(), 1024);
-    assert!(warnings.iter().any(|w| w.contains("298976 conditional formats")), "{warnings:#?}");
+    // The count is of ranges, and the warning names the limit they passed.
+    assert!(warnings.iter().any(|w| w.contains("298976 ranges") && w.contains("1024")), "{warnings:#?}");
+}
+
+#[test]
+fn ranges_past_the_1024_one_format_keeps_are_named_when_saved() {
+    let ranges: Vec<RangeRef> = (0..1025u32).map(|row| RangeRef::new(CellRef::new(row, 0), CellRef::new(row, 0))).collect();
+    let format = CondFormat { ranges, rule: CfRule::Errors { style: Box::new(red()) }, priority: 1, stop_if_true: false };
+    let (bytes, line) = write_with_losses(vec![format]);
+    assert!(line.contains("ranges of a conditional format past the limit"), "{line}");
+    let (back, warnings) = read(&bytes);
+    assert_eq!(back.len(), 1, "{back:#?}");
+    assert_eq!(back[0].ranges.len(), 1024, "the first 1024 ranges are written and read");
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+}
+
+#[test]
+fn a_file_past_its_range_budget_names_the_formats_left_out_when_saved() {
+    // 1,000,000 ranges in a file and 1,024 to a format: 976 formats fit, and the rest are named.
+    let ranges: Vec<RangeRef> = (0..1024u32).map(|row| RangeRef::new(CellRef::new(row, 0), CellRef::new(row, 0))).collect();
+    let formats: Vec<CondFormat> = (1..=1000u32)
+        .map(|priority| CondFormat { ranges: ranges.clone(), rule: CfRule::Errors { style: Box::new(red()) }, priority, stop_if_true: false })
+        .collect();
+    let (bytes, line) = write_with_losses(formats);
+    assert!(line.contains("past the file's limit"), "{line}");
+    let (back, warnings) = read(&bytes);
+    assert_eq!(back.len(), 976, "the formats the file's budget holds are written and read");
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
 }
 
 #[test]

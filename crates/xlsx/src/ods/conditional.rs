@@ -22,8 +22,9 @@ use crate::IoError;
 pub(super) const MAX_RULES: usize = 100_000;
 /// The most ranges all the rules of one file may name together; the rest are counted and not read.
 pub(super) const MAX_RANGE_ENTRIES: usize = 1_000_000;
-/// The most ranges one `calcext:target-range-address` may name; the rest are counted and not read.
-const MAX_RANGES: usize = 1_024;
+/// The most ranges one `calcext:target-range-address` may name; the rest are counted and not read. The
+/// writer keeps the same number, so a save names the ranges it leaves out.
+pub(super) const MAX_RANGES: usize = 1_024;
 
 /// What is left of one file's room for conditional formats.
 #[derive(Default)]
@@ -34,7 +35,7 @@ pub(super) struct Room {
 
 impl Room {
     /// Takes room for one rule naming `ranges` ranges; `false` when the file has no room left.
-    fn take(&mut self, ranges: usize) -> bool {
+    pub(super) fn take(&mut self, ranges: usize) -> bool {
         if self.rules >= MAX_RULES || ranges > MAX_RANGE_ENTRIES.saturating_sub(self.ranges) {
             return false;
         }
@@ -45,7 +46,7 @@ impl Room {
 }
 
 /// Reads the formats of one `calcext:conditional-formats` element into `out`. A format or a part of
-/// one that cannot be read is counted in `unread`.
+/// one that cannot be read is counted in `unread`, and a range that is not read in `unread_ranges`.
 pub(super) fn read_block(
     el: &El,
     out: &mut Vec<CondFormat>,
@@ -53,10 +54,11 @@ pub(super) fn read_block(
     sheets: &SheetMap,
     styles: &CellStyles,
     unread: &mut u64,
+    unread_ranges: &mut u64,
 ) -> Result<(), IoError> {
     for child in el.elements() {
         match child.name.as_str() {
-            "calcext:conditional-format" => read_format(child, out, room, sheets, styles, unread)?,
+            "calcext:conditional-format" => read_format(child, out, room, sheets, styles, unread, unread_ranges)?,
             _ => *unread += 1,
         }
     }
@@ -64,7 +66,15 @@ pub(super) fn read_block(
 }
 
 /// One `calcext:conditional-format`: its ranges and the rules its children state.
-fn read_format(el: &El, out: &mut Vec<CondFormat>, room: &mut Room, sheets: &SheetMap, styles: &CellStyles, unread: &mut u64) -> Result<(), IoError> {
+fn read_format(
+    el: &El,
+    out: &mut Vec<CondFormat>,
+    room: &mut Room,
+    sheets: &SheetMap,
+    styles: &CellStyles,
+    unread: &mut u64,
+    unread_ranges: &mut u64,
+) -> Result<(), IoError> {
     let (ranges, left) = match attr(el, "calcext:target-range-address")? {
         Some(text) => target_ranges(text),
         None => (Vec::new(), 0),
@@ -73,7 +83,7 @@ fn read_format(el: &El, out: &mut Vec<CondFormat>, room: &mut Room, sheets: &She
         *unread += 1;
         return Ok(());
     };
-    *unread += left;
+    *unread_ranges += left;
     let mut parts: Vec<(CfRule, bool)> = Vec::new();
     for child in el.elements() {
         let part = match child.name.as_str() {
