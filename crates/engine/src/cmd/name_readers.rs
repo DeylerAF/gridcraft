@@ -109,7 +109,8 @@ pub(crate) fn recalc_after_rewrite(calc: &mut Calc, wb: &mut Workbook, rewrite: 
     // As a commit does after its calculation: a slider or spin button linked to a recalculated
     // cell moves with it.
     if evaluated {
-        super::controls::sync_linked_values(wb);
+        // The commit that asked for the change syncs the cells it emptied; a name rewrite empties none.
+        super::controls::sync_linked_values(wb, &[]);
     }
     evaluated
 }

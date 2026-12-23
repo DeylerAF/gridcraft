@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use gridcraft_calc::Key;
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{CheckState, ControlKind, FormControl, ListSelection, Sheet, Workbook};
 
@@ -133,11 +134,14 @@ pub fn group_of(sh: &Sheet, id: u32) -> Vec<u32> {
         .unwrap_or_default()
 }
 
-/// The value of the cell a control's link names (an empty cell is `Empty`). `None` without a link
-/// or with one that names no cell of an existing sheet.
-pub fn linked_value(wb: &Workbook, host: usize, c: &FormControl) -> Option<Value> {
+/// The value the cell a control's link names holds, if the control takes it. `None` without a link
+/// or with one that names no cell of an existing sheet. An empty cell is no value yet, so it moves
+/// nothing: a control loaded from a file keeps its state until its cell is set. A cell that the
+/// command in `edited` emptied reads as cleared (Empty), as it did before.
+fn held_value(wb: &Workbook, host: usize, c: &FormControl, edited: &[Key]) -> Option<Value> {
     let (si, cell) = link_target(wb, host, c.link.as_deref()?)?;
-    Some(wb.sheet(si).and_then(|sh| sh.cell(cell)).map_or(Value::Empty, |x| x.value.clone()))
+    let v = wb.sheet(si).and_then(|sh| sh.cell(cell)).map_or(Value::Empty, |x| x.value.clone());
+    (!matches!(v, Value::Empty) || edited.contains(&(si, cell))).then_some(v)
 }
 
 /// The state a check box's linked value gives: TRUE checked, #N/A mixed, anything else unchecked.
@@ -149,9 +153,11 @@ fn state_of_value(v: &Value) -> CheckState {
     }
 }
 
-/// The position (1-based, within `len`) a number names, if it is a whole number in range.
-fn position_of(n: f64, len: u64) -> Option<u64> {
-    (n.fract() == 0.0 && n >= 1.0 && n <= len as f64).then_some(n as u64)
+/// The position (1-based, within `len`) a number names, if it is a whole number in range. The
+/// largest position is [`super::MAX_POSITION`], as a control's value takes no more.
+fn position_of(n: f64, len: u64) -> Option<u32> {
+    let len = len.min(u64::from(super::MAX_POSITION));
+    (n.fract() == 0.0 && n >= 1.0 && n <= len as f64).then_some(n as u32)
 }
 
 /// A change a linked cell makes to a control: a new value (sliders, spin buttons, single-choice
@@ -164,13 +170,13 @@ pub enum Change {
 
 /// The changes the linked cells of sheet `si` make to its controls. A control changes only when
 /// its cell says something else than it holds.
-pub fn linked_changes(wb: &Workbook, si: usize) -> Vec<Change> {
+pub fn linked_changes(wb: &Workbook, si: usize, edited: &[Key]) -> Vec<Change> {
     let Some(sh) = wb.sheet(si) else { return Vec::new() };
     let mut out = Vec::new();
     for (i, c) in sh.controls.iter().enumerate() {
         match c.kind {
             ControlKind::Slider | ControlKind::Spin => {
-                if let Some(n) = linked_value(wb, si, c).and_then(|v| v.as_f64()) {
+                if let Some(n) = held_value(wb, si, c, edited).and_then(|v| v.as_f64()) {
                     let v = c.snap(n);
                     if v != c.value {
                         out.push(Change::Value(i, v));
@@ -178,7 +184,7 @@ pub fn linked_changes(wb: &Workbook, si: usize) -> Vec<Change> {
                 }
             }
             ControlKind::CheckBox => {
-                if let Some(v) = linked_value(wb, si, c) {
+                if let Some(v) = held_value(wb, si, c, edited) {
                     let st = state_of_value(&v);
                     if st != c.state {
                         out.push(Change::State(i, st));
@@ -186,9 +192,9 @@ pub fn linked_changes(wb: &Workbook, si: usize) -> Vec<Change> {
                 }
             }
             ControlKind::DropDown | ControlKind::ListBox if c.selection == ListSelection::Single => {
-                let Some(v) = linked_value(wb, si, c) else { continue };
+                let Some(v) = held_value(wb, si, c, edited) else { continue };
                 let count = item_count(wb, si, c);
-                let pos = v.as_f64().and_then(|n| position_of(n, count)).map_or(0, |p| p as u32);
+                let pos = v.as_f64().and_then(|n| position_of(n, count)).unwrap_or(0);
                 if pos != c.value {
                     out.push(Change::Value(i, pos));
                 }
@@ -200,7 +206,7 @@ pub fn linked_changes(wb: &Workbook, si: usize) -> Vec<Change> {
     for g in option_groups(sh) {
         let members: Vec<&FormControl> = g.iter().filter_map(|&i| sh.controls.get(i)).collect();
         let Some(owner) = members.iter().find(|m| m.link.is_some()) else { continue };
-        let Some(v) = linked_value(wb, si, owner) else { continue };
+        let Some(v) = held_value(wb, si, owner, edited) else { continue };
         let chosen = v.as_f64().and_then(|n| position_of(n, g.len() as u64)).map(|p| p as usize - 1);
         for (k, &i) in g.iter().enumerate() {
             let want = if chosen == Some(k) { CheckState::Checked } else { CheckState::Unchecked };
@@ -213,13 +219,14 @@ pub fn linked_changes(wb: &Workbook, si: usize) -> Vec<Change> {
 }
 
 /// After an edit: each control takes what its linked cell holds (see [`linked_changes`]), so
-/// editing the cell moves the control. Sheets without linked controls are left untouched.
-pub(crate) fn sync_linked_values(wb: &mut Workbook) {
+/// editing the cell moves the control. `edited` are the cells the command changed. Sheets without
+/// linked controls are left untouched.
+pub(crate) fn sync_linked_values(wb: &mut Workbook, edited: &[Key]) {
     for si in 0..wb.sheets.len() {
         if !wb.sheet(si).is_some_and(|sh| sh.controls.iter().any(|c| c.link.is_some())) {
             continue;
         }
-        let changes = linked_changes(wb, si);
+        let changes = linked_changes(wb, si, edited);
         if changes.is_empty() {
             continue;
         }

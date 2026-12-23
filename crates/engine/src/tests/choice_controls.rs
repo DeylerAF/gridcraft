@@ -1,6 +1,9 @@
 //! The choice controls: check boxes, option buttons, drop-downs, list boxes, group boxes and labels.
 
+use std::sync::Arc;
+
 use gridcraft_core::{CellError, CellRef, Value};
+use gridcraft_model::{CheckState, FormControl};
 use serde_json::{Value as Json, json};
 
 use super::s;
@@ -270,4 +273,77 @@ fn choice_controls_follow_their_cells_and_sheets_like_the_others() {
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(s.doc().unwrap().wb.sheet(0).unwrap().controls.len(), before);
     assert_eq!(cell_of(&s, 0, check), "H12");
+}
+
+/// Sets control `id` on the active sheet the way a file loads it: its state or position changes
+/// and its linked cell does not.
+fn load_state(s: &mut Session, id: u64, f: impl FnOnce(&mut FormControl)) {
+    let d = s.doc_mut().unwrap();
+    let wb = Arc::make_mut(&mut d.wb);
+    let si = wb.active_sheet();
+    let c = wb.sheet_mut(si).unwrap().controls.iter_mut().find(|c| u64::from(c.id) == id).unwrap();
+    f(c);
+}
+
+#[test]
+fn option_buttons_with_different_links_share_the_groups_first_link() {
+    let mut s = s();
+    s.execute("insert.groupBox", json!({"at": "A1", "width": 240.0, "height": 120.0, "text": "Size"})).unwrap();
+    let small = id(&s
+        .execute("insert.optionButton", json!({"at": "A1", "dx": 10.0, "dy": 10.0, "width": 100.0, "height": 18.0, "text": "Small", "link": "$B$1"}))
+        .unwrap());
+    let large = id(&s
+        .execute("insert.optionButton", json!({"at": "A1", "dx": 10.0, "dy": 40.0, "width": 100.0, "height": 18.0, "text": "Large", "link": "$C$1"}))
+        .unwrap());
+    let states = |s: &mut Session| (entry(s, small)["value"].clone(), entry(s, large)["value"].clone());
+    s.execute("control.setValue", json!({"id": large, "value": true})).unwrap();
+    // The group's cell is its first link, B1, so Large writes position 2 there and C1 stays empty;
+    // Large is checked at once, as the cell says.
+    assert_eq!(at(&s, "B1"), Value::Number(2.0));
+    assert_eq!(at(&s, "C1"), Value::Empty);
+    assert_eq!(states(&mut s), (json!(false), json!(true)));
+    s.execute("cell.set", json!({"cell": "B1", "input": "1"})).unwrap();
+    assert_eq!(states(&mut s), (json!(true), json!(false)));
+}
+
+#[test]
+fn a_control_whose_linked_cell_is_empty_keeps_its_state_through_an_unrelated_edit() {
+    let mut s = s();
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1"})).unwrap());
+    let d = id(&s.execute("insert.dropDownControl", json!({"at": "E2", "source": "$A$1:$A$3", "link": "$C$1"})).unwrap());
+    fruit(&mut s);
+    // The state a file brings in: checked and at position 2, with both linked cells empty.
+    load_state(&mut s, c, |c| c.state = CheckState::Checked);
+    load_state(&mut s, d, |c| c.value = 2);
+    assert_eq!((entry(&mut s, c)["value"].clone(), entry(&mut s, d)["value"].clone()), (json!(true), json!(2)));
+    s.execute("cell.set", json!({"cell": "Z9", "input": "1"})).unwrap();
+    assert_eq!((entry(&mut s, c)["value"].clone(), entry(&mut s, d)["value"].clone()), (json!(true), json!(2)));
+    assert_eq!((at(&s, "B1"), at(&s, "C1")), (Value::Empty, Value::Empty));
+    // Setting the cell moves the control as before.
+    s.execute("cell.set", json!({"cell": "C1", "input": "3"})).unwrap();
+    assert_eq!(entry(&mut s, d)["value"], json!(3));
+}
+
+#[test]
+fn clearing_a_linked_cell_clears_its_control() {
+    let mut s = s();
+    fruit(&mut s);
+    let c = id(&s.execute("insert.checkBoxControl", json!({"at": "D2", "link": "$B$1", "value": true})).unwrap());
+    let d = id(&s.execute("insert.dropDownControl", json!({"at": "E2", "source": "$A$1:$A$3", "link": "$C$1", "value": 2})).unwrap());
+    assert_eq!((entry(&mut s, c)["value"].clone(), entry(&mut s, d)["value"].clone()), (json!(true), json!(2)));
+    // Deleting the content the person edited clears the control, as Excel's blank cell does.
+    s.execute("cell.set", json!({"cell": "B1", "input": ""})).unwrap();
+    s.execute("cell.set", json!({"cell": "C1", "input": ""})).unwrap();
+    assert_eq!((entry(&mut s, c)["value"].clone(), entry(&mut s, d)["value"].clone()), (json!(false), json!(0)));
+}
+
+#[test]
+fn a_linked_position_past_the_control_range_is_no_choice() {
+    let mut s = s();
+    let big = id(&s.execute("insert.dropDownControl", json!({"at": "H2", "source": "$A$1:$XFD$1048576", "link": "$B$1"})).unwrap());
+    // 2^32 + 1 is more than a control's value takes: it reads as no choice, not as item 1.
+    s.execute("cell.set", json!({"cell": "B1", "input": "4294967297"})).unwrap();
+    assert_eq!(entry(&mut s, big)["value"], json!(0));
+    s.execute("cell.set", json!({"cell": "B1", "input": "1048576"})).unwrap();
+    assert_eq!(entry(&mut s, big)["value"], json!(1_048_576));
 }

@@ -473,7 +473,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
     if structural || recalc_all {
         d.calc.recalc_all(&mut wb);
     } else {
-        let mut seeds = changed;
+        let mut seeds = changed.clone();
         if rebuild_deps {
             d.calc.rebuild(&wb);
             // See `Ctx::grown`: in manual mode only the edited cells are calculated.
@@ -493,7 +493,7 @@ pub(crate) fn commit<R>(d: &mut DocState, f: impl FnOnce(&mut Ctx) -> Result<R>)
         // above read before the filter moved.
         d.calc.recalc_all(&mut wb);
     }
-    controls::sync_linked_values(&mut wb);
+    controls::sync_linked_values(&mut wb, &changed);
     if let Some(t0) = t0 {
         eprintln!("commit: + recalc {:?}", since(t0));
     }

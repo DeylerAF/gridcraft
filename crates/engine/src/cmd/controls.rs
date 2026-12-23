@@ -686,7 +686,8 @@ fn write_state(s: &mut Session, host: usize, link: Option<&str>, st: CheckState)
 
 /// Chooses option button `id` of `sheet`: it is checked, the others of its group are cleared, and
 /// the cell the group shares takes its position in the group (creation order, from 1). The shared
-/// cell is the chosen button's own link, else its group's first link.
+/// cell is the group's first link in creation order, the one [`choices::linked_changes`] reads, so
+/// a button's own link is never written apart from its group's.
 fn choose_option(s: &mut Session, sheet: usize, id: u32) -> Result<()> {
     let (members, pos, link) = {
         let d = s.doc()?;
@@ -697,7 +698,7 @@ fn choose_option(s: &mut Session, sheet: usize, id: u32) -> Result<()> {
         }
         let link_of = |m: u32| sh.controls.iter().find(|c| c.id == m).and_then(|c| c.link.clone());
         let pos = members.iter().position(|&m| m == id).unwrap_or(0);
-        let link = link_of(id).or_else(|| members.iter().find_map(|&m| link_of(m)));
+        let link = members.iter().find_map(|&m| link_of(m));
         (members, pos, link)
     };
     edit(s, |cx| {
