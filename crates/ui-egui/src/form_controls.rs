@@ -8,7 +8,7 @@
 
 use egui::epaint::PathShape;
 use egui::{Painter, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
-use gridcraft_engine::model::{ControlKind, FormControl, ObjKind, ObjRef, Sheet};
+use gridcraft_engine::model::{CheckState, ControlKind, FormControl, ObjKind, ObjRef, Sheet};
 use serde_json::json;
 
 use crate::SheetApp;
@@ -97,27 +97,29 @@ pub fn inner(geo: &Geo, r: Rect, p: Pos2) -> Pos2 {
     if geo.rtl { pos2(r.left() + r.right() - p.x, p.y) } else { p }
 }
 
-/// The part of control `c` (drawn in `r`) under `p`.
+/// The part of control `c` (drawn in `r`) under `p`. A check box or option button is one part, as a
+/// button is; a drop-down, a list box, a group box and a label have no part to press.
 pub fn part_at(r: Rect, c: &FormControl, z: f32, p: Pos2) -> Option<Part> {
     if !r.contains(p) {
         return None;
     }
-    Some(match c.kind {
-        ControlKind::Button => Part::Button,
+    match c.kind {
+        ControlKind::Button | ControlKind::CheckBox | ControlKind::OptionButton => Some(Part::Button),
         ControlKind::Spin => {
             let (up, _) = spin_parts(r);
-            if up.contains(p) { Part::Up } else { Part::Down }
+            Some(if up.contains(p) { Part::Up } else { Part::Down })
         }
         ControlKind::Slider => {
             let (_, thumb) = slider_parts(r, c, z);
-            if thumb.expand(2.0).contains(p) {
+            Some(if thumb.expand(2.0).contains(p) {
                 Part::Thumb
             } else {
                 let before = if c.horizontal { p.x < thumb.center().x } else { p.y < thumb.center().y };
                 if before { Part::TrackBefore } else { Part::TrackAfter }
-            }
+            })
         }
-    })
+        ControlKind::DropDown | ControlKind::ListBox | ControlKind::GroupBox | ControlKind::Label => None,
+    }
 }
 
 /// The value a thumb dragged to `p` stands for (`grab`: the offset from the thumb's centre where
@@ -195,6 +197,54 @@ pub fn paint(p: &Painter, r: Rect, c: &FormControl, z: f32, look: Look) {
                 clip.add(PathShape::convex_polygon(tri, t.sheet_control_text, Stroke::NONE));
             }
         }
+        ControlKind::CheckBox | ControlKind::OptionButton => {
+            let side = (r.height() - 2.0 * z).clamp(4.0 * z, 14.0 * z);
+            let square = Rect::from_min_size(pos2(r.left(), r.center().y - side / 2.0), vec2(side, side));
+            let round = c.kind == ControlKind::OptionButton;
+            let fill = bg(Part::Button);
+            if round {
+                clip.circle_filled(square.center(), side / 2.0, fill);
+                clip.circle_stroke(square.center(), side / 2.0, border);
+            } else {
+                clip.rect_filled(square, 2.0 * z, fill);
+                clip.rect_stroke(square, 2.0 * z, border, StrokeKind::Inside);
+            }
+            let inner = square.shrink(side * 0.28);
+            match (c.state, round) {
+                (CheckState::Unchecked, _) => {}
+                (CheckState::Checked, true) => {
+                    clip.circle_filled(square.center(), side * 0.22, t.sheet_control_text);
+                }
+                (CheckState::Checked, false) => {
+                    clip.rect_filled(inner, 1.0 * z, t.sheet_control_text);
+                }
+                (CheckState::Mixed, _) => {
+                    clip.rect_filled(Rect::from_center_size(inner.center(), vec2(inner.width(), 2.0 * z)), 0.0, t.sheet_control_text);
+                }
+            }
+            let g = clip.layout(c.text.clone(), theme::ui_font(12.0 * z), t.sheet_control_text, (r.width() - side - 6.0 * z).max(1.0));
+            clip.galley(pos2(square.right() + 4.0 * z, r.center().y - g.size().y / 2.0), g, t.sheet_control_text);
+        }
+        ControlKind::DropDown | ControlKind::ListBox => {
+            clip.rect_filled(r, 2.0 * z, t.sheet_control_bg);
+            clip.rect_stroke(r, 2.0 * z, border, StrokeKind::Inside);
+            if c.kind == ControlKind::DropDown {
+                let m = pos2(r.right() - 9.0 * z, r.center().y);
+                let s = (r.height() * 0.25).max(2.0);
+                let arrow = vec![pos2(m.x - s, m.y - s * 0.5), pos2(m.x + s, m.y - s * 0.5), pos2(m.x, m.y + s * 0.5)];
+                clip.add(PathShape::convex_polygon(arrow, t.sheet_control_text, Stroke::NONE));
+            }
+        }
+        ControlKind::GroupBox => {
+            let frame = Rect::from_min_max(pos2(r.left(), r.top() + 7.0 * z), r.max);
+            clip.rect_stroke(frame, 2.0 * z, border, StrokeKind::Inside);
+            let g = clip.layout(c.text.clone(), theme::ui_font(11.0 * z), t.sheet_control_text, (r.width() - 12.0 * z).max(1.0));
+            clip.galley(pos2(r.left() + 6.0 * z, r.top()), g, t.sheet_control_text);
+        }
+        ControlKind::Label => {
+            let g = clip.layout(c.text.clone(), theme::ui_font(12.0 * z), t.sheet_control_text, r.width().max(1.0));
+            clip.galley(r.left_top(), g, t.sheet_control_text);
+        }
     }
     if look.focused {
         p.rect_stroke(r.expand(2.0), 3.0 * z, Stroke::new(2.0, t.sheet_focus), StrokeKind::Outside);
@@ -219,6 +269,12 @@ pub fn look(app: &SheetApp, geo: &Geo, c: &FormControl, r: Rect, hover: Option<P
 impl SheetApp {
     /// Sets a slider or spin button's value; inside a gesture, keeps it one undo step.
     fn control_set(&mut self, id: u32, value: f64) -> bool {
+        self.control_value(id, json!(value))
+    }
+
+    /// Sets a control's value through control.setValue: a number, or true, false or "mixed" for a
+    /// check box, or true for an option button.
+    fn control_value(&mut self, id: u32, value: serde_json::Value) -> bool {
         match self.session.run("control.setValue", json!({"id": id, "value": value})) {
             Ok(_) => {
                 if let Some(start) = self.grid.control.as_ref().map(|g| g.undo_start)
@@ -241,7 +297,7 @@ impl SheetApp {
     /// when `page` is set.
     pub fn control_nudge(&mut self, id: u32, steps: i64, page: bool) -> bool {
         let Some(c) = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| find(sh, id)).cloned() else { return false };
-        if c.kind == ControlKind::Button {
+        if !matches!(c.kind, ControlKind::Slider | ControlKind::Spin) {
             return false;
         }
         let by = if page && c.kind == ControlKind::Slider { c.page } else { c.step } as f64;
@@ -250,8 +306,19 @@ impl SheetApp {
 
     /// Runs a button's action. Questions (approve it, make room for a macro's output) become a
     /// prompt.
+    /// A click on a check box toggles it and on an option button chooses it; on a button it runs
+    /// the action.
     pub fn press_button(&mut self, id: u32) {
-        crate::control_ui::press(self, json!({"id": id}));
+        let kind = self.session.active().and_then(|d| d.wb.active()).and_then(|sh| find(sh, id)).map(|c| (c.kind, c.state));
+        match kind {
+            Some((ControlKind::CheckBox, state)) => {
+                self.control_value(id, json!(state != CheckState::Checked));
+            }
+            Some((ControlKind::OptionButton, _)) => {
+                self.control_value(id, json!(true));
+            }
+            _ => crate::control_ui::press(self, json!({"id": id})),
+        }
     }
 }
 
@@ -387,6 +454,12 @@ pub fn key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, repeat: bool) -> bool
             app.grid.focused_control = None;
             true
         }
+        (ControlKind::CheckBox | ControlKind::OptionButton, Key::Space) => {
+            if !repeat {
+                app.press_button(c.id);
+            }
+            true
+        }
         (ControlKind::Button, Key::Space | Key::Enter) => {
             if !repeat {
                 app.press_button(c.id);
@@ -403,8 +476,8 @@ pub fn key(app: &mut SheetApp, sh: &Sheet, key: egui::Key, repeat: bool) -> bool
         }
         (ControlKind::Spin, Key::PageUp) | (ControlKind::Slider, Key::PageDown) => app.control_nudge(c.id, 1, true),
         (ControlKind::Spin, Key::PageDown) | (ControlKind::Slider, Key::PageUp) => app.control_nudge(c.id, -1, true),
-        (_, Key::Home) => app.control_set(c.id, c.min as f64),
-        (_, Key::End) => app.control_set(c.id, c.max as f64),
+        (ControlKind::Slider | ControlKind::Spin, Key::Home) => app.control_set(c.id, c.min as f64),
+        (ControlKind::Slider | ControlKind::Spin, Key::End) => app.control_set(c.id, c.max as f64),
         _ => false,
     }
 }
