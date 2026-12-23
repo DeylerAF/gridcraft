@@ -77,19 +77,16 @@ pub(super) fn paste_object(s: &mut Session, p: &Json) -> Result<Json> {
     let file = kept.and_then(|k| k.objects.iter().find(|k| k.id == old)).map(|k| PreservedObject { id, ..k.clone() });
     let chart_file = kept.filter(|_| same).and_then(|k| k.charts.iter().find(|k| k.id == old)).map(|k| PreservedChart { id, ..k.clone() });
     let object = ObjRef::new(clip.object.kind, id);
-    match object.kind {
-        ObjKind::Slicer => {
-            let slicer = source.slicers.iter().find(|x| x.id == old).ok_or_else(gone)?;
-            let there = same
-                && match slicer.pivot {
-                    Some(pivot) => d.wb.sheets.iter().any(|sh| sh.pivots.iter().any(|x| x.id == pivot)),
-                    None => d.wb.table(&slicer.table).is_some(),
-                };
-            if !there {
-                return Err(EngineError::Other("A slicer only works in the workbook that has its table or PivotTable.".into()));
-            }
+    if object.kind == ObjKind::Slicer {
+        let slicer = source.slicers.iter().find(|x| x.id == old).ok_or_else(gone)?;
+        let there = same
+            && match slicer.pivot {
+                Some(pivot) => d.wb.sheets.iter().any(|sh| sh.pivots.iter().any(|x| x.id == pivot)),
+                None => d.wb.table(&slicer.table).is_some(),
+            };
+        if !there {
+            return Err(EngineError::Other("A slicer only works in the workbook that has its table or PivotTable.".into()));
         }
-        _ => {}
     }
     edit(s, |cx| {
         let sh = cx.sheet_mut(to)?;

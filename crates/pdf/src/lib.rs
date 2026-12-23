@@ -373,6 +373,59 @@ fn font_objects(slot: usize) -> u32 {
     }
 }
 
+/// Writes the objects of the standard fonts the pages use (an id of 0 is a font nobody uses) and gives their
+/// entries of a page's font resources.
+fn write_standard_fonts(out: &mut craft_pdf::classic::Writer, font_ids: &[u32; FONT_SLOTS]) -> Result<String, Error> {
+    let mut font_dict = String::new();
+    for (i, id) in font_ids.iter().enumerate() {
+        if *id != 0 {
+            let _ = write!(font_dict, "/F{} {} 0 R ", i + 1, id);
+            if i == CID_FONT {
+                let (cid_id, desc_id) = (id + 1, id + 2);
+                out.object(
+                    *id,
+                    &format!("<< /Type /Font /Subtype /Type0 /BaseFont /{CID_BASE_FONT} /Encoding /UniGB-UTF16-H /DescendantFonts [{cid_id} 0 R] >>"),
+                )?;
+                out.object(cid_id,
+                    &format!(
+                        "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{CID_BASE_FONT} /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor {desc_id} 0 R /DW {CID_WIDTH} >>"
+                    ),
+                )?;
+                out.object(desc_id,
+                    &format!(
+                        "<< /Type /FontDescriptor /FontName /{CID_BASE_FONT} /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
+                    ),
+                )?;
+                continue;
+            }
+            if let Some(face) = i.checked_sub(EXT_FONT).and_then(|f| Font::ALL.get(f)) {
+                write_ext_font(out, *id, *face)?;
+                continue;
+            }
+            let name = Font::ALL.get(i).copied().unwrap_or_default().base_name();
+            let enc = if name.starts_with("Symbol") { "" } else { " /Encoding /WinAnsiEncoding" };
+            out.object(*id, &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name}{enc} >>"))?;
+        }
+    }
+    Ok(font_dict)
+}
+
+/// The entries of a page's font resources for the registered faces it draws.
+fn face_resources(page: &Page, fonts: &embed::Fonts) -> String {
+    let mut out = String::new();
+    for entry in &page.face_entries {
+        if let Some(font) = fonts.faces.get(entry) {
+            let _ = write!(out, "/{} {font} 0 R ", embed::resource_key(*entry));
+        }
+    }
+    for (program, c) in &page.face_aliases {
+        if let Some(font) = fonts.aliases.get(&(*program, *c)) {
+            let _ = write!(out, "/{} {font} 0 R ", embed::alias_key(*program, *c));
+        }
+    }
+    out
+}
+
 /// Writes the Latin Extended-A resource of `face` as object `id`, with its font descriptor as
 /// `id + 1`.
 fn write_ext_font(out: &mut craft_pdf::classic::Writer, id: u32, face: Font) -> Result<(), Error> {
@@ -1104,7 +1157,7 @@ impl Page {
         if shaping == arabic::Shaping::Shaped {
             self.shaped_text(matrix_string(skewed), size, font, color, text, direction);
         } else {
-            self.standard_text(plain, skewed, size, font, color, text, direction);
+            self.standard_text([plain, skewed], size, font, color, text, direction);
         }
     }
 
@@ -1144,7 +1197,7 @@ impl Page {
     /// is the text matrix without synthetic italic and `skewed` the one with it. Only the runs that
     /// take the face's synthetic emphasis (see [`takes_synthetic`]) use `skewed` and stroke; the
     /// others are drawn in their standard font's own bold or oblique, once.
-    fn standard_text(&mut self, plain: [f32; 6], skewed: [f32; 6], size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
+    fn standard_text(&mut self, [plain, skewed]: [[f32; 6]; 2], size: f32, font: Font, color: Rgb, text: &str, direction: TextDirection) {
         let visual = match arabic::latin_visual(text, direction) {
             Ok(visual) => visual,
             Err(error) => {
@@ -1518,39 +1571,7 @@ impl PdfDoc {
         let mut kids = Vec::new();
         let mut annotations = Vec::new();
         let page_count = self.pages.len();
-        let mut font_dict = String::new();
-        for (i, id) in font_ids.iter().enumerate() {
-            if *id != 0 {
-                let _ = write!(font_dict, "/F{} {} 0 R ", i + 1, id);
-                if i == CID_FONT {
-                    let (cid_id, desc_id) = (id + 1, id + 2);
-                    out.object(
-                        *id,
-                        &format!(
-                            "<< /Type /Font /Subtype /Type0 /BaseFont /{CID_BASE_FONT} /Encoding /UniGB-UTF16-H /DescendantFonts [{cid_id} 0 R] >>"
-                        ),
-                    )?;
-                    out.object(cid_id,
-                        &format!(
-                            "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /{CID_BASE_FONT} /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 4 >> /FontDescriptor {desc_id} 0 R /DW {CID_WIDTH} >>"
-                        ),
-                    )?;
-                    out.object(desc_id,
-                        &format!(
-                            "<< /Type /FontDescriptor /FontName /{CID_BASE_FONT} /Flags 6 /FontBBox [-25 -254 1000 880] /ItalicAngle 0 /Ascent 880 /Descent -120 /CapHeight 880 /StemV 93 >>"
-                        ),
-                    )?;
-                    continue;
-                }
-                if let Some(face) = i.checked_sub(EXT_FONT).and_then(|f| Font::ALL.get(f)) {
-                    write_ext_font(&mut out, *id, *face)?;
-                    continue;
-                }
-                let name = Font::ALL.get(i).copied().unwrap_or_default().base_name();
-                let enc = if name.starts_with("Symbol") { "" } else { " /Encoding /WinAnsiEncoding" };
-                out.object(*id, &format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name}{enc} >>"))?;
-            }
-        }
+        let font_dict = write_standard_fonts(&mut out, &font_ids)?;
         // The registered faces the document drew: subset programs, then a Type0 font per face.
         let face_fonts = std::mem::take(&mut *embed::lock(&self.faces)).write(&mut next, &mut out)?;
         // Images already written, by content hash: (page, image, object id). A hash match is
@@ -1558,18 +1579,7 @@ impl PdfDoc {
         let mut written: HashMap<u64, Vec<(usize, usize, u32)>> = HashMap::new();
         for (pi, ((page, content), links)) in self.pages.iter().zip(contents).zip(page_links).enumerate() {
             let arabic_fonts = page.arabic.write_objects(&mut next, &mut out)?;
-            let mut face_resources = String::new();
-            for entry in &page.face_entries {
-                if let Some(font) = face_fonts.faces.get(entry) {
-                    let _ = write!(face_resources, "/{} {font} 0 R ", embed::resource_key(*entry));
-                }
-            }
-            for (program, c) in &page.face_aliases {
-                if let Some(font) = face_fonts.aliases.get(&(*program, *c)) {
-                    let _ = write!(face_resources, "/{} {font} 0 R ", embed::alias_key(*program, *c));
-                }
-            }
-            let page_fonts = format!("{font_dict}{arabic_fonts}{face_resources}");
+            let page_fonts = format!("{font_dict}{arabic_fonts}{}", face_resources(page, &face_fonts));
             let mut xobjects = String::new();
             for (k, img) in page.images.iter().enumerate() {
                 let known = written.get(&img.hash).and_then(|c| {
