@@ -1,3 +1,6 @@
+use gridcraft_core::Region;
+use gridcraft_core::parse::parse_input_in;
+use gridcraft_core::region::EN_US;
 use gridcraft_formula::{BinOp, Expr, RefKind, Reference, UnOp};
 
 use super::{
@@ -310,12 +313,23 @@ fn has_incomplete_list_range(source: &str) -> bool {
     (cell(&left) && incomplete(&right)) || (incomplete(&left) && cell(&right))
 }
 
-/// Whether a list rule's source is a literal list (`"a,b"`, or `a,b` typed without quotes) rather
+/// Whether a source typed without an `=` is a literal list (`"a,b"`, or `a,b` without quotes) rather
 /// than a reference or a name to evaluate.
-fn is_literal_list(f: &str) -> bool {
+fn is_typed_list(f: &str) -> bool {
     f.starts_with('"')
         || (!f.contains('!')
             && gridcraft_formula::parse(f).map(|e| !matches!(e, Expr::Ref(_) | Expr::Name(_) | Expr::Unary(UnOp::Spill, _))).unwrap_or(true))
+}
+
+/// Whether a list rule's source, as the workbook keeps it, is a literal list. One that calls a function
+/// or reads cells is evaluated: a list that depends on another cell is `INDIRECT($A2)` in the file.
+fn is_literal_list(f: &str) -> bool {
+    let reads = |e: Expr| {
+        let mut any = false;
+        e.walk(&mut |x| any |= matches!(x, Expr::Ref(_) | Expr::Struct(_) | Expr::Call(..) | Expr::Invoke(..) | Expr::Array(_)));
+        any
+    };
+    is_typed_list(f) && (f.starts_with('"') || !gridcraft_formula::parse(f).is_ok_and(reads))
 }
 
 fn spill_list_source(f: &str) -> Option<String> {
@@ -338,7 +352,7 @@ fn list_source(f: &str) -> String {
     if let Some(source) = spill_list_source(t) {
         return source;
     }
-    if t.is_empty() || t.starts_with('=') || t.starts_with('"') || !is_literal_list(t) {
+    if t.is_empty() || t.starts_with('=') || t.starts_with('"') || !is_typed_list(t) {
         return f.trim_start_matches('=').to_string();
     }
     format!("\"{}\"", t.replace('"', "\"\""))
@@ -386,63 +400,97 @@ pub struct ListSource {
 /// most `budget` units of the source (see [`LIST_SOURCE_BUDGET`]). A range source is walked cell by
 /// cell, within the sheet's used range, rather than evaluated into an array first.
 pub fn list_search_source(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation, budget: usize) -> ListSource {
-    let f = dv.f1.trim();
-    if is_literal_list(f) {
+    if is_literal_list(dv.f1.trim()) {
         // A literal list is bounded by the rule's text; the budget still caps the entries kept.
         let mut items = list_items(wb, sheet, at, dv);
         let truncated = items.len() > budget;
         items.truncate(budget);
         return ListSource { items, truncated };
     }
+    let (items, truncated) = read_source(wb, sheet, at, dv, budget, |_, v| v.display());
+    ListSource { items, truncated }
+}
+
+/// The nonempty values of a source that is no literal list, each through `item` with the cell it is in (a
+/// computed one has none), and whether the budget ran out before the whole source was read.
+fn read_source<T>(
+    wb: &Workbook,
+    sheet: usize,
+    at: CellRef,
+    dv: &Validation,
+    budget: usize,
+    mut item: impl FnMut(Option<(usize, CellRef)>, &Value) -> T,
+) -> (Vec<T>, bool) {
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
     let work = u64::try_from(budget).unwrap_or(u64::MAX);
-    match gridcraft_calc::evaluate_bounded(wb, sheet, at, &formula_at(f, first, at), work) {
+    match gridcraft_calc::evaluate_bounded(wb, sheet, at, &formula_at(dv.f1.trim(), first, at), work) {
         // One area is read as the evaluator would (several areas or sheets are `#VALUE!`: no list).
         gridcraft_calc::Bounded::Areas(areas) => match areas.as_slice() {
-            [a] => walk_area(wb, a.sheet, a.range, budget),
-            _ => ListSource::default(),
+            [a] => walk_area(wb, a.sheet, a.range, budget, |c, v| item(Some((a.sheet, c)), v)),
+            _ => (vec![], false),
         },
         gridcraft_calc::Bounded::Value(Value::Array(a)) => {
-            let mut out = ListSource::default();
-            for (n, v) in a.data.iter().enumerate() {
-                if n >= budget {
-                    out.truncated = true;
-                    break;
-                }
-                if !v.is_empty() {
-                    out.items.push(v.display());
-                }
-            }
-            out
+            let items = a.data.iter().take(budget).filter(|v| !v.is_empty()).map(|v| item(None, v)).collect();
+            (items, a.data.len() > budget)
         }
-        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => ListSource { items: vec![v.display()], truncated: false },
-        gridcraft_calc::Bounded::Value(_) => ListSource::default(),
-        gridcraft_calc::Bounded::Exhausted => ListSource { items: vec![], truncated: true },
+        gridcraft_calc::Bounded::Value(v) if !v.is_empty() && !v.is_error() => (vec![item(None, &v)], false),
+        gridcraft_calc::Bounded::Value(_) => (vec![], false),
+        gridcraft_calc::Bounded::Exhausted => (vec![], true),
     }
+}
+
+/// One entry of a cell's list of values: what it shows, and what typed in the region gives it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListChoice {
+    pub shown: String,
+    pub input: String,
+}
+
+/// The entries of a list validation for the cell `at` as the person reads and types them in `region`:
+/// those of a range as its cells show them (a day, a percentage, money), those written in the rule the
+/// way the region writes them. At most [`LIST_SOURCE_BUDGET`] of the source is read.
+pub fn list_choices(wb: &Workbook, sheet: usize, at: CellRef, dv: &Validation, region: &Region) -> Vec<ListChoice> {
+    let sys = wb.date_system;
+    if is_literal_list(dv.f1.trim()) {
+        let items = list_items(wb, sheet, at, dv).into_iter().take(LIST_SOURCE_BUDGET);
+        return items
+            .map(|item| crate::display::typed_text_in(&item, sys, region))
+            .map(|text| ListChoice { shown: text.clone(), input: text })
+            .collect();
+    }
+    let choice = |from: Option<(usize, CellRef)>, v: &Value| {
+        let shown = match from.and_then(|(si, c)| Some((wb.sheet(si)?, c))) {
+            Some((sh, c)) => crate::display::value_text_as_in(wb, v, wb.styles.get(sh.style_id(c)).num_fmt.as_str(), region),
+            None => crate::display::value_text_as_in(wb, v, "General", region),
+        };
+        let same = parse_input_in(&shown, sys, region).value == *v;
+        ListChoice { input: if same { shown.clone() } else { crate::display::typed_value_in(v, sys, region) }, shown }
+    };
+    read_source(wb, sheet, at, dv, LIST_SOURCE_BUDGET, choice).0
 }
 
 /// The nonempty values of `range` on `sheet`, row-major, reading at most `budget` cells. Without
 /// spilled values in the range only stored cells are visited; with them, every cell inside the
 /// sheet's used range (and the spills) is. Each visited cell counts against the budget.
-fn walk_area(wb: &Workbook, sheet: usize, range: RangeRef, budget: usize) -> ListSource {
-    let mut out = ListSource::default();
+fn walk_area<T>(wb: &Workbook, sheet: usize, range: RangeRef, budget: usize, mut item: impl FnMut(CellRef, &Value) -> T) -> (Vec<T>, bool) {
+    let mut out = (vec![], false);
     let Some(sh) = wb.sheet(sheet) else { return out };
     let spilled = sh.spill_ranges.values().filter_map(|r| r.intersection(&range)).collect::<Vec<_>>();
     let mut seen = 0usize;
-    let mut take = |v: &Value, out: &mut ListSource| {
+    let mut take = |c: CellRef, v: &Value, out: &mut (Vec<T>, bool)| {
         if seen >= budget {
-            out.truncated = true;
+            out.1 = true;
             return false;
         }
         seen += 1;
         if !v.is_empty() {
-            out.items.push(v.display());
+            out.0.push(item(c, v));
         }
         true
     };
     if spilled.is_empty() {
-        for (_, cell) in sh.cells.iter_range(range) {
-            if !take(&cell.value, &mut out) {
+        for (c, cell) in sh.cells.iter_range(range) {
+            if !take(c, &cell.value, &mut out) {
                 break;
             }
         }
@@ -450,7 +498,7 @@ fn walk_area(wb: &Workbook, sheet: usize, range: RangeRef, budget: usize) -> Lis
         let extent = spilled.iter().fold(sh.used_range(), |u, r| Some(u.map_or(*r, |u| u.union(r))));
         let Some(range) = extent.and_then(|u| u.intersection(&range)) else { return out };
         for c in range.iter() {
-            if !take(&sh.value(c), &mut out) {
+            if !take(c, &sh.value(c), &mut out) {
                 break;
             }
         }
@@ -585,8 +633,14 @@ pub(super) fn validation_list_cmd(s: &mut Session, p: &Json) -> Result<Json> {
     Ok(json!({"items": out, "truncated": truncated}))
 }
 
-/// Checks typed input against the validation of a cell. `Ok(None)` = valid.
+/// Checks typed input against the validation of a cell. `None` = valid.
 pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -> Option<(Validation, String)> {
+    check_validation_in(wb, sheet, at, input, &EN_US)
+}
+
+/// [`check_validation`] for text typed in `region`: `2,5` there is what the rule knows as 2.5, and a day
+/// typed in the region's order is the one of the list's cells.
+pub fn check_validation_in(wb: &Workbook, sheet: usize, at: CellRef, input: &str, region: &Region) -> Option<(Validation, String)> {
     let sh = wb.sheet(sheet)?;
     let dv = sh.validations.iter().find(|d| d.ranges.iter().any(|r| r.contains(at)))?;
     if dv.kind == ValidationKind::Any || !dv.show_error {
@@ -595,7 +649,7 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     if input.is_empty() && dv.allow_blank {
         return None;
     }
-    let v = gridcraft_core::parse::parse_input(input, wb.date_system).value;
+    let v = parse_input_in(input, wb.date_system, region).value;
     // The formulas are written for the top-left cell of all the areas and see the value being entered,
     // as in Excel (a custom `=A1>10` on A1:A9 checks A5's new value at A5).
     let first = RangeRef::top_left(&dv.ranges).unwrap_or(at);
@@ -617,7 +671,14 @@ pub fn check_validation(wb: &Workbook, sheet: usize, at: CellRef, input: &str) -
     let ok = match dv.kind {
         // The list is the one the dropdown showed before the entry, as in Excel: a source that takes
         // in the cell itself (`=$A1:$A2` on A2:A3 is A2:A3 at A3) doesn't list the value being typed.
-        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| x.eq_ignore_ascii_case(input)),
+        ValidationKind::List => list_items(original, sheet, at, dv).iter().any(|x| {
+            x.eq_ignore_ascii_case(input)
+                || match &v {
+                    Value::Text(typed) => x.eq_ignore_ascii_case(typed),
+                    Value::Number(_) => parse_input_in(x, wb.date_system, &EN_US).value == v,
+                    _ => false,
+                }
+        }),
         ValidationKind::Custom => eval(&dv.f1).to_bool().unwrap_or(false),
         ValidationKind::TextLength => {
             let n = input.chars().count() as f64;

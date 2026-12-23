@@ -647,6 +647,7 @@ fn a_list_typed_without_quotes_is_saved_as_a_quoted_list() {
         ("F1", "Blue"),
         ("G1", "Red"),
         ("H1", "Green"),
+        ("I1", "Blue"),
     ];
     let check = |wb: &Workbook| {
         for (cell, input) in accepted {
@@ -672,6 +673,27 @@ fn a_list_typed_without_quotes_is_saved_as_a_quoted_list() {
     let (reopened, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(&wb).unwrap()).unwrap();
     check(&reopened);
     assert_eq!(sheet_xml(&reopened), xml, "a second save writes the same rules");
+}
+
+#[test]
+fn a_list_that_depends_on_another_cell_gives_the_values_of_that_range() {
+    // Excel's dependent drop-downs: the second list is the range or the name the first cell says.
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "K1:L3", "values": [["Fruit", "Colour"], ["Apple", "Red"], ["Pear", "Blue"]]})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Fruit", "refersTo": "=Sheet1!$K$2:$K$3"})).unwrap();
+    s.execute("formulas.defineName", json!({"name": "Colour", "refersTo": "=Sheet1!$L$2:$L$3"})).unwrap();
+    s.execute("data.validation", json!({"range": "B1:B2", "type": "list", "formula1": "=INDIRECT($A1)"})).unwrap();
+    s.execute("data.validation", json!({"range": "C1:C2", "type": "list", "formula1": "=IF($A1=\"Fruit\",$K$2:$K$3,$L$2:$L$3)"})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1:A2", "values": [["Fruit"], ["Colour"]]})).unwrap();
+    let wb = s.doc().unwrap().wb.clone();
+    for (cell, items) in [("B1", ["Apple", "Pear"]), ("B2", ["Red", "Blue"]), ("C1", ["Apple", "Pear"]), ("C2", ["Red", "Blue"])] {
+        let at = CellRef::parse(cell).unwrap();
+        let rule = wb.active().unwrap().validations.iter().find(|v| v.ranges[0].contains(at)).unwrap().clone();
+        assert_eq!(list_items(&wb, 0, at, &rule), items, "{cell}");
+        assert_eq!(list_search_source(&wb, 0, at, &rule, LIST_SOURCE_BUDGET).items, items, "{cell}");
+        assert!(check_validation(&wb, 0, at, items[1]).is_none() && check_validation(&wb, 0, at, "Pine").is_some(), "{cell}");
+    }
 }
 
 #[test]

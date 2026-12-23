@@ -135,6 +135,7 @@ pub(super) fn find(s: &mut Session, p: &Json) -> Result<Json> {
     // `selection`: only the selected cells of the active sheet, as Excel searches a selected range.
     let in_selection = str_param(p, "within") == Some("selection");
     s.last_find = Some(p.clone());
+    let region = typing_region(s, p);
     let d = s.doc()?;
     let sheets: Vec<usize> = if workbook { (0..d.wb.sheets.len()).collect() } else { vec![d.wb.active_sheet()] };
     let mut hits: Vec<(usize, CellRef, String)> = Vec::new();
@@ -145,11 +146,18 @@ pub(super) fn find(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .filter(|(c, _)| !in_selection || d.selection.contains(*c))
             .filter_map(|(c, cell)| {
-                let text = if values || cell.formula.is_none() || crate::display::formula_hidden(&d.wb, sh, c) {
-                    crate::display::cell_text(&d.wb, sh, c)
-                } else {
-                    cell.input_text()
-                };
+                let constant = cell.formula.is_none();
+                if values || constant || crate::display::formula_hidden(&d.wb, sh, c) {
+                    let text = crate::display::cell_text(&d.wb, sh, c);
+                    // what the person would type is in the cell too: 1234,5 in one that shows 1.234,50 €
+                    let found = matches(&text, &what, case, whole)
+                        || !values
+                            && constant
+                            && matches!(cell.value, Value::Number(_))
+                            && region.is_some_and(|r| matches(&crate::display::edit_text_in(&d.wb, sh, c, r), &what, case, whole));
+                    return found.then_some((c, text));
+                }
+                let text = region.map_or_else(|| cell.input_text(), |r| crate::display::edit_text_in(&d.wb, sh, c, r));
                 matches(&text, &what, case, whole).then_some((c, text))
             })
             .collect();

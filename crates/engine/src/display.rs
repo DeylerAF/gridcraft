@@ -2,7 +2,7 @@
 
 use gridcraft_core::parse::{parse_input_in, starts_formula_in};
 use gridcraft_core::region::EN_US;
-use gridcraft_core::{CellRef, RangeRef, Region, Value};
+use gridcraft_core::{CellRef, DateSystem, RangeRef, Region, Value};
 use gridcraft_model::{Color, RichRun, Sheet, Underline, Workbook};
 use gridcraft_numfmt::{Formatted, NumberFormat, format_value_full, format_value_in};
 
@@ -36,7 +36,7 @@ pub fn format_in(v: &Value, code: &str, wb: &Workbook, region: &Region) -> Forma
 }
 
 /// [`text_needs_quote_prefix`] for text the person reads in `region`: `1,5` is a number there.
-fn text_needs_quote_prefix_in(t: &str, sys: gridcraft_core::date::DateSystem, region: &Region) -> bool {
+fn text_needs_quote_prefix_in(t: &str, sys: DateSystem, region: &Region) -> bool {
     if t.is_empty() {
         return false;
     }
@@ -61,7 +61,7 @@ fn text_needs_quote_prefix_in(t: &str, sys: gridcraft_core::date::DateSystem, re
 /// as a number, boolean, error, date or formula, or lose a leading apostrophe). Such text is shown
 /// for editing with a leading `'`, as Excel does for text carrying a quote prefix, so that
 /// committing the editor unchanged keeps the cell as text.
-fn text_needs_quote_prefix(t: &str, sys: gridcraft_core::date::DateSystem) -> bool {
+fn text_needs_quote_prefix(t: &str, sys: DateSystem) -> bool {
     if t.is_empty() {
         return false;
     }
@@ -142,6 +142,51 @@ pub fn edit_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -
     raw.replace('.', &region.decimal.to_string())
 }
 
+/// A text the file keeps the en-US way, as the person types it in `region`: a formula with its `=`
+/// (`=MAX(B1,2.5)` is `=MAX(B1;2,5)`), a number (`1.5` is `1,5`), an ISO day or time (`2026-12-25` is
+/// `25/12/2026`). Any other text is the same everywhere.
+pub fn typed_text_in(text: &str, sys: DateSystem, region: &Region) -> String {
+    if let Some(body) = text.strip_prefix('=') {
+        return gridcraft_formula::localize(body, region).map_or_else(|_| text.to_string(), |l| format!("={l}"));
+    }
+    let digits = text.trim_start_matches(['+', '-']);
+    if digits.starts_with(|c: char| c.is_ascii_digit() || c == '.') && text.parse::<f64>().is_ok_and(f64::is_finite) {
+        return text.replace('.', &region.decimal.to_string());
+    }
+    match parse_input_in(text, sys, &EN_US).value {
+        Value::Number(serial) if iso_date_text(sys, serial).is_some_and(|iso| iso == text) => typed_date_in(serial, sys, region),
+        _ => text.to_string(),
+    }
+}
+
+/// What typed in `region` gives this value: a number with every digit and the region's decimal mark, a text
+/// behind an apostrophe where it would read as something else.
+pub fn typed_value_in(value: &Value, sys: DateSystem, region: &Region) -> String {
+    match value {
+        Value::Number(n) => {
+            let text = gridcraft_core::number_to_text(*n);
+            let text = if text.parse() == Ok(*n) { text } else { all_digits(*n) };
+            text.replace('.', &region.decimal.to_string())
+        }
+        Value::Text(t) if text_needs_quote_prefix_in(t, sys, region) => format!("'{t}"),
+        value => value.display(),
+    }
+}
+
+/// A day, a time or both as the person types them in `region`: the region's short date with a 24-hour time,
+/// or the ISO form where that would read as another moment.
+pub fn typed_date_in(serial: f64, sys: DateSystem, region: &Region) -> String {
+    let reads_back = |s: &str| matches!(parse_input_in(s, sys, region).value, Value::Number(m) if (m - serial).abs() < 1e-9);
+    let codes: &[&str] = match serial {
+        n if (0.0..1.0).contains(&n) => &["h:mm", "h:mm:ss"],
+        n if n.fract() == 0.0 => &["m/d/yyyy"],
+        _ => &["m/d/yyyy h:mm", "m/d/yyyy h:mm:ss"],
+    };
+    let shown = |code: &&str| format_value_in(&Value::Number(serial), &parsed(code), sys, region).text;
+    (codes.iter().map(shown).chain(iso_date_text(sys, serial)).find(|text| reads_back(text)))
+        .unwrap_or_else(|| typed_value_in(&Value::Number(serial), sys, region))
+}
+
 /// A date or time for the editor in `region`: its shown text when that reads back as the same
 /// serial, else the ISO form (see [`edit_text`]), else `None`.
 fn date_text_in(wb: &Workbook, cell: &gridcraft_model::Cell, n: f64, code: &str, region: &Region) -> Option<String> {
@@ -155,7 +200,7 @@ fn date_text_in(wb: &Workbook, cell: &gridcraft_model::Cell, n: f64, code: &str,
 }
 
 /// The ISO form of a serial: `yyyy-mm-dd`, `hh:mm:ss` for a time alone, both for a date-time.
-pub(crate) fn iso_date_text(sys: gridcraft_core::date::DateSystem, n: f64) -> Option<String> {
+pub(crate) fn iso_date_text(sys: DateSystem, n: f64) -> Option<String> {
     let dt = gridcraft_core::date::datetime_from_serial(sys, n)?;
     let time = format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second);
     let date = format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day);
@@ -299,7 +344,7 @@ pub(crate) fn written_text(wb: &Workbook, sheet: &Sheet, c: CellRef, form: &grid
 /// The text of a value nobody calculated through a format, in a region, with every digit it has: a file that
 /// says `0.30000000000000004` keeps them. (A calculated 0.1 + 0.2 is written as 0.3.)
 pub(crate) fn constant_text(value: &Value, code: &str, region: &Region) -> String {
-    constant_text_in(value, code, gridcraft_core::DateSystem::D1900, region)
+    constant_text_in(value, code, DateSystem::D1900, region)
 }
 
 /// The digits of a number that needs more than 15, as other programs write them: the fewest that read back as
@@ -310,7 +355,7 @@ fn all_digits(n: f64) -> String {
     decimals.map(|decimals| format!("{n:.decimals$}")).find(|text| text.parse() == Ok(n)).unwrap_or_else(|| n.to_string())
 }
 
-fn constant_text_in(value: &Value, code: &str, sys: gridcraft_core::DateSystem, region: &Region) -> String {
+fn constant_text_in(value: &Value, code: &str, sys: DateSystem, region: &Region) -> String {
     let format = parsed(code);
     if let Value::Number(n) = value
         && format.is_general()
