@@ -2,7 +2,9 @@
 
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
-use gridcraft_model::{BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Style, StyleId, Theme, Underline, VAlign, VertAlign};
+use gridcraft_model::{
+    BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Sheet, Style, StyleId, Theme, Underline, VAlign, VertAlign, Workbook,
+};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -1080,76 +1082,95 @@ fn set_fmt(s: &mut Session, p: &Json, code: &str) -> Result<Json> {
 fn widen_for_numbers(s: &mut Session, p: &Json) -> Result<Json> {
     let sheet = target_sheet(s, p)?;
     let ranges = target_ranges(s, p)?;
-    let measure = s.text_width.clone();
+    widen(s, sheet, &ranges, false)
+}
+
+/// The same for what was typed in `ranges`: a date, an amount of money, a whole number of up to eleven digits. On a
+/// protected sheet the columns stay as they are.
+pub(super) fn widen_for_typed(s: &mut Session, sheet: usize, ranges: &[RangeRef]) -> Result<Json> {
+    if s.doc()?.wb.sheet(sheet).is_none_or(|sh| sh.protection.as_ref().is_some_and(|pr| !pr.format_columns)) {
+        return Ok(Json::Null);
+    }
+    widen(s, sheet, ranges, true)
+}
+
+fn widen(s: &mut Session, sheet: usize, ranges: &[RangeRef], typed: bool) -> Result<Json> {
+    let widths = {
+        let wb = &s.doc()?.wb;
+        wb.sheet(sheet).map(|sh| widths_for_numbers(wb, sh, ranges, s.text_width.as_ref(), typed)).unwrap_or_default()
+    };
+    if widths.is_empty() {
+        return Ok(Json::Null);
+    }
     edit(s, |cx| {
-        let Some(sh) = cx.wb.sheet(sheet) else { return Ok(Json::Null) };
-        let Some(used) = sh.used_range() else { return Ok(Json::Null) };
-        if sh.show_formulas {
-            return Ok(Json::Null);
-        }
-        let targets: Vec<RangeRef> = ranges.iter().filter_map(|r| r.intersection(&used)).collect();
-        // Merged areas over the targets as sorted row intervals per column, so each cell is checked
-        // with a binary search rather than a scan of every merge.
-        let mut merged: std::collections::HashMap<u32, Vec<(u32, u32)>> = Default::default();
-        for m in sh.merges.iter().filter(|m| !m.is_single()) {
-            for x in targets.iter().filter_map(|r| m.intersection(r)) {
-                for col in x.start.col..=x.end.col {
-                    merged.entry(col).or_default().push((m.start.row, m.end.row));
-                }
-            }
-        }
-        for v in merged.values_mut() {
-            v.sort_unstable();
-            v.dedup();
-        }
-        let in_merge = |c: CellRef| {
-            merged.get(&c.col).is_some_and(|v| {
-                let i = v.partition_point(|&(r0, _)| r0 <= c.row);
-                i > 0 && v.get(i - 1).is_some_and(|&(_, r1)| c.row <= r1)
-            })
-        };
-        let mut need: std::collections::BTreeMap<u32, f32> = std::collections::BTreeMap::new();
-        // Measured as AutoFit Column Width measures (the UI's font when it supplies one).
-        let mut measured: std::collections::HashMap<(StyleId, String), f32> = Default::default();
-        // The stored cells looked at are capped, not the area: a sparse target as tall as the sheet
-        // still widens for the numbers it holds. Spilled values count as the grid shows them.
-        let mut budget = MAX_WIDEN_CELLS;
-        for r in &targets {
-            let spilled = sh.spill.range(r.start..=r.end).map(|(c, _)| *c).filter(|c| r.contains(*c));
-            for c in sh.cells.iter_range(*r).map(|(c, _)| c).chain(spilled) {
-                if budget == 0 {
-                    break;
-                }
-                budget -= 1;
-                if !matches!(sh.value_ref(c), Some(gridcraft_core::Value::Number(_)))
-                    || sh.cols.get(&c.col).is_some_and(|i| i.custom || i.hidden)
-                    || in_merge(c)
-                {
-                    continue;
-                }
-                let id = sh.style_id(c);
-                let st = cx.wb.styles.get(id);
-                if st.num_fmt.as_str() == "General" || st.align.shrink || st.align.h == HAlign::Fill {
-                    continue;
-                }
-                let text = crate::display::cell_text(&cx.wb, sh, c);
-                let exact = measured.len() < EXACT_TEXT_WIDTHS;
-                let w = *measured.entry((id, text)).or_insert_with_key(|(_, t)| match &measure {
-                    Some(m) => m(t, &st.font, exact),
-                    None => approx_text_width(t, st.font.size, st.font.bold),
-                });
-                let w = w + 6.0 + st.align.indent as f32 * 9.0;
-                let e = need.entry(c.col).or_insert(0.0);
-                *e = e.max(w);
-            }
-        }
-        let widen: Vec<(u32, f32)> = need.into_iter().filter(|&(c, w)| w > sh.col_width(c)).collect();
         let sh = cx.sheet_mut(sheet)?;
-        for (c, w) in widen {
+        for (c, w) in widths {
             sh.cols.entry(c).or_default().set_size(Some(w.ceil().min(1785.0)));
         }
         Ok(Json::Null)
     })
+}
+
+/// The columns that are too narrow for the numbers in `ranges`, with the width each one needs.
+fn widths_for_numbers(wb: &Workbook, sh: &Sheet, ranges: &[RangeRef], measure: Option<&crate::TextWidth>, typed: bool) -> Vec<(u32, f32)> {
+    let Some(used) = sh.used_range().filter(|_| !sh.show_formulas) else { return Vec::new() };
+    let targets: Vec<RangeRef> = ranges.iter().filter_map(|r| r.intersection(&used)).collect();
+    // Merged areas over the targets as sorted row intervals per column, so each cell is checked
+    // with a binary search rather than a scan of every merge.
+    let mut merged: std::collections::HashMap<u32, Vec<(u32, u32)>> = Default::default();
+    for m in sh.merges.iter().filter(|m| !m.is_single()) {
+        for x in targets.iter().filter_map(|r| m.intersection(r)) {
+            for col in x.start.col..=x.end.col {
+                merged.entry(col).or_default().push((m.start.row, m.end.row));
+            }
+        }
+    }
+    for v in merged.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let in_merge = |c: CellRef| {
+        merged.get(&c.col).is_some_and(|v| {
+            let i = v.partition_point(|&(r0, _)| r0 <= c.row);
+            i > 0 && v.get(i - 1).is_some_and(|&(_, r1)| c.row <= r1)
+        })
+    };
+    let mut need: std::collections::BTreeMap<u32, f32> = std::collections::BTreeMap::new();
+    // Measured as AutoFit Column Width measures (the UI's font when it supplies one).
+    let mut measured: std::collections::HashMap<(StyleId, String), f32> = Default::default();
+    // The stored cells looked at are capped, not the area: a sparse target as tall as the sheet
+    // still widens for the numbers it holds. Spilled values count as the grid shows them.
+    let mut budget = MAX_WIDEN_CELLS;
+    for r in &targets {
+        let spilled = sh.spill.range(r.start..=r.end).map(|(c, _)| *c).filter(|c| r.contains(*c));
+        for c in sh.cells.iter_range(*r).map(|(c, _)| c).chain(spilled) {
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            let Some(gridcraft_core::Value::Number(n)) = sh.value_ref(c) else { continue };
+            if sh.cols.get(&c.col).is_some_and(|i| i.custom || i.hidden) || in_merge(c) {
+                continue;
+            }
+            let id = sh.style_id(c);
+            let st = wb.styles.get(id);
+            // A General number rounds to fit, but for a whole one that is typed: up to eleven digits it is seen as it is.
+            let rounds = st.num_fmt.as_str() == "General" && !(typed && n.fract() == 0.0 && n.abs() < 1e11);
+            if rounds || st.align.shrink || st.align.h == HAlign::Fill {
+                continue;
+            }
+            let text = crate::display::cell_text(wb, sh, c);
+            let exact = measured.len() < EXACT_TEXT_WIDTHS;
+            let w = *measured.entry((id, text)).or_insert_with_key(|(_, t)| match measure {
+                Some(m) => m(t, &st.font, exact),
+                None => approx_text_width(t, st.font.size, st.font.bold),
+            });
+            let w = w + 6.0 + st.align.indent as f32 * 9.0;
+            let e = need.entry(c.col).or_insert(0.0);
+            *e = e.max(w);
+        }
+    }
+    need.into_iter().filter(|&(c, w)| w > sh.col_width(c)).collect()
 }
 
 /// Adds or removes one decimal place in the number format (Increase/Decrease Decimal).
@@ -1351,6 +1372,42 @@ mod tests {
         s.execute("cell.set", json!({"cell": "G1", "input": "=SEQUENCE(1,2,1,1234566.891)"})).unwrap();
         s.execute("home.numberFormat", json!({"range": "H1", "code": "#,##0.000"})).unwrap();
         assert!(col(&s, 7).0 > default, "H widens for the value it shows");
+    }
+
+    /// A date that is typed is seen as it was typed, and not as ####.
+    #[test]
+    fn what_is_typed_widens_a_column_nobody_sized() {
+        let mut s = crate::Session::new();
+        s.new_workbook();
+        let default = col(&s, 0).0;
+        let typed = |s: &mut Session, cell: &str, input: &str| {
+            s.run("cell.set", json!({"cell": cell, "input": input})).unwrap();
+            let at = CellRef::parse(cell).unwrap();
+            let book = &s.active().unwrap().wb;
+            (book.sheets[0].col_width(at.col), crate::display::cell_text(book, &book.sheets[0], at))
+        };
+        // a date, a day with its hour, money, a whole number of up to eleven digits, and what a formula gives
+        for (cell, input) in
+            [("A1", "12/25/2026"), ("B1", "12/25/2026 18:30"), ("C1", "$1,234,567.50"), ("D1", "12345678901"), ("E1", "=DATE(2026,12,25)")]
+        {
+            assert!(typed(&mut s, cell, input).0 > default, "{input}");
+        }
+        assert_eq!(typed(&mut s, "D2", "5").0, col(&s, 3).0, "a short number leaves the width there is");
+        // other numbers round to fit, and a text goes over its neighbours
+        for (cell, input) in [("F1", "3.14159265358979"), ("G1", "123456789012"), ("H1", "a text longer than its column"), ("I1", "1/2")] {
+            assert_eq!(typed(&mut s, cell, input).0, default, "{input}");
+        }
+        // undo takes both back at once
+        s.run("edit.undo", json!({})).unwrap();
+        s.run("cell.set", json!({"cell": "J1", "input": "12/25/2026"})).unwrap();
+        s.run("edit.undo", json!({})).unwrap();
+        assert_eq!((col(&s, 9).0, s.active().unwrap().wb.sheets[0].cell(CellRef::parse("J1").unwrap()).is_none()), (default, true));
+        // a width set by hand stays, and so do the columns of a protected sheet
+        s.run("home.columnWidth", json!({"cols": "K:K", "width": 40})).unwrap();
+        assert_eq!(typed(&mut s, "K1", "12/25/2026").0, 40.0);
+        s.run("home.formatCells", json!({"range": "L1:L2", "style": {"protection": {"locked": false}}})).unwrap();
+        s.run("review.protectSheet", json!({})).unwrap();
+        assert_eq!(typed(&mut s, "L1", "12/25/2026").0, default);
     }
 
     /// A merged area keeps its columns; the cell beside it widens.

@@ -264,6 +264,7 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
         cx.touch(sheet, at);
         Ok(Json::Null)
     })?;
+    crate::cmd::format::widen_for_typed(s, sheet, &[RangeRef::cell(at)])?;
     let v = s.doc()?.wb.sheet(sheet).map(|sh| sh.value(at)).unwrap_or_default();
     Ok(json!({"cell": at.a1(), "value": v.display()}))
 }
@@ -488,5 +489,6 @@ pub(super) fn range_fill(s: &mut Session, p: &Json) -> Result<Json> {
             }
         }
         Ok(Json::Null)
-    })
+    })?;
+    crate::cmd::format::widen_for_typed(s, sheet, &ranges)
 }
