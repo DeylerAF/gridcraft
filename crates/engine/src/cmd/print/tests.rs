@@ -2618,3 +2618,252 @@ fn rich_text_prints_each_run_as_its_own_piece_of_the_line() {
     assert!(contains(&pdf, "(bold) Tj"), "bold run drawn");
     assert!(contains(&pdf, "(H) Tj") && contains(&pdf, "(2) Tj") && contains(&pdf, "(O) Tj"), "subscript run drawn");
 }
+
+/// The number of times `needle` occurs in `hay`.
+fn count(hay: &[u8], needle: &str) -> usize {
+    hay.windows(needle.len()).filter(|w| *w == needle.as_bytes()).count()
+}
+
+/// The id of the control an `insert.*` command made.
+fn control_id(v: &Json) -> u64 {
+    v["control"].as_u64().unwrap()
+}
+
+/// A sheet with a control of every kind, each with a caption or a choice of its own.
+fn sheet_with_every_control() -> Session {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Alpha"], ["Bravo"], ["Charlie"]]})).unwrap();
+    s.execute("insert.button", json!({"at": "F2", "text": "Run"})).unwrap();
+    s.execute("insert.checkBoxControl", json!({"at": "F4", "text": "Tick", "value": true})).unwrap();
+    s.execute("insert.optionButton", json!({"at": "F6", "text": "Pick", "value": true})).unwrap();
+    s.execute("insert.slider", json!({"at": "F8", "min": 0, "max": 10, "value": 4})).unwrap();
+    s.execute("insert.spinButton", json!({"at": "H2", "min": 0, "max": 10, "value": 3})).unwrap();
+    s.execute("insert.dropDownControl", json!({"at": "H6", "source": "$A$1:$A$3", "value": 2})).unwrap();
+    s.execute("insert.listBox", json!({"at": "H10", "source": "$A$1:$A$3", "selection": "multi", "selected": [1, 3]})).unwrap();
+    s.execute("insert.groupBox", json!({"at": "L2", "text": "Group"})).unwrap();
+    s.execute("insert.labelControl", json!({"at": "L8", "text": "Caption label"})).unwrap();
+    s
+}
+
+/// Every kind of form control prints: its caption, its choice, and the items of a list.
+#[test]
+fn every_form_control_kind_prints_with_its_caption_and_choice() {
+    let mut s = sheet_with_every_control();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    for text in ["(Run) Tj", "(Tick) Tj", "(Pick) Tj", "(Group) Tj", "(Caption label) Tj"] {
+        assert!(contains(&pdf, text), "{text} is drawn");
+    }
+    // Each cell prints once. The drop-down shows its second item (Bravo) and the list box shows all
+    // three, so Bravo is drawn three times and the others twice.
+    assert_eq!(count(&pdf, "(Bravo) Tj"), 3, "cell, drop-down and list box");
+    assert_eq!(count(&pdf, "(Alpha) Tj"), 2, "cell and list box");
+    assert_eq!(count(&pdf, "(Charlie) Tj"), 2, "cell and list box");
+}
+
+/// A control with print off, and every control on a draft sheet, is left off the paper.
+#[test]
+fn a_control_with_print_off_or_a_draft_sheet_prints_no_control() {
+    let mut s = s();
+    let hidden = control_id(&s.execute("insert.button", json!({"at": "B2", "text": "Secret"})).unwrap());
+    s.execute("insert.button", json!({"at": "B4", "text": "Shown"})).unwrap();
+    s.execute("control.format", json!({"id": hidden, "print": false})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&pdf, "(Secret) Tj"), "a control with print off is not drawn");
+    assert!(contains(&pdf, "(Shown) Tj"), "the printed control is drawn");
+    s.execute("pageLayout.pageSetup", json!({"draft": true})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&pdf, "(Shown) Tj"), "a draft prints no graphics, controls included");
+}
+
+/// A control taller than the page is drawn on every page it crosses, cut by each page's block.
+#[test]
+fn a_control_across_a_page_break_is_drawn_on_each_page() {
+    let mut s = s();
+    let grid: Vec<Vec<u32>> = (1..=150).map(|i| vec![i]).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": grid})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"printArea": "A1:C150"})).unwrap();
+    s.execute("insert.button", json!({"at": "C1", "text": "Across", "height": 100_000})).unwrap();
+    let (pdf, pages) = pdf_of(&mut s, json!({}));
+    assert!(pages >= 2, "the sheet runs over several pages");
+    assert_eq!(count(&pdf, "(Across) Tj"), pages as usize, "one copy on each page");
+}
+
+/// A control placed beyond the used cells still prints: the printed range reaches it.
+#[test]
+fn the_printed_range_reaches_a_control_beyond_the_used_cells() {
+    let mut s = s();
+    s.execute("cell.set", json!({"cell": "A1", "input": "Data"})).unwrap();
+    s.execute("insert.button", json!({"at": "Z60", "text": "Far"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(Far) Tj"), "the control beyond A1 is drawn");
+}
+
+/// A list box prints the items that fit its frame and no more.
+#[test]
+fn a_list_box_prints_only_the_items_that_fit() {
+    let mut s = s();
+    let items: Vec<Vec<String>> = (1..=300).map(|i| vec![format!("Item {i}")]).collect();
+    s.execute("range.setValues", json!({"range": "A1", "values": items})).unwrap();
+    s.execute("insert.listBox", json!({"at": "C1", "source": "$A$1:$A$300", "height": 40})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    // The cells print once each; the list box shows the first two items of its source only.
+    assert_eq!(count(&pdf, "(Item 2) Tj"), 2, "cell and the list box's second item");
+    assert_eq!(count(&pdf, "(Item 3) Tj"), 1, "the third item does not fit");
+}
+
+/// A sheet with a table and two slicers on it: Region and Product.
+fn table_with_two_slicers() -> (Session, u64, u64) {
+    let mut s = s();
+    let rows = json!([["Region", "Product"], ["East", "Bolt"], ["West", "Bolt"], ["East", "Nut"], ["North", "Nut"]]);
+    s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:B5", "name": "Sales"})).unwrap();
+    let region = s.execute("insert.slicer", json!({"table": "Sales", "column": "Region", "at": "E2"})).unwrap()["slicer"].as_u64().unwrap();
+    let product = s.execute("insert.slicer", json!({"table": "Sales", "column": "Product", "at": "E12"})).unwrap()["slicer"].as_u64().unwrap();
+    (s, region, product)
+}
+
+/// Sets a slicer's selection (`None` for every value) without the table's filter.
+fn select(s: &mut Session, id: u64, chosen: Option<&[&str]>) {
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let sl = wb.sheet_mut(0).unwrap().slicers.iter_mut().find(|sl| u64::from(sl.id) == id).unwrap();
+    sl.selected = chosen.map(|v| v.iter().map(|x| x.to_string()).collect());
+}
+
+/// A slicer's tiles that have data under the other slicers: Region has data for East and West (the
+/// North row is left out by Product's Bolt), Product for Bolt and Nut (Nut is in an East row).
+#[test]
+fn slicer_tiles_without_data_under_the_other_slicers_are_found() {
+    let (mut s, region, product) = table_with_two_slicers();
+    select(&mut s, region, Some(&["East"]));
+    select(&mut s, product, Some(&["Bolt"]));
+    let sets = crate::cmd::slicer::tiles_with_data(&s.doc().unwrap().wb, 0);
+    let labels = |id: u64| -> Vec<String> {
+        let mut v: Vec<String> = sets[&(id as u32)].iter().cloned().collect();
+        v.sort();
+        v
+    };
+    assert_eq!(labels(region), vec!["east", "west"], "North has no row under Product's Bolt");
+    assert_eq!(labels(product), vec!["bolt", "nut"], "a slicer's own choice does not count against it");
+}
+
+/// A slicer with no other slicer on its table has data for every one of its tiles.
+#[test]
+fn a_lone_slicer_has_data_for_every_tile() {
+    let mut s = s();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Region"], ["East"], ["North"]]})).unwrap();
+    s.execute("insert.table", json!({"range": "A1:A3", "name": "Sales"})).unwrap();
+    let id = s.execute("insert.slicer", json!({"table": "Sales", "column": "Region", "at": "C2"})).unwrap()["slicer"].as_u64().unwrap();
+    select(&mut s, id, Some(&["East"]));
+    let sets = crate::cmd::slicer::tiles_with_data(&s.doc().unwrap().wb, 0);
+    assert_eq!(sets[&(id as u32)].len(), 2, "East and North: the own selection leaves North out but North has data");
+}
+
+/// The slicers print with their header and tiles, and the tiles of the other slicer print too.
+#[test]
+fn slicers_print_their_header_and_tiles() {
+    let (mut s, region, product) = table_with_two_slicers();
+    select(&mut s, region, Some(&["East"]));
+    select(&mut s, product, Some(&["Bolt"]));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(Region) Tj") && contains(&pdf, "(Product) Tj"), "both headers are drawn");
+    assert!(contains(&pdf, "(North) Tj") && contains(&pdf, "(Nut) Tj"), "a greyed tile is drawn, so is a light one");
+}
+
+/// The number of PDF operators `op` in `pdf`: whitespace-separated tokens equal to it.
+fn ops(pdf: &[u8], op: &str) -> usize {
+    String::from_utf8_lossy(pdf).split_whitespace().filter(|t| *t == op).count()
+}
+
+/// The rectangles the PDF paints: a `re` followed by a fill or a stroke. A clip (`re W n`) is not one.
+fn rects(pdf: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(pdf);
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    toks.windows(2).filter(|w| w[0] == "re" && matches!(w[1], "f" | "S" | "B")).count()
+}
+
+/// How many more of what `count` finds the PDF holds with the control `build` adds than on a sheet
+/// with the same cell and no control.
+fn added(build: impl FnOnce(&mut Session), count: impl Fn(&[u8]) -> usize) -> usize {
+    let mut blank = s();
+    blank.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    let (base, _) = pdf_of(&mut blank, json!({}));
+    let mut with = s();
+    with.execute("cell.set", json!({"cell": "A1", "input": "x"})).unwrap();
+    build(&mut with);
+    let (pdf, _) = pdf_of(&mut with, json!({}));
+    count(&pdf).saturating_sub(count(&base))
+}
+
+/// Each kind of control draws the parts it has, with the operators of its rectangles, lines and
+/// curves (a button a face, a check box a tick, an option button a circle and a dot, and so on).
+#[test]
+fn each_control_kind_draws_its_parts() {
+    let at = |kind: &'static str, extra: serde_json::Value| {
+        move |s: &mut Session| {
+            let mut p = json!({"at": "C3"});
+            p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            s.execute(kind, p).unwrap();
+        }
+    };
+    // A button: a face (fill and border) and no curve or line of its own.
+    assert_eq!(added(at("insert.button", json!({"text": "Go", "width": 80, "height": 24})), rects), 2);
+    assert_eq!(added(at("insert.button", json!({"text": "Go", "width": 80, "height": 24})), |p| ops(p, "c")), 0);
+    // A check box: its square (fill and border), and a tick of two segments when checked.
+    let boxed = |value: serde_json::Value| at("insert.checkBoxControl", json!({"text": "Tick", "value": value, "width": 90, "height": 18}));
+    assert_eq!(added(boxed(json!(true)), |p| ops(p, "l")), 2, "a tick is two segments");
+    assert_eq!(added(boxed(json!(false)), |p| ops(p, "l")), 0, "no tick when unchecked");
+    assert_eq!(added(boxed(json!("mixed")), rects), 3, "square, border and the grey mark");
+    // An option button: a circle of four curves, and a dot of four more when chosen.
+    // An option button takes only `value: true` (chosen); left out, it is not chosen.
+    let option = |chosen: bool| {
+        let mut p = json!({"text": "Pick", "width": 90, "height": 18});
+        if chosen {
+            p["value"] = json!(true);
+        }
+        at("insert.optionButton", p)
+    };
+    assert_eq!(added(option(true), |p| ops(p, "c")), 8, "circle and dot");
+    assert_eq!(added(option(false), |p| ops(p, "c")), 4, "circle only");
+    // A slider: its face (two operators, fill and border), the track, the filled part and the thumb
+    // (its face again), so six rectangles; the two arrows are polygons.
+    let slider = at("insert.slider", json!({"min": 0, "max": 10, "value": 4, "width": 160, "height": 24}));
+    assert_eq!(added(slider, rects), 6);
+    // A spin button: two halves, each a face.
+    assert_eq!(added(at("insert.spinButton", json!({"min": 0, "max": 10, "value": 3, "width": 60, "height": 22})), rects), 4);
+    // A drop-down: a field and its arrow button, each a face.
+    let source = |s: &mut Session| s.execute("range.setValues", json!({"range": "A8", "values": [["Alpha"], ["Bravo"]]})).unwrap();
+    assert_eq!(
+        added(
+            |s| {
+                source(s);
+                at("insert.dropDownControl", json!({"source": "$A$8:$A$9", "value": 2, "width": 120}))(s)
+            },
+            rects
+        ),
+        4
+    );
+    // A list box: its frame, and one row filled for each chosen item.
+    assert_eq!(
+        added(
+            |s| {
+                source(s);
+                at("insert.listBox", json!({"source": "$A$8:$A$9", "selection": "multi", "selected": [1], "width": 120, "height": 60}))(s)
+            },
+            rects
+        ),
+        3
+    );
+    // A group box: a frame of five lines open at its caption, four lines without one.
+    let group = |text: &str| at("insert.groupBox", json!({"text": text, "width": 150, "height": 110}));
+    assert_eq!(added(group("Group"), |p| ops(p, "S")), 5);
+    assert_eq!(added(group(""), |p| ops(p, "S")), 4);
+}
+
+/// A caption's line break prints as a space, so the page never gets a break it cannot draw.
+#[test]
+fn a_caption_line_break_prints_as_a_space() {
+    let mut s = s();
+    s.execute("insert.button", json!({"at": "B2", "text": "Line one\nLine two"})).unwrap();
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "(Line one Line two) Tj"), "the caption is one line");
+}

@@ -176,6 +176,13 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
     for k in &sh.kept_objects {
         grow(&k.anchor);
     }
+    // Slicers always print; a form control only when its print flag is on.
+    for s in &sh.slicers {
+        grow(&s.anchor);
+    }
+    for c in sh.controls.iter().filter(|c| c.print) {
+        grow(&c.anchor);
+    }
     // Printing starts at A1 like Excel when the data starts nearby? Excel prints from the first
     // used cell; keep the used range as is.
     r

@@ -25,6 +25,7 @@ use super::{
     CommandSpec, EngineError, Result, Session, bad, bool_param, cmd, edit, f64_param, has_doc, split_sheet, str_param, target_sheet, u32_param,
 };
 
+mod controls;
 pub(crate) mod draw;
 mod header_footer;
 mod layout;
