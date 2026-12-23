@@ -12,7 +12,7 @@ use super::formula;
 use super::numfmt::ValueKind;
 use super::objects;
 use super::text::esc_attr_counted;
-use super::text::paragraphs;
+use super::text::{paragraphs, styled_paragraphs};
 use super::validation;
 use super::{Ctx, Losses};
 
@@ -397,12 +397,25 @@ fn cell_xml(ctx: &mut Ctx, wb: &Workbook, sheet: &Sheet, addr: CellRef, cell: Op
         _ => String::new(),
     };
     let href = link.map(href);
+    // The formats of parts of the text, when they join to the text the cell shows: each becomes a span.
+    let parts: Option<Vec<(Option<String>, String)>> = match cell.and_then(Cell::rich_runs) {
+        Some(runs) if runs.iter().flat_map(|r| r.text.chars()).eq(shown.chars()) => {
+            Some(runs.iter().map(|r| (r.font.as_ref().map(|f| ctx.autos.run(f)), r.text.clone())).collect())
+        }
+        _ => None,
+    };
     match (shown.is_empty(), &href) {
         (true, Some(target)) => {
             let target = esc_attr_counted(target, &mut ctx.losses.text);
             inner.push_str(&format!("<text:p><text:a xlink:href=\"{target}\"/></text:p>"));
         }
-        (false, _) => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.text),
+        (false, _) => match &parts {
+            Some(parts) => {
+                let parts: Vec<(Option<&str>, &str)> = parts.iter().map(|(style, text)| (style.as_deref(), text.as_str())).collect();
+                styled_paragraphs(&mut inner, &parts, href.as_deref(), &mut ctx.losses.text);
+            }
+            None => paragraphs(&mut inner, &shown, href.as_deref(), &mut ctx.losses.text),
+        },
         (true, None) => {}
     }
     let frames = objects::frames(ctx, sheet, addr);

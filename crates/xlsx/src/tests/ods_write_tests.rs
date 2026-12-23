@@ -12,7 +12,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, Color, Comment, DefinedName, Formula, Hyperlink, LineInfo, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_model::{
+    Cell, Color, Comment, DefinedName, Font, Formula, Hyperlink, LineInfo, NumFmt, RichRun, RichText, Sheet, StyleId, VertAlign, Workbook,
+};
 
 use crate::{read_ods, read_xlsx, write_ods, write_ods_report, write_xlsx};
 
@@ -579,4 +581,41 @@ fn libreoffice_reads_the_edge_spaces_the_writer_wrote() {
     for (row, text) in texts.iter().enumerate() {
         assert_eq!(lines.get(row).map(String::as_str), Some(*text), "LibreOffice reads row {row}");
     }
+}
+
+/// The characters of `runs` with their fonts, without line breaks (a line break is a paragraph in ODS, not text of a font).
+fn chars_with_fonts(runs: &[RichRun]) -> Vec<(char, Option<Font>)> {
+    runs.iter().flat_map(|r| r.text.chars().map(move |c| (c, r.font.clone()))).filter(|(c, _)| *c != '\n').collect()
+}
+
+/// A text cell whose parts have fonts of their own is written with a span per styled part, and reads back with the
+/// fonts of its parts, character by character.
+#[test]
+fn rich_text_is_written_with_spans_and_read_back_with_the_fonts_of_its_parts() {
+    let runs = vec![
+        RichRun { text: "Bold".into(), font: Some(Font { name: "Arial".into(), size: 14.0, bold: true, ..Font::default() }) },
+        RichRun { text: " and ".into(), font: None },
+        RichRun {
+            text: "red\nline".into(),
+            font: Some(Font { color: Color::Rgb(0xff0000), italic: true, vert: VertAlign::Superscript, ..Font::default() }),
+        },
+    ];
+    let text = "Bold and red\nline";
+    let mut s = Sheet::new("Sheet1");
+    let mut cell = Cell::value(Value::text(text));
+    cell.rich = RichText::from_runs(runs.clone());
+    s.cells.set(at(0, 0), cell);
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let bytes = write_ods(&wb).expect("written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
+    // "Bold", "red" and "line" (the line break after "red" is a paragraph): three styled parts.
+    assert_eq!(content.matches("<text:span text:style-name=").count(), 3, "one span per styled part: {content}");
+    let (back, _) = read_ods(&bytes).expect("reads back");
+    let read = back.sheets[0].cells.get(at(0, 0)).expect("the cell");
+    assert!(matches!(&read.value, Value::Text(t) if &**t == text), "the text is the same: {:?}", read.value);
+    let got = read.rich_runs().expect("the runs are read back");
+    assert_eq!(chars_with_fonts(got), chars_with_fonts(&runs));
 }

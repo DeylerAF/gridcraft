@@ -22,13 +22,71 @@ const CELL_PROPS: &str = "style:table-cell-properties";
 pub(super) struct CellStyles {
     styles: Styles,
     cache: HashMap<String, StyleId>,
+    /// The `style:text-properties` of each automatic text style (a span's style) of the content, by name.
+    spans: HashMap<String, Vec<(String, String)>>,
 }
 
 impl CellStyles {
     /// The document's styles: `styles.xml` when there is one, and the font declarations and
     /// automatic styles of `content`, an `office:document-content` holding only those.
     pub(super) fn new(styles_xml: Option<&El>, content: &El) -> CellStyles {
-        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new() }
+        CellStyles { styles: Styles::read(styles_xml, Some(content)), cache: HashMap::new(), spans: Self::span_styles(content) }
+    }
+
+    /// The font of a run of a text cell in the automatic text style `name` (a `text:span`'s), over `base`, the
+    /// cell's font: only the properties the style states change. `None` when the content declares no such style.
+    pub(super) fn run_font(&self, base: &Font, name: &str) -> Option<Font> {
+        let props = self.spans.get(name)?;
+        let get = |key: &str| props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+        let mut font = base.clone();
+        match get("style:font-name").and_then(|n| self.styles.font(n)) {
+            Some(face) if !face.family.is_empty() => font.name = unquote(&face.family).to_string(),
+            _ => {
+                if let Some(family) = get("fo:font-family") {
+                    font.name = unquote(family).to_string();
+                }
+            }
+        }
+        if let Some(size) = get("fo:font-size").and_then(units::length_pt) {
+            font.size = size as f32;
+        }
+        if let Some(weight) = get("fo:font-weight") {
+            font.bold = weight == "bold" || weight.parse::<u32>().is_ok_and(|n| n >= 600);
+        }
+        if let Some(style) = get("fo:font-style") {
+            font.italic = matches!(style, "italic" | "oblique");
+        }
+        if let Some(underline) = get("style:text-underline-style") {
+            font.underline = match underline {
+                "solid" => Underline::Single,
+                "double" => Underline::Double,
+                _ => Underline::None,
+            };
+        }
+        if let Some(strike) = get("style:text-line-through-style") {
+            font.strike = strike != "none";
+        }
+        if let Some(c) = get("fo:color").and_then(units::rgb) {
+            font.color = Color::Rgb(c);
+        }
+        if let Some(position) = get("style:text-position") {
+            font.vert = if position.starts_with("super") {
+                VertAlign::Superscript
+            } else if position.starts_with("sub") {
+                VertAlign::Subscript
+            } else {
+                VertAlign::Baseline
+            };
+        }
+        Some(font)
+    }
+
+    /// The font of a cell with the cell style `name` (no name is the default style), the base of its runs.
+    pub(super) fn cell_font(&self, name: Option<&str>) -> Font {
+        match name {
+            Some(name) => self.map(name).font,
+            None => Font::default(),
+        }
     }
 
     /// The properties of a style of `family` (`graphic` or `paragraph`) with `name`; no name is the
@@ -90,6 +148,21 @@ impl CellStyles {
             Some(p) if p.starts_with("sub") => VertAlign::Subscript,
             _ => VertAlign::Baseline,
         };
+    }
+
+    /// The `style:text-properties` of each automatic style of the text family in `content`, by name.
+    fn span_styles(content: &El) -> HashMap<String, Vec<(String, String)>> {
+        let mut spans = HashMap::new();
+        for auto in content.elements().filter(|e| e.name == "office:automatic-styles") {
+            for style in auto.elements().filter(|e| e.name == "style:style" && e.attr("style:family") == Some("text")) {
+                let (Some(name), Some(props)) = (style.attr("style:name"), style.elements().find(|e| e.name == "style:text-properties")) else {
+                    continue;
+                };
+                let attrs = props.attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                spans.insert(name.to_string(), attrs);
+            }
+        }
+        spans
     }
 
     /// The width in pixels of the column style `name` (a size of none is the default width).

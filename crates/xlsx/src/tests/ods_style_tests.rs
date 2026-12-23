@@ -203,3 +203,22 @@ fn protection_states_follow_cell_protect() {
     let default = wb.styles.get(s.cell(CellRef::new(0, 2)).unwrap().style).protection;
     assert!(default.locked && !default.hidden, "a cell without the attribute is locked, as in ODF");
 }
+
+/// A span states only what it changes: a bold span in a 14 pt cell of the Liberation Sans face and red is a run of
+/// that face, size and colour, bold, and the text before it, with no span, stays in the cell's font.
+#[test]
+fn a_span_changes_only_what_its_style_states() {
+    let fonts = r##"<style:font-face style:name="Liberation Sans" svg:font-family="'Liberation Sans'"/>"##;
+    let automatic = r##"<style:style style:name="ce1" style:family="table-cell"><style:text-properties style:font-name="Liberation Sans" fo:font-size="14pt" fo:font-weight="normal" fo:color="#ff0000"/></style:style>
+<style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>"##;
+    let cell = r##"<table:table-cell table:style-name="ce1" office:value-type="string"><text:p>Plain <text:span text:style-name="T1">bold</text:span></text:p></table:table-cell>"##;
+    let bytes = package(fonts, automatic, &one_row(cell), None);
+    let (wb, _) = read_ods(&bytes).unwrap();
+    let read = wb.sheets[0].cell(CellRef::new(0, 0)).expect("the cell");
+    let runs = read.rich_runs().expect("the span is a run of its own");
+    let cells_font = gridcraft_model::Font { name: "Liberation Sans".into(), size: 14.0, color: Color::Rgb(0xff0000), ..Default::default() };
+    let bold = gridcraft_model::Font { bold: true, ..cells_font.clone() };
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert_eq!((runs[0].text.as_str(), runs[0].font.clone()), ("Plain ", None), "the text before the span is the cell's font");
+    assert_eq!((runs[1].text.as_str(), runs[1].font.clone()), ("bold", Some(bold)));
+}

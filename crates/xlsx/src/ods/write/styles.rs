@@ -56,6 +56,13 @@ impl Autos {
         name
     }
 
+    /// The name of the automatic text style of a run of rich text in `font`: its face, size, emphasis, colour
+    /// and position, as a span of a cell's text states them.
+    pub(super) fn run(&mut self, font: &Font) -> String {
+        let body = text_props(font, &mut self.fonts);
+        self.style("text", "", "", &body)
+    }
+
     /// The name of the automatic style of cell style `id` (its font, fill, borders, alignment,
     /// protection and number format), or `None` for the default style, which the document declares.
     pub(super) fn cell(&mut self, wb: &Workbook, id: StyleId, losses: &mut Losses) -> String {
