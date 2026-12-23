@@ -1765,6 +1765,20 @@ fn a_same_sheet_paste_of_two_overlapping_rules_keeps_their_precedence_beside_a_s
 }
 
 #[test]
+fn the_format_painter_on_the_same_sheet_keeps_the_precedence_of_overlapping_rules() {
+    // The setup of the paste above, painted instead of pasted.
+    let mut s = cf_book();
+    expression_rule_filled(&mut s, "A1", "=A1>5", "#0000FF");
+    expression_rule_filled(&mut s, "A1", "=A1>0", "#FF0000");
+    expression_rule_filled(&mut s, "C1", "=C1>0", "#FF0000");
+    expression_rule_filled(&mut s, "D1", "=D1>5", "#0000FF");
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("edit.formatPainter", json!({})).unwrap();
+    s.execute("edit.formatPainter", json!({"apply": "B1"})).unwrap();
+    assert_eq!(cf_rules(&s, 0), ["1 D1 D1>5", "2 B1:C1 B1>0", "3 A1 A1>0", "4 A1:B1 A1>5"]);
+}
+
+#[test]
 fn a_format_painter_from_another_workbook_does_not_join_a_rule_of_the_same_shape() {
     // Both workbooks have the same style table, but the painted rules are not this sheet's: the
     // copies keep their order and add their own rules below the sheet's.
