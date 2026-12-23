@@ -9,6 +9,7 @@ use crate::*;
 mod budget;
 mod data_table;
 mod long_series;
+mod shown;
 
 const ALL_KINDS: [ChartKind; 29] = [
     ChartKind::ColumnClustered,
@@ -61,6 +62,7 @@ fn chart(kind: ChartKind) -> Chart {
         source: None,
         by_rows: false,
         pivot: None,
+        plotted: Default::default(),
     }
 }
 

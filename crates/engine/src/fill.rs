@@ -351,6 +351,11 @@ pub fn fill_except(
     {
         let plan = CondCopy { src, anchor: src.start, rows, cols, area, transpose: false, same_sheet: true, skip_rows, skip_blanks: None };
         copy_cond_formats(cx, sheet, &src_rules, &plan)?;
+        if mode != FillMode::Formats
+            && let Some(filled) = cx.wb.sheets.get(sheet).cloned()
+        {
+            crate::cmd::sparkline::copy(cx, sheet, &filled, &plan, true)?;
+        }
     }
     Ok(())
 }

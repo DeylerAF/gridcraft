@@ -1,12 +1,12 @@
-//! Insert tab: tables, charts, sparklines, pictures, shapes, hyperlinks, comments and notes,
+//! Insert tab: tables, charts, pictures, shapes, hyperlinks, comments and notes,
 //! conditional formatting (Home › Styles) and symbols.
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
 use gridcraft_model::{
     Anchor, BarAxis, BarDirection, BarLook, BorderLine, BorderStyle, Borders, Cell, CellPicture, CfOperator, CfRule, CfValueKind, Chart, ChartKind,
-    Color, Comment, CondFormat, Fill, Formula, Hyperlink, IconLook, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Sparkline,
-    SparklineKind, Style, Table, TableColumn, TotalsFn, Workbook,
+    Color, Comment, CondFormat, Fill, Formula, Hyperlink, IconLook, Image, LegendPos, ObjKind, ObjRef, Series, Shape, ShapeKind, Sheet, Style, Table,
+    TableColumn, TotalsFn, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -32,7 +32,7 @@ use cond_format::{add_cf, clear_cf, insert_icon, manage_cf};
 pub use copying::ObjectClip;
 use copying::{copy_object, cut_object, paste_object};
 use links::{comment, delete_comment, insert_link, open_link, reply_comment, resolve_comment, show_note};
-use objects::{delete_object, insert_picture, insert_shape, insert_sparkline, move_object, set_anchor_mode, shape_set_text};
+use objects::{delete_object, insert_picture, insert_shape, move_object, set_anchor_mode, shape_set_text};
 pub use shape_format::holds_text;
 use shape_format::shape_format;
 use table::{format_as_table, insert_table, table_convert, table_flag, table_rename, table_style, table_total_fn};
@@ -119,21 +119,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Chart Properties",
             ["Chart Design"],
             None,
-            "{chart?: id, type?, subtype?, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool (data tables: column/bar/line/area and compatible combo charts), quartiles?: exclusive|inclusive, style?, holeSize?, firstSliceAngle?, xTitle?, yTitle?, at?, width?, height?, dx?, dy?}",
+            "{chart?: id, type?, subtype?, title?, legend?: none|bottom|top|left|right, dataLabels?, gridlines?, dataTable?: bool, dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool (data tables: column/bar/line/area and compatible combo charts), quartiles?: exclusive|inclusive, style?, holeSize?, firstSliceAngle?, xTitle?, yTitle?, hiddenCells?: bool (plot the cells of hidden rows and columns too), emptyCells?: gap|zero|span, at?, width?, height?, dx?, dy?}",
             has_doc,
             chart_set
         ),
         cmd!("chart.switchRowColumn", "Switch Row/Column", ["Chart Design", "Data"], None, "{chart?}", has_doc, chart_switch),
         cmd!("chart.delete", "Delete Chart", [], None, "{chart?}", has_doc, chart_delete),
-        cmd!(
-            "insert.sparkline",
-            "Sparklines",
-            ["Insert", "Sparklines"],
-            None,
-            "{range: \"B2:M2\", location: \"N2\", type?: line|column|winLoss, markers?}",
-            has_doc,
-            insert_sparkline
-        ),
         cmd!(
             "insert.picture",
             "Picture",

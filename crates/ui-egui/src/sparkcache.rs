@@ -21,7 +21,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use gridcraft_chart::Prim;
-use gridcraft_engine::core::Value;
 use gridcraft_engine::model::{Sparkline, Workbook};
 
 use crate::SheetApp;
@@ -69,12 +68,8 @@ fn prim_bytes(p: &Prim) -> usize {
 pub(crate) fn render(wb: &Workbook, si: usize, sp: &Sparkline, (w, h): (f32, f32)) -> Vec<Prim> {
     #[cfg(test)]
     tests::BUILT.with(|b| b.borrow_mut().push(sp.cell));
-    let vals: Vec<Option<f64>> = match gridcraft_engine::calc::evaluate(wb, si, sp.cell, &sp.source) {
-        Value::Array(a) => a.data.iter().map(Value::as_f64).collect(),
-        v => vec![v.as_f64()],
-    };
-    let col = sp.color.resolve(&wb.theme).unwrap_or([0x2B, 0x7C, 0xD3]);
-    gridcraft_chart::render_sparkline(sp.kind, &vals, [col[0], col[1], col[2], 255], sp.markers, w, h)
+    let data = gridcraft_chart::resolve_sparkline(wb, si, sp, &mut gridcraft_chart::SparklineScales::default());
+    gridcraft_chart::draw_sparkline(sp, &data, &wb.theme, (w, h), 1.0, false)
 }
 
 /// `v` rounded to 1/64 px. A cell's on-screen width is the difference of its two edges, so it

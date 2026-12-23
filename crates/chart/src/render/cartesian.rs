@@ -1,9 +1,9 @@
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
-use super::lines::{decimate_area, draw_markers, draw_runs};
+use super::lines::{decimate_area, draw_markers, draw_runs, joined};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
     Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, Prim, Region, Rgba,
-    Scale, SeriesData, TEXT, VAlign, WHITE, clean, nice_scale,
+    Scale, SeriesData, SparklineEmpty, TEXT, VAlign, WHITE, clean, nice_scale,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -453,7 +453,8 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                 }
                 _ => {
                     let pts: Vec<Option<[f32; 2]>> = row.iter().enumerate().map(|(j, sp)| sp.map(|(_, t)| [center(j), vpos(t, &sc)])).collect();
-                    draw_runs(ctx, &pts, s.color, line_style_width(chart.style), s.smooth.then_some(plot));
+                    let line = joined(&pts, chart.plotted.blanks == SparklineEmpty::Span);
+                    draw_runs(ctx, &line, s.color, line_style_width(chart.style), s.smooth.then_some(plot));
                     let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
                     if has_markers(k) && cw >= 3.0 {
                         draw_markers(ctx, pts.iter().flatten().copied(), 3.5, s.color);
@@ -561,7 +562,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         } else {
             let lines = s.kind == ChartKind::ScatterLines;
             if lines {
-                draw_runs(ctx, &px, s.color, 2.0, s.smooth.then_some(plot));
+                draw_runs(ctx, &joined(&px, chart.plotted.blanks == SparklineEmpty::Span), s.color, 2.0, s.smooth.then_some(plot));
             }
             if !lines || px.len() <= 500 {
                 draw_markers(ctx, px.iter().flatten().copied(), 3.5, s.color);

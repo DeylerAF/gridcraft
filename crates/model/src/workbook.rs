@@ -810,10 +810,16 @@ impl Workbook {
                     }
                     v
                 });
-            let sparklines = sh.sparklines.iter().any(|sp| changes(&sp.source)).then(|| {
+            let days = |sp: &crate::Sparkline| sp.look.as_ref().and_then(|look| look.dates.as_deref()).is_some_and(changes);
+            let sparklines = sh.sparklines.iter().any(|sp| changes(&sp.source) || days(sp)).then(|| {
                 let mut v = sh.sparklines.clone();
                 v.iter_mut().for_each(|sp| {
                     rewrite_text(&mut sp.source, &f);
+                    if days(sp)
+                        && let Some(dates) = sp.look.as_mut().and_then(|look| Arc::make_mut(look).dates.as_mut())
+                    {
+                        rewrite_text(dates, &f);
+                    }
                 });
                 v
             });

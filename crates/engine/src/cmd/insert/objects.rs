@@ -1,30 +1,11 @@
 use super::{
     Anchor, CellPicture, CellRef, Color, EngineError, Image, Json, MAX_OBJECT_OFFSET, ObjKind, ObjRef, PROTECTED, Result, Session, Shape, ShapeKind,
-    Sparkline, SparklineKind, anchor_mode_name, anchor_mode_param, bad, bool_param, cell_param, edit, f64_param, json, locked_cell_error, ok,
-    size_cap, str_param, u32_param,
+    anchor_mode_name, anchor_mode_param, bad, cell_param, edit, f64_param, json, locked_cell_error, ok, size_cap, str_param, u32_param,
 };
 
 #[cfg(test)]
 pub(super) fn compiled() -> bool {
     true
-}
-
-pub(super) fn insert_sparkline(s: &mut Session, p: &Json) -> Result<Json> {
-    let src = str_param(p, "range").ok_or_else(|| bad("insert.sparkline", "missing `range`"))?.to_string();
-    let loc = cell_param(s, p, "location")?.ok_or_else(|| bad("insert.sparkline", "missing `location`"))?;
-    let kind = match str_param(p, "type") {
-        Some("column") => SparklineKind::Column,
-        Some("winLoss") => SparklineKind::WinLoss,
-        _ => SparklineKind::Line,
-    };
-    let markers = bool_param(p, "markers").unwrap_or(false);
-    let sheet = s.doc()?.wb.active_sheet();
-    edit(s, |cx| {
-        let sh = cx.sheet_mut(sheet)?;
-        sh.sparklines.retain(|x| x.cell != loc);
-        sh.sparklines.push(Sparkline { cell: loc, source: src.clone(), kind, color: Color::Theme(4, 0), markers, group: None });
-        Ok(Json::Null)
-    })
 }
 
 pub(super) fn insert_picture(s: &mut Session, p: &Json) -> Result<Json> {

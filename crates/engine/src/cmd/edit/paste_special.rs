@@ -467,19 +467,22 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         // they are. Values, formulas, comments and validation bring none.
         let src_has_rules = src_sheet.cond_formats.iter().any(|cf| cf.ranges.iter().any(|r| r.intersection(&src).is_some()));
         let brings_rules = what != What::ValuesAndNumberFormats || src_has_rules;
+        let plan = CondCopy {
+            src,
+            anchor: at,
+            rows: 0..=i64::from(tiles_r) - 1,
+            cols: 0..=i64::from(tiles_c) - 1,
+            area: pasted,
+            transpose,
+            same_sheet: same_doc && dest_sheet == clip.sheet,
+            skip_rows: &skip_rows,
+            skip_blanks: skip_blanks.then_some(src_sheet),
+        };
         if !link && !cut_move && brings_rules && matches!(what, What::All | What::AllExceptBorders | What::Formats | What::ValuesAndNumberFormats) {
-            let plan = CondCopy {
-                src,
-                anchor: at,
-                rows: 0..=i64::from(tiles_r) - 1,
-                cols: 0..=i64::from(tiles_c) - 1,
-                area: pasted,
-                transpose,
-                same_sheet: same_doc && dest_sheet == clip.sheet,
-                skip_rows: &skip_rows,
-                skip_blanks: skip_blanks.then_some(src_sheet),
-            };
             copied_formulas = copy_cond_formats(cx, dest_sheet, &src_sheet.cond_formats, &plan)?;
+        }
+        if !link && !cut_move && matches!(what, What::All | What::AllExceptBorders) {
+            crate::cmd::sparkline::copy(cx, dest_sheet, src_sheet, &plan, false)?;
         }
         if what == What::ColumnWidths {
             // Each pasted column takes the width of the column copied to it (transposed, the
@@ -517,6 +520,7 @@ pub(super) fn paste_special(s: &mut Session, p: &Json) -> Result<Json> {
         }
         if let Some(live) = &live_source {
             move_cut_rules(cx, live, (src_index, dest_sheet), src, at)?;
+            crate::cmd::sparkline::move_cut(cx, live, (src_index, dest_sheet), src, at)?;
             // References elsewhere to the moved block now point to its new place.
             let e = if dest_sheet == src_index {
                 gridcraft_formula::adjust::Edit::Move { from: src, to_row: at.row, to_col: at.col }
@@ -693,7 +697,7 @@ pub(crate) struct CondCopy<'a> {
 }
 
 /// The height and width of one tile on the destination (at least one each).
-fn tile_size(src: RangeRef, transpose: bool) -> (i64, i64) {
+pub(crate) fn tile_size(src: RangeRef, transpose: bool) -> (i64, i64) {
     let (h, w) = if transpose { (src.width(), src.height()) } else { (src.height(), src.width()) };
     (i64::from(h.max(1)), i64::from(w.max(1)))
 }
@@ -704,7 +708,7 @@ pub(crate) fn tiles_over(len: u32, step: u32) -> i64 {
 }
 
 /// The number of tiles in `range`.
-fn tile_count(range: &std::ops::RangeInclusive<i64>) -> u64 {
+pub(crate) fn tile_count(range: &std::ops::RangeInclusive<i64>) -> u64 {
     if range.is_empty() { 0 } else { range.end().abs_diff(*range.start()).saturating_add(1) }
 }
 

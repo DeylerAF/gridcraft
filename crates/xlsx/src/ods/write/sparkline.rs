@@ -1,14 +1,14 @@
 //! Sparklines written to ODS: the `calcext:sparkline-groups` block of a sheet, the way LibreOffice
 //! writes it, read back by the reader in the parent module. A sparkline whose data is one range of
 //! cells (on this sheet or another) is written; one that plots a formula, or a range across sheets,
-//! is left out and named in the losses.
+//! is left out and named in the losses, and so are the dates of a group with a date axis.
 
 use std::collections::BTreeMap;
 
 use craft_xml::esc_attr;
 use gridcraft_core::CellRef;
 use gridcraft_formula::{Expr, RefKind, Reference, SheetSel};
-use gridcraft_model::{Color, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Workbook};
+use gridcraft_model::{Color, Sheet, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineKind, Theme, Workbook};
 
 use super::Ctx;
 use super::formula::push_sheet;
@@ -65,7 +65,12 @@ fn group(ctx: &mut Ctx, sheet: &Sheet, first: &Sparkline, members: &[&Sparkline]
         SparklineKind::WinLoss => "stacked",
     };
     // LibreOffice writes one identifier for every group, and so does the reader's file (it is not read back).
-    let mut attrs = format!(" calcext:id=\"{{00000000-0000-0000-0000-000000000000}}\" calcext:type=\"{kind}\"");
+    let look = first.looks();
+    let mut attrs =
+        format!(" calcext:id=\"{{00000000-0000-0000-0000-000000000000}}\" calcext:type=\"{kind}\" calcext:line-width=\"{}pt\"", look.line_weight());
+    if look.dates.is_some() {
+        ctx.losses.features.insert("date axes of sparklines");
+    }
     let empty = match first.group {
         Some(settings) => settings.empty.map(empty_name),
         // A group without settings is written as the XLSX writer writes one: empty cells are gaps.
@@ -81,19 +86,61 @@ fn group(ctx: &mut Ctx, sheet: &Sheet, first: &Sparkline, members: &[&Sparkline]
             attrs.push_str(&format!(" calcext:display-hidden=\"{hidden}\""));
         }
     }
-    if first.markers {
-        attrs.push_str(" calcext:markers=\"true\"");
+    let flags = [
+        ("markers", first.markers),
+        ("high", look.high),
+        ("low", look.low),
+        ("first", look.first),
+        ("last", look.last),
+        ("negative", look.negative),
+        ("display-x-axis", look.axis),
+        ("right-to-left", look.right_to_left),
+    ];
+    for (name, _) in flags.into_iter().filter(|(_, on)| *on) {
+        attrs.push_str(&format!(" calcext:{name}=\"true\""));
     }
     let mut complex = String::new();
-    if let Some(hex) = first.color.hex(&ctx.wb.theme) {
-        attrs.push_str(&format!(" calcext:color-series=\"{}\"", hex.to_ascii_lowercase()));
-    }
-    if let Color::Theme(index, 0) = first.color
-        && let Some(name) = theme_name(index)
-    {
-        complex = format!("<calcext:sparkline-series-complex-color loext:theme-type=\"{name}\" loext:color-type=\"theme\"/>");
+    for (part, color) in colours(first, &look.colors) {
+        let (stated, named) = colour(part, &color, &ctx.wb.theme);
+        attrs.push_str(&stated);
+        complex.push_str(&named);
     }
     format!("<calcext:sparkline-group{attrs}>{complex}<calcext:sparklines>{plotted}</calcext:sparklines></calcext:sparkline-group>")
+}
+
+/// The colours of a group in LibreOffice's order, all of them: where one is left out LibreOffice takes
+/// the one of the group before. One that is not told is the one it is drawn in here.
+fn colours(first: &Sparkline, colors: &SparklineColors) -> [(&'static str, Color); 8] {
+    let series = if first.color == Color::Auto { SparklineColors::SERIES } else { first.color };
+    let set_off = |told: Option<Color>| told.unwrap_or(SparklineColors::SET_OFF);
+    [
+        ("series", series),
+        ("negative", set_off(colors.negative)),
+        ("axis", colors.axis.unwrap_or(SparklineColors::AXIS)),
+        ("markers", colors.markers.unwrap_or(series)),
+        ("first", set_off(colors.first)),
+        ("last", set_off(colors.last)),
+        ("high", set_off(colors.high)),
+        ("low", set_off(colors.low)),
+    ]
+}
+
+/// One colour of a group: its RGB value as an attribute, and the colour of the theme it is as a child.
+fn colour(part: &str, color: &Color, theme: &Theme) -> (String, String) {
+    let Some(hex) = color.hex(theme) else { return Default::default() };
+    let stated = format!(" calcext:color-{part}=\"{}\"", hex.to_ascii_lowercase());
+    let Color::Theme(index, tint) = *color else { return (stated, String::new()) };
+    let Some(name) = theme_name(index) else { return (stated, String::new()) };
+    // a part of its own light, and where it is lighter the rest up to white
+    let tint = i32::from(tint.clamp(-1000, 1000)) * 10;
+    let change = |kind: &str, value: i32| format!("<loext:transformation loext:type=\"{kind}\" loext:value=\"{value}\"/>");
+    let changes = match tint {
+        0 => String::new(),
+        ..0 => change("lummod", 10_000 + tint),
+        _ => change("lummod", 10_000 - tint) + &change("lumoff", tint),
+    };
+    let named = format!("<calcext:sparkline-{part}-complex-color loext:theme-type=\"{name}\" loext:color-type=\"theme\"");
+    (stated, if changes.is_empty() { named + "/>" } else { format!("{named}>{changes}</calcext:sparkline-{part}-complex-color>") })
 }
 
 /// The `min` or `max` axis attributes: the axis type, and the fixed value of a custom axis when it has one.

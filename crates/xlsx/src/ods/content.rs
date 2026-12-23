@@ -674,7 +674,7 @@ impl Reader<'_> {
         }
         if c.sparkline_settings > 0 {
             self.report.warn(format!(
-                "{} sparkline groups keep settings GridCraft does not hold yet (line width, colours of negative, axis, marker and extreme points, first, last, high and low flags, right to left); those settings are left out.",
+                "{} sparkline groups have a date axis, and an ODS file does not say where its dates are: their values are read one after the other.",
                 c.sparkline_settings
             ));
         }

@@ -323,6 +323,10 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                         return Err(EngineError::Other(m));
                     }
                 }
+                let cleared = |c: CellRef| what == "all" && whole.contains(c) && !skip.contains(&c.row);
+                if let Some(m) = super::sparkline::locked(&d.wb, sh, cleared).and_then(|c| locked_cell_error(sh, c, &d.unlocked_ranges)) {
+                    return Err(EngineError::Other(m));
+                }
             }
         }
     }
@@ -385,6 +389,9 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     }
                     _ => {}
                 }
+            }
+            if what == "all" {
+                sh.sparklines.retain(|sp| !cleared(sp.cell));
             }
             if matches!(what, "all" | "comments") {
                 sh.comments.retain(|c, _| !cleared(*c));

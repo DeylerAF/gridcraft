@@ -13,8 +13,8 @@ use craft_xlsx::{
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
     Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DateGroup, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox,
-    NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineKind, Style, Table, TotalsFn, Validation,
-    ValidationKind, Workbook, default_icon_thresholds, icon_count,
+    NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineKind, SparklineLook, Style, Table,
+    TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{KeptObj, Obj, image_content_type, image_ext};
@@ -423,18 +423,50 @@ fn write_sparkline_group(s: &mut String, sheet: &Sheet, first: &Sparkline, membe
         s.push_str(r#" displayEmptyCellsAs="gap""#);
     }
     s.push_str(ty);
-    if first.markers {
-        s.push_str(r#" markers="1""#);
+    let look = first.looks();
+    if look.line_weight() != SparklineLook::WEIGHT {
+        let _ = write!(s, r#" lineWeight="{}""#, num(look.line_weight()));
     }
-    let color = if first.color == Color::Auto { r#"rgb="FF376092""#.to_string() } else { color_attrs(&first.color) };
-    let _ = write!(s, "><x14:colorSeries {color}/><x14:sparklines>");
+    let flags = [
+        ("dateAxis", look.dates.is_some()),
+        ("markers", first.markers),
+        ("high", look.high),
+        ("low", look.low),
+        ("first", look.first),
+        ("last", look.last),
+        ("negative", look.negative),
+        ("displayXAxis", look.axis),
+        ("rightToLeft", look.right_to_left),
+    ];
+    for (name, _) in flags.into_iter().filter(|(_, on)| *on) {
+        let _ = write!(s, r#" {name}="1""#);
+    }
+    let color = color_attrs(if first.color == Color::Auto { &SparklineColors::SERIES } else { &first.color });
+    let _ = write!(s, "><x14:colorSeries {color}/>");
+    let colors = &look.colors;
+    let named = [
+        ("colorNegative", colors.negative),
+        ("colorAxis", colors.axis),
+        ("colorMarkers", colors.markers),
+        ("colorFirst", colors.first),
+        ("colorLast", colors.last),
+        ("colorHigh", colors.high),
+        ("colorLow", colors.low),
+    ];
+    for (name, color) in named.into_iter().filter_map(|(name, color)| Some((name, color?))) {
+        let _ = write!(s, "<x14:{name} {}/>", color_attrs(&color));
+    }
+    // a reference in a sparkline names its sheet
+    let placed = |source: &str| match source.contains('!') {
+        true => source.to_string(),
+        false => format!("{}!{source}", gridcraft_formula::quote_sheet(&sheet.name)),
+    };
+    if let Some(dates) = &look.dates {
+        let _ = write!(s, "<xm:f>{}</xm:f>", esc(&placed(dates)));
+    }
+    s.push_str("<x14:sparklines>");
     for member in members {
-        let src = if member.source.contains('!') {
-            member.source.clone()
-        } else {
-            format!("{}!{}", gridcraft_formula::quote_sheet(&sheet.name), member.source)
-        };
-        let _ = write!(s, "<x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline>", esc(&src), member.cell.a1());
+        let _ = write!(s, "<x14:sparkline><xm:f>{}</xm:f><xm:sqref>{}</xm:sqref></x14:sparkline>", esc(&placed(&member.source)), member.cell.a1());
     }
     s.push_str("</x14:sparklines></x14:sparklineGroup>");
 }

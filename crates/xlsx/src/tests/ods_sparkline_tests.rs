@@ -1,10 +1,12 @@
 //! Sparklines of ODS files: the `calcext:sparkline-groups` LibreOffice writes read as the model's
-//! sparklines, the settings the model cannot hold counted, and hostile input bounded.
+//! sparklines, the date axes whose dates it does not say counted, and hostile input bounded.
 
 use std::sync::Arc;
 
 use gridcraft_core::CellRef;
-use gridcraft_model::{Color, Sheet, Sparkline, SparklineAxis, SparklineEmpty, SparklineGroup, SparklineKind, Workbook};
+use gridcraft_model::{
+    Color, Sheet, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook, Workbook,
+};
 
 use super::make_zip;
 use crate::{read_ods, write_ods, write_ods_report};
@@ -51,6 +53,7 @@ fn a_sparkline_on_a_sheet_with_signs_in_its_name_comes_back() {
             color: Color::Rgb(0x376092),
             markers: false,
             group: None,
+            look: None,
         }];
         wb.sheets.push(Arc::new(sheet));
         let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("a writable workbook");
@@ -96,11 +99,55 @@ fn the_groups_libreoffice_writes_are_read_with_their_settings() {
     assert_eq!(stacked.color, Color::Theme(5, 0), "the theme colour LibreOffice names, not its RGB fallback");
     assert_eq!(stacked.group.map(|g| g.empty), Some(Some(SparklineEmpty::Span)));
 
-    // Each group states a setting the model does not hold: the colours and flags of the first, the
-    // negative colour of the second, the right-to-left flag of the third.
-    let settings: Vec<&String> = report.warnings.iter().filter(|w| w.contains("sparkline groups keep settings")).collect();
-    assert_eq!(settings.len(), 1, "{:#?}", report.warnings);
-    assert!(settings[0].starts_with("3 sparkline groups"), "{}", settings[0]);
+    let red = Some(Color::Rgb(0xd00000));
+    // the axis is not shown, and black is what it would be
+    let colors = SparklineColors { high: red, low: red, first: red, last: red, negative: red, axis: None, markers: Some(Color::Rgb(0)) };
+    let whole = SparklineLook { weight: 2.25, high: true, low: true, first: true, last: true, negative: true, colors, ..SparklineLook::default() };
+    assert_eq!(first.looks(), whole);
+    assert_eq!(sheet.sparklines[1].look, first.look);
+    let green = SparklineColors { negative: Some(Color::Rgb(0x00aa00)), ..SparklineColors::default() };
+    assert_eq!(column.looks(), SparklineLook { colors: green, ..SparklineLook::default() });
+    assert_eq!(stacked.looks(), SparklineLook { right_to_left: true, ..SparklineLook::default() });
+    assert!(report.warnings.iter().all(|w| !w.contains("sparkline")), "{:#?}", report.warnings);
+}
+
+#[test]
+fn the_colours_of_a_theme_are_read_with_their_tints() {
+    let named = |theme: &str, changes: &str| {
+        format!(
+            r##"<calcext:sparkline-high-complex-color loext:theme-type="{theme}" loext:color-type="theme">{changes}</calcext:sparkline-high-complex-color>"##
+        )
+    };
+    let change = |kind: &str, value: &str| format!(r##"<loext:transformation loext:type="{kind}" loext:value="{value}"/>"##);
+    let light = change("lummod", "6000") + &change("lumoff", "4000");
+    let read = |rgb: &str, complex: String| {
+        let block = format!(
+            r##"<calcext:sparkline-groups><calcext:sparkline-group calcext:type="line" calcext:high="true"{rgb}>{complex}<calcext:sparklines><calcext:sparkline calcext:cell-address="Spark.A3" calcext:data-range="Data.A1:Data.B1"/></calcext:sparklines></calcext:sparkline-group></calcext:sparkline-groups>"##
+        );
+        let (wb, _) = read_ods(&package(&spark_body(&block))).unwrap();
+        wb.sheets[1].sparklines[0].looks().colors.high
+    };
+    let white = r##" calcext:color-high="#ffffff""##;
+    assert_eq!(read(white, named("accent1", &change("lummod", "5000"))), Some(Color::Theme(4, -500)));
+    assert_eq!(read("", named("accent1", &light)), Some(Color::Theme(4, 400)));
+    // a colour that is another one in the theme of the workbook stays as it is seen
+    let blue = r##" calcext:color-high="#4472c4""##;
+    assert_eq!(read(blue, named("accent1", "")), Some(Color::Rgb(0x4472C4)));
+    let own = r##" calcext:color-high="#156082""##;
+    assert_eq!(read(own, named("accent1", "")), Some(Color::Theme(4, 0)));
+    // and one changed in a way that is not known too
+    for odd in [change("shade", "5000"), change("lummod", "-1"), change("lummod", "99999999"), change("lumoff", "4000")] {
+        assert_eq!(read(blue, named("accent1", &odd)), Some(Color::Rgb(0x4472C4)), "{odd}");
+    }
+    assert_eq!(read("", named("nothing", "")), None);
+}
+
+#[test]
+fn a_date_axis_is_read_without_its_dates_and_said() {
+    let block = r##"<calcext:sparkline-groups><calcext:sparkline-group calcext:type="line" calcext:date-axis="true" calcext:display-empty-cells-as="gap" calcext:display-x-axis="true"><calcext:sparklines><calcext:sparkline calcext:cell-address="Spark.A3" calcext:data-range="Data.A1:Data.B1"/></calcext:sparklines></calcext:sparkline-group></calcext:sparkline-groups>"##;
+    let (wb, report) = read_ods(&package(&spark_body(block))).unwrap();
+    assert_eq!(wb.sheets[1].sparklines[0].looks(), SparklineLook { axis: true, ..SparklineLook::default() });
+    assert!(report.warnings.iter().any(|w| w.starts_with("1 sparkline groups have a date axis")), "{:#?}", report.warnings);
 }
 
 #[test]
@@ -149,7 +196,7 @@ fn the_sparklines_of_a_file_are_capped_and_the_rest_are_counted() {
 /// The settings of a sparkline the file keeps, without the group's identity (which the file renumbers).
 fn kept(sp: &Sparkline) -> String {
     let group = sp.group.map(|g| (g.minimum, g.maximum, g.empty, g.display_hidden));
-    format!("{} {:?} {:?} {:?} {} {:?} {:?}", sp.cell, sp.kind, sp.color, sp.markers, sp.source, group, sp.group.is_some())
+    format!("{} {:?} {:?} {:?} {} {:?} {:?} {:?}", sp.cell, sp.kind, sp.color, sp.markers, sp.source, group, sp.group.is_some(), sp.looks())
 }
 
 /// `kept`, with a sparkline without a group read as the group LibreOffice writes for it: automatic axes
@@ -175,8 +222,15 @@ fn sparkline_workbook() -> Workbook {
     wb.sheets.clear();
     wb.sheets.push(Arc::new(Sheet::new("Data")));
     let mut sales = Sheet::new("Sales Data");
-    sales.sparklines =
-        vec![Sparkline { cell: at("C1"), source: "A1:B1".into(), kind: SparklineKind::Line, color: Color::Auto, markers: false, group: None }];
+    sales.sparklines = vec![Sparkline {
+        cell: at("C1"),
+        source: "A1:B1".into(),
+        kind: SparklineKind::Line,
+        color: Color::Auto,
+        markers: false,
+        group: None,
+        look: None,
+    }];
     wb.sheets.push(Arc::new(sales));
     let mut spark = Sheet::new("Spark");
     let line = SparklineGroup {
@@ -193,6 +247,17 @@ fn sparkline_workbook() -> Workbook {
         empty: Some(SparklineEmpty::Zero),
         display_hidden: Some(true),
     };
+    let colors = SparklineColors {
+        high: Some(Color::Rgb(0xffc000)),
+        low: Some(Color::Rgb(0x7030a0)),
+        first: Some(Color::Rgb(0x00b050)),
+        last: Some(Color::Rgb(0x00b0f0)),
+        negative: Some(Color::Rgb(0xc00000)),
+        axis: Some(Color::Rgb(0x808080)),
+        markers: Some(Color::Rgb(0x123456)),
+    };
+    let looks = SparklineLook { weight: 1.5, high: true, first: true, axis: true, colors, ..SparklineLook::default() };
+    let turned = SparklineLook { low: true, last: true, negative: true, right_to_left: true, colors, ..SparklineLook::default() };
     spark.sparklines = vec![
         Sparkline {
             cell: at("G1"),
@@ -201,6 +266,7 @@ fn sparkline_workbook() -> Workbook {
             color: Color::Rgb(0x376092),
             markers: true,
             group: Some(line),
+            look: Some(Arc::new(looks.clone())),
         },
         Sparkline {
             cell: at("G2"),
@@ -209,6 +275,7 @@ fn sparkline_workbook() -> Workbook {
             color: Color::Rgb(0x376092),
             markers: true,
             group: Some(line),
+            look: Some(Arc::new(looks.clone())),
         },
         Sparkline {
             cell: at("H1"),
@@ -217,8 +284,17 @@ fn sparkline_workbook() -> Workbook {
             color: Color::Rgb(0x00aa00),
             markers: false,
             group: Some(column),
+            look: Some(Arc::new(turned)),
         },
-        Sparkline { cell: at("H2"), source: "=Data!A1:E1*2".into(), kind: SparklineKind::Line, color: Color::Auto, markers: false, group: None },
+        Sparkline {
+            cell: at("H2"),
+            source: "=Data!A1:E1*2".into(),
+            kind: SparklineKind::Line,
+            color: Color::Auto,
+            markers: false,
+            group: None,
+            look: None,
+        },
         Sparkline {
             cell: at("I1"),
             source: "Data!A1:B1".into(),
@@ -226,6 +302,7 @@ fn sparkline_workbook() -> Workbook {
             color: Color::Theme(5, 0),
             markers: false,
             group: None,
+            look: None,
         },
     ];
     wb.sheets.push(Arc::new(spark));
@@ -254,6 +331,31 @@ fn the_sparklines_of_a_workbook_read_back_with_their_settings() {
     assert_eq!(sales[0].source, "'Sales Data'!A1:B1", "a source without a sheet plots its own sheet");
 
     assert!(warnings.iter().any(|w| w.contains("sparklines whose data is not one range of cells")), "{warnings:#?}");
+}
+
+#[test]
+fn a_sparkline_that_tells_no_colours_is_written_with_the_ones_it_is_seen_in() {
+    let mut wb = Workbook::new();
+    let at = CellRef::new(0, 1);
+    let sheet = wb.sheet_mut(0).unwrap();
+    let mut dated = Sparkline::new(at, "A1:A5", SparklineKind::Line, Color::Auto);
+    dated.set_look(SparklineLook { high: true, axis: true, dates: Some("B1:B5".into()), ..SparklineLook::default() });
+    dated.markers = true;
+    let tinted = Sparkline::new(CellRef::new(1, 1), "A1:A5", SparklineKind::Column, Color::Theme(5, 400));
+    let dark = Sparkline::new(CellRef::new(2, 1), "A1:A5", SparklineKind::Column, Color::Theme(4, -250));
+    sheet.sparklines = vec![dated, tinted.clone(), dark.clone()];
+    let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("date axes of sparklines")), "{warnings:#?}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    let read = &back.sheets[0].sparklines;
+    let blue = Color::Rgb(0x376092);
+    assert_eq!((read[0].color, read[0].markers), (blue, true));
+    let colors =
+        SparklineColors { high: Some(SparklineColors::SET_OFF), axis: Some(SparklineColors::AXIS), markers: Some(blue), ..Default::default() };
+    assert_eq!(read[0].looks(), SparklineLook { high: true, axis: true, colors, ..SparklineLook::default() });
+    // the plain look of columns, and colours of the theme with their tints
+    assert_eq!((read[1].color, &read[1].look), (tinted.color, &None));
+    assert_eq!((read[2].color, &read[2].look), (dark.color, &None));
 }
 
 #[test]

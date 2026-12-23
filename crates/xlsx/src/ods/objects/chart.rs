@@ -4,7 +4,7 @@
 
 use craft_xml::El;
 use gridcraft_core::{CellRef, RangeRef, col_to_letters};
-use gridcraft_model::{Chart, ChartKind, Color, LegendPos, Series};
+use gridcraft_model::{Chart, ChartKind, Color, LegendPos, Plotted, Series, SparklineEmpty};
 
 use super::super::xml::displayed_text;
 use super::super::{SheetMap, parse_part};
@@ -109,6 +109,7 @@ fn read(root: &El, map: &SheetMap) -> Option<Chart> {
         source: None,
         by_rows: false,
         pivot: None,
+        plotted: plotted(chart_props(style_of(root, plot.attr("chart:style-name")))),
     };
     out.set_drawn_kinds(&drawn, empty);
     Some(out)
@@ -154,6 +155,20 @@ fn drawn_kind(class: &str, flags: &Flags, symbol: Option<&str>, ring: bool) -> O
         _ => return None,
     };
     Some(kind)
+}
+
+/// Which cells of its data a chart plots: the style of its plot area says it. LibreOffice leaves out
+/// that the hidden ones are, and writes that they are not.
+fn plotted(props: Option<&El>) -> Plotted {
+    let prop = |name: &str| props.and_then(|props| props.attr(name));
+    Plotted {
+        hidden: prop("chart:include-hidden-cells") != Some("false"),
+        blanks: match prop("chart:treat-empty-cells") {
+            Some("use-zero") => SparklineEmpty::Zero,
+            Some("ignore") => SparklineEmpty::Span,
+            _ => SparklineEmpty::Gap,
+        },
+    }
 }
 
 /// The flags of the style the plot area names.

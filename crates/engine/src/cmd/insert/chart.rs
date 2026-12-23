@@ -302,6 +302,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
         by_rows,
         pivot: None,
+        plotted: Default::default(),
     };
     Ok((sheet, chart))
 }
@@ -337,9 +338,12 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             _ => Err(bad("quartiles", "expected exclusive or inclusive")),
         })
         .transpose()?;
+    let blanks = crate::cmd::sparkline::empty_cells("chart.set", p)?;
     edit(s, |cx| {
         let sh = cx.sheet_mut(si)?;
         let Some(c) = sh.charts.get_mut(ci) else { return Ok(Json::Null) };
+        c.plotted.blanks = blanks.unwrap_or(c.plotted.blanks);
+        c.plotted.hidden = bool_param(p, "hiddenCells").unwrap_or(c.plotted.hidden);
         if let Some(t) = str_param(p, "type") {
             let kind = chart_kind(t, str_param(p, "subtype").unwrap_or(""));
             // A new type (other than a combo) applies to every series, as choosing it did before

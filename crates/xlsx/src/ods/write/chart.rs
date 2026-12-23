@@ -6,7 +6,7 @@
 
 use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, RangeRef, Value, split_sheet};
-use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Workbook};
+use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, SparklineEmpty, Workbook};
 
 use super::Ctx;
 use super::text::inline_text;
@@ -172,8 +172,14 @@ fn content_xml(wb: &Workbook, chart: &Chart, kinds: &[ChartKind]) -> (String, Ve
         ));
         table.push_column(values_of(wb, values_ref));
     }
+    let blanks = match chart.plotted.blanks {
+        SparklineEmpty::Gap => "leave-gap",
+        SparklineEmpty::Zero => "use-zero",
+        SparklineEmpty::Span => "ignore",
+    };
     let plot_props = format!(
-        "{}{}{}",
+        " chart:include-hidden-cells=\"{}\" chart:treat-empty-cells=\"{blanks}\"{}{}{}",
+        chart.plotted.hidden,
         if plot.stacked { " chart:stacked=\"true\"" } else { "" },
         if plot.percent { " chart:percentage=\"true\"" } else { "" },
         if plot.vertical { " chart:vertical=\"true\"" } else { "" },

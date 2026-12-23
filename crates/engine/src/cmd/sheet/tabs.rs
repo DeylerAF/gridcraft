@@ -173,6 +173,7 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     fix(t);
                 }
             }
+            crate::cmd::sparkline::of_copied_sheet(&mut sh, &base);
             // Before the ids below: the copy's tables are the objects numbered last.
             let tables = own_tables(&cx.wb, &mut sh);
             // The copied pictures, shapes and kept objects (groups, SmartArt, OLE objects) keep their file

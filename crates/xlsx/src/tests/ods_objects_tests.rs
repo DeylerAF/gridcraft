@@ -103,6 +103,7 @@ fn chart(id: u32, kind: ChartKind, cell: &str, title: Option<&str>, series: Vec<
         source: None,
         by_rows: false,
         pivot: None,
+        plotted: Default::default(),
     }
 }
 

@@ -9,7 +9,9 @@ use craft_drawingml::color::SchemeSlot;
 use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{
+    Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind, Workbook,
+};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
@@ -684,10 +686,23 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         source: None,
         by_rows: false,
         pivot,
+        plotted: root.and_then(|r| r.child("chart")).map(plotted).unwrap_or_default(),
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
     (ch, caches)
+}
+
+/// Which cells of its data a chart plots. Excel leaves out the elements of what it does by default.
+fn plotted(chart: &El) -> Plotted {
+    Plotted {
+        hidden: chart.child("plotVisOnly").is_some_and(|only| !only.flag("val", true)),
+        blanks: match chart.child("dispBlanksAs").map(|blanks| blanks.attr("val").unwrap_or("zero")) {
+            Some("zero") => SparklineEmpty::Zero,
+            Some("span") => SparklineEmpty::Span,
+            _ => SparklineEmpty::Gap,
+        },
+    }
 }
 
 /// A chart part, with the cached points of each series when it is a PivotChart (empty otherwise),
@@ -1399,6 +1414,11 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     if let Some(p) = pos {
         let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/></c:legend>");
     }
-    s.push_str("<c:plotVisOnly val=\"1\"/><c:dispBlanksAs val=\"gap\"/></c:chart></c:chartSpace>");
+    let blanks = match ch.plotted.blanks {
+        SparklineEmpty::Gap => "gap",
+        SparklineEmpty::Zero => "zero",
+        SparklineEmpty::Span => "span",
+    };
+    let _ = write!(s, "<c:plotVisOnly val=\"{}\"/><c:dispBlanksAs val=\"{blanks}\"/></c:chart></c:chartSpace>", u8::from(!ch.plotted.hidden));
     s
 }

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_core::Region;
-use gridcraft_model::{Chart, ChartKind, LineDash, QuartileMethod, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartKind, LineDash, QuartileMethod, SparklineEmpty, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, nice_scale, regional};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};

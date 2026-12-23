@@ -1,5 +1,6 @@
 use super::frame::Bx;
 use super::{Ctx, MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba, WHITE};
+use std::borrow::Cow;
 use std::collections::HashSet;
 
 // ---------------------------------------------------------------- helpers
@@ -132,6 +133,11 @@ pub(super) fn decimate_area(top: Vec<[f32; 2]>, base: Vec<[f32; 2]>, max: usize)
         poly.push(base[ix]);
     }
     poly
+}
+
+/// The points of a line, without the empty ones where `across` says that it goes over them.
+pub(super) fn joined(pts: &[Option<[f32; 2]>], across: bool) -> Cow<'_, [Option<[f32; 2]>]> {
+    if across && pts.iter().any(Option::is_none) { Cow::Owned(pts.iter().filter(|p| p.is_some()).copied().collect()) } else { Cow::Borrowed(pts) }
 }
 
 /// Draws a polyline split at gaps (`None`), decimated when long. With `smooth` (the plot box),

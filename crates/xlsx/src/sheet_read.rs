@@ -13,7 +13,8 @@ use gridcraft_formula::Expr;
 use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, DateGroup, DynamicKind, EditRange, ErrorStyle, FilterCriterion, Formula,
     Hyperlink, LineInfo, NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis,
-    SparklineEmpty, SparklineGroup, SparklineKind, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XmlColumnPr,
+    SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind,
+    XmlColumnPr,
 };
 
 use crate::IoError;
@@ -1358,6 +1359,32 @@ pub fn parse_sqref(s: Option<&str>) -> Vec<RangeRef> {
     s.unwrap_or("").split_whitespace().filter_map(RangeRef::parse).collect()
 }
 
+/// How the sparklines of a group look, besides what each one of them holds.
+fn sparkline_look(cx: &Ctx<'_>, group: &El) -> SparklineLook {
+    let color = |name: &str| group.child(name).map(|color| read_color(color, &cx.palette));
+    SparklineLook {
+        weight: group.attr_f64("lineWeight").filter(|weight| (0.0..=SparklineLook::MAX_WEIGHT).contains(weight)).unwrap_or(SparklineLook::WEIGHT),
+        high: group.flag("high", false),
+        low: group.flag("low", false),
+        first: group.flag("first", false),
+        last: group.flag("last", false),
+        negative: group.flag("negative", false),
+        axis: group.flag("displayXAxis", false),
+        right_to_left: group.flag("rightToLeft", false),
+        // the days are in the cells the group names beside its members
+        dates: group.flag("dateAxis", false).then(|| group.child("f").map(|f| f.text.trim().to_string())).flatten().filter(|f| !f.is_empty()),
+        colors: SparklineColors {
+            high: color("colorHigh"),
+            low: color("colorLow"),
+            first: color("colorFirst"),
+            last: color("colorLast"),
+            negative: color("colorNegative"),
+            axis: color("colorAxis"),
+            markers: color("colorMarkers"),
+        },
+    }
+}
+
 fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
     let Some(members) = group.child("sparklines") else { return };
     let kind = match group.attr("type") {
@@ -1387,10 +1414,11 @@ fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
         empty,
         display_hidden: group.attr_bool("displayHidden"),
     };
+    let look = sparkline_look(cx, group).told(kind);
     for member in members.kids("sparkline") {
         let source = member.child("f").map(|f| f.text.trim().to_string()).unwrap_or_default();
         if let Some(cell) = member.child("sqref").and_then(|q| CellRef::parse(q.text.trim())) {
-            sheet.sparklines.push(Sparkline { cell, source, kind, color, markers, group: Some(settings) });
+            sheet.sparklines.push(Sparkline { cell, source, kind, color, markers, group: Some(settings), look: look.clone() });
         }
     }
     // Old GridCraft files and newly authored sparklines use a one-member gap group.

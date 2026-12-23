@@ -11,6 +11,7 @@ use crate::style::{Color, Style};
 mod graded;
 mod pivot;
 mod print;
+mod sparkline;
 
 pub use graded::{BarAxis, BarDirection, BarLook, IconLook};
 pub use print::ErrorPrintMode;
@@ -20,6 +21,7 @@ pub use pivot::{
     PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
 };
 pub use print::{EditRange, HfPage, LineInfo, NotePrintMode, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
+pub use sparkline::{Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook};
 
 // ---------------------------------------------------------------- tables
 
@@ -762,6 +764,19 @@ pub struct Chart {
     /// whenever the PivotTable is refreshed or its layout changes.
     #[serde(default)]
     pub pivot: Option<String>,
+    /// Which cells of its data are plotted.
+    #[serde(default)]
+    pub plotted: Plotted,
+}
+
+/// Which cells of a chart's data are plotted, besides the ones with a number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plotted {
+    /// Whether the cells of hidden rows and columns are plotted like the others.
+    pub hidden: bool,
+    /// What an empty cell is.
+    pub blanks: SparklineEmpty,
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
@@ -1550,51 +1565,6 @@ impl ShapeFormat {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SparklineKind {
-    #[default]
-    Line,
-    Column,
-    WinLoss,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Sparkline {
-    pub cell: CellRef,
-    pub source: String,
-    pub kind: SparklineKind,
-    pub color: Color,
-    pub markers: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group: Option<SparklineGroup>,
-}
-
-/// Saved settings for one XLSX sparkline group (MS-XLSX CT_SparklineGroup).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SparklineGroup {
-    /// Sheet-local identity. Two groups can have identical settings but different scales.
-    pub id: usize,
-    pub minimum: Option<SparklineAxis>,
-    pub maximum: Option<SparklineAxis>,
-    pub empty: Option<SparklineEmpty>,
-    pub display_hidden: Option<bool>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub enum SparklineAxis {
-    Individual,
-    Group,
-    /// An explicit custom axis can omit its manual bound in XLSX.
-    Custom(Option<f64>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SparklineEmpty {
-    Gap,
-    Zero,
-    Span,
-}
-
 // ---------------------------------------------------------------- filter & sort
 
 /// One checked item of a date tree (`dateGroupItem`): a year, and the month, day, hour, minute and
@@ -1834,6 +1804,7 @@ mod series_kind_tests {
             source: None,
             by_rows: false,
             pivot: None,
+            plotted: Default::default(),
         }
     }
 
@@ -1997,6 +1968,7 @@ mod tests {
             source: None,
             by_rows: false,
             pivot: None,
+            plotted: Default::default(),
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");
         json.as_object_mut().expect("chart object").remove("hole_size");

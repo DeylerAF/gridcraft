@@ -2,15 +2,13 @@
 //! sparklines. LibreOffice writes one `calcext:sparkline-group` for each group, and its members are
 //! `calcext:sparkline` elements that name the cell they sit in and the range they plot.
 //!
-//! The model keeps a group's type, series colour, markers, axes, empty cells and hidden data. Its
-//! other settings (line width, the colours of negative, axis, marker and extreme points, the
-//! first, last, high and low flags, date axis, right to left) have no place in the model yet: a
-//! group that states one is counted in `sparkline_settings` and the setting is left out.
+//! The one setting that is left out is the date axis: the file says that a group has one, but not
+//! where its dates are. Such a group is counted in `sparkline_settings`.
 
 use craft_odf::units;
 use craft_xml::El;
 use gridcraft_core::CellRef;
-use gridcraft_model::{Color, Sparkline, SparklineAxis, SparklineEmpty, SparklineGroup, SparklineKind};
+use gridcraft_model::{Color, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook, Theme};
 
 use super::SheetMap;
 use super::cell::{Budget, Counts};
@@ -21,9 +19,6 @@ use crate::IoError;
 
 /// The most sparklines one file keeps, over all sheets; the rest are counted and not read.
 pub(super) const MAX_SPARKLINES: u64 = 100_000;
-
-/// The line width LibreOffice states for a group that does not change it.
-const DEFAULT_LINE_WIDTH: &str = "0.75pt";
 
 /// Reads the sparkline groups of one `calcext:sparkline-groups` element into `out`, the sheet's
 /// sparklines so far. A member that cannot be read is counted in `counts.unread_sparklines`.
@@ -46,8 +41,10 @@ fn read_group(el: &El, out: &mut Vec<Sparkline>, sheets: &SheetMap, budget: &mut
         Some("stacked") => SparklineKind::WinLoss,
         _ => SparklineKind::Line,
     };
-    let color = series_colour(el)?;
-    let markers = attr(el, "calcext:markers")? == Some("true");
+    let theme = Theme::default();
+    let color = colour(el, "series", &theme)?.unwrap_or(Color::Auto);
+    let markers = is_on(el, "calcext:markers")?;
+    let look = look(el, &theme, (markers, color))?.told(kind);
     let minimum = axis(el, "calcext:min-axis-type", "calcext:manual-min")?;
     let maximum = axis(el, "calcext:max-axis-type", "calcext:manual-max")?;
     let empty = match attr(el, "calcext:display-empty-cells-as")? {
@@ -74,7 +71,7 @@ fn read_group(el: &El, out: &mut Vec<Sparkline>, sheets: &SheetMap, budget: &mut
                     budget.sparklines += 1;
                     members += 1;
                     let group = SparklineGroup { id: start, minimum, maximum, empty, display_hidden };
-                    out.push(Sparkline { cell, source, kind, color, markers, group: Some(group) });
+                    out.push(Sparkline { cell, source, kind, color, markers, group: Some(group), look: look.clone() });
                 }
                 _ => counts.unread_sparklines += 1,
             }
@@ -92,19 +89,77 @@ fn read_group(el: &El, out: &mut Vec<Sparkline>, sheets: &SheetMap, budget: &mut
     {
         only.group = None;
     }
-    if settings_not_kept(el) {
+    if is_on(el, "calcext:date-axis")? {
         counts.sparkline_settings += 1;
     }
     Ok(())
 }
 
-/// The series colour: the theme colour LibreOffice names when it has one, else its RGB value; a
-/// group with neither has the automatic colour.
-fn series_colour(el: &El) -> Result<Color, IoError> {
-    if let Some(theme) = el.child("calcext:sparkline-series-complex-color").and_then(|c| c.attr("loext:theme-type")).and_then(theme_index) {
-        return Ok(Color::Theme(theme, 0));
+fn is_on(el: &El, name: &str) -> Result<bool, IoError> {
+    Ok(attr(el, name)? == Some("true"))
+}
+
+/// How a group draws its members besides its type, the colour of its series and its markers.
+fn look(el: &El, theme: &Theme, (markers, series): (bool, Color)) -> Result<SparklineLook, IoError> {
+    let weight = attr(el, "calcext:line-width")?.and_then(units::length_pt).filter(|pt| (0.0..=SparklineLook::MAX_WEIGHT).contains(pt));
+    let mut look = SparklineLook {
+        weight: weight.unwrap_or(SparklineLook::WEIGHT),
+        high: is_on(el, "calcext:high")?,
+        low: is_on(el, "calcext:low")?,
+        first: is_on(el, "calcext:first")?,
+        last: is_on(el, "calcext:last")?,
+        negative: is_on(el, "calcext:negative")?,
+        axis: is_on(el, "calcext:display-x-axis")?,
+        right_to_left: is_on(el, "calcext:right-to-left")?,
+        dates: None,
+        colors: SparklineColors::default(),
+    };
+    // the file has all the colours: of what is not shown only one that says something is taken
+    let told = |part: &str, on: bool, untold: Color| -> Result<Option<Color>, IoError> {
+        Ok(colour(el, part, theme)?.filter(|color| on || *color != untold))
+    };
+    look.colors = SparklineColors {
+        high: told("high", look.high, SparklineColors::SET_OFF)?,
+        low: told("low", look.low, SparklineColors::SET_OFF)?,
+        first: told("first", look.first, SparklineColors::SET_OFF)?,
+        last: told("last", look.last, SparklineColors::SET_OFF)?,
+        negative: told("negative", look.negative, SparklineColors::SET_OFF)?,
+        axis: told("axis", look.axis, SparklineColors::AXIS)?,
+        markers: told("markers", markers, if series == Color::Auto { SparklineColors::SERIES } else { series })?,
+    };
+    Ok(look)
+}
+
+/// The colour of `part` of a group. LibreOffice writes its RGB value, and beside it the colour of the
+/// theme it is, which is taken where it looks the same in the theme the workbook will have. (It
+/// writes white for one whose theme it did not find.)
+fn colour(el: &El, part: &str, theme: &Theme) -> Result<Option<Color>, IoError> {
+    let stated = attr(el, &format!("calcext:color-{part}"))?.and_then(units::rgb);
+    let named = el.child(&format!("calcext:sparkline-{part}-complex-color")).and_then(theme_colour).filter(|named| {
+        let near = |rgb: u32| {
+            let [r, g, b] = named.resolve(theme).unwrap_or_default();
+            [(r, 16), (g, 8), (b, 0)].iter().all(|(level, shift)| level.abs_diff((rgb >> shift) as u8) <= 2)
+        };
+        stated.is_none_or(|rgb| rgb == 0xFF_FFFF || near(rgb))
+    });
+    Ok(named.or(stated.map(Color::Rgb)))
+}
+
+/// The colour of a theme that a complex colour names, lighter or darker as its transformations say.
+fn theme_colour(el: &El) -> Option<Color> {
+    let index = theme_index(el.attr("loext:theme-type")?)?;
+    let (mut scale, mut offset) = (10_000, 0);
+    for change in el.children("loext:transformation") {
+        let value = change.attr("loext:value")?.parse::<i16>().ok().filter(|value| (0..=10_000).contains(value))?;
+        match change.attr("loext:type")? {
+            "lummod" => scale = value,
+            "lumoff" => offset = value,
+            _ => return None,
+        }
     }
-    Ok(attr(el, "calcext:color-series")?.and_then(units::rgb).map_or(Color::Auto, Color::Rgb))
+    // darker is a part of its own light, and lighter is that and the rest up to white
+    let tint = if offset == 0 { scale - 10_000 } else { offset };
+    (offset == 0 || scale + offset == 10_000).then_some(Color::Theme(index, tint / 10))
 }
 
 /// The model's theme index of a theme colour name (`accent1` is 4, as the model counts them).
@@ -147,26 +202,4 @@ fn member_of(el: &El, sheets: &SheetMap) -> Result<Option<(CellRef, String)>, Io
         return Ok(None);
     }
     Ok(Some((cell, gridcraft_formula::print(&expr))))
-}
-
-/// Whether a group states a setting the model does not hold: any colour but the series colour, a
-/// line width other than the default, a flag that is on, or a complex colour other than the series'.
-fn settings_not_kept(el: &El) -> bool {
-    const COLOURS: [&str; 7] = [
-        "calcext:color-negative",
-        "calcext:color-axis",
-        "calcext:color-markers",
-        "calcext:color-first",
-        "calcext:color-last",
-        "calcext:color-high",
-        "calcext:color-low",
-    ];
-    const FLAGS: [&str; 7] =
-        ["calcext:negative", "calcext:first", "calcext:last", "calcext:high", "calcext:low", "calcext:date-axis", "calcext:right-to-left"];
-    let attr_of = |name: &str| el.attr(name);
-    let width = attr_of("calcext:line-width").is_some_and(|w| w != DEFAULT_LINE_WIDTH);
-    width
-        || COLOURS.iter().any(|name| attr_of(name).is_some())
-        || FLAGS.iter().any(|name| attr_of(name) == Some("true"))
-        || el.elements().any(|c| c.name.ends_with("-complex-color") && c.name != "calcext:sparkline-series-complex-color")
 }

@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::legend::{cat_label, pareto_line_color, point_color};
-use super::lines::decimate;
+use super::lines::{decimate, draw_runs, joined};
 use super::{
     AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
-    QuartileMethod, Rgba, STOCK, Scale, SeriesData, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
+    QuartileMethod, Rgba, STOCK, Scale, SeriesData, SparklineEmpty, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
 };
 
 // ---------------------------------------------------------------- per-pixel merging
@@ -769,11 +769,11 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         ctx.text(p[0], p[1], &t, LABEL_SIZE, TEXT, (align, valign));
     }
     for s in &data.series {
-        let mut pts: Vec<[f32; 2]> = (0..ncat).map(|j| pt(ang(j), sc.frac(s.values.get(j).copied().flatten().unwrap_or(sc.min)) * r)).collect();
-        if let Some(p) = pts.first().copied() {
-            pts.push(p);
-        }
-        ctx.line(pts, s.color, 2.0);
+        let pts: Vec<Option<[f32; 2]>> = (0..ncat).map(|j| s.values.get(j).copied().flatten().map(|value| pt(ang(j), sc.frac(value) * r))).collect();
+        let mut ring = joined(&pts, chart.plotted.blanks == SparklineEmpty::Span).into_owned();
+        // from the last one back to the first one
+        ring.extend(ring.first().copied());
+        draw_runs(ctx, &ring, s.color, 2.0, None);
     }
 }
 

@@ -8750,6 +8750,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         source: None,
         by_rows: false,
         pivot: Some("Graph!PivotTable1".into()),
+        plotted: Default::default(),
         first_slice_angle: 0,
         hole_size: 50,
     });

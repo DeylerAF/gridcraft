@@ -37,7 +37,7 @@ pub(super) struct Counts {
     pub(super) links_unread: u64,
     /// Sparklines, or parts of a sparkline group, that are not read.
     pub(super) unread_sparklines: u64,
-    /// Sparkline groups that state a setting the model does not hold; the setting is left out.
+    /// Sparkline groups with a date axis, which the file does not say the cells of.
     pub(super) sparkline_settings: u64,
 }
 

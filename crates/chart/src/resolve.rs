@@ -2,10 +2,12 @@
 
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
-use gridcraft_model::{Chart, ChartKind, Theme, Workbook, style::apply_tint};
+use gridcraft_model::{Chart, ChartKind, SparklineEmpty, Theme, Workbook, style::apply_tint};
 use gridcraft_numfmt::{NumberFormat, format_value_in};
 
 use crate::{ChartData, Rgba, SeriesData, TrendlineData};
+
+pub(crate) mod shown;
 
 /// Cap on points per series (keeps whole-column references from exploding).
 pub(crate) const MAX_POINTS: usize = 100_000;
@@ -416,17 +418,6 @@ fn defined_name<'a>(wb: &'a Workbook, sheet: usize, t: &str) -> Option<(&'a grid
     wb.name(bare, at).map(|n| (n, n.scope.unwrap_or(at)))
 }
 
-fn to_num(v: &Value) -> Option<f64> {
-    match v {
-        Value::Number(n) if n.is_finite() => Some(*n),
-        _ => None,
-    }
-}
-
-fn nums(wb: &Workbook, sheet: usize, formula: &str, limit: usize) -> Vec<Option<f64>> {
-    eval_list_in(wb, sheet, formula, limit, 0).iter().map(to_num).collect()
-}
-
 /// Number format code of the first cell of a reference ("General" when not a reference).
 fn ref_format(wb: &Workbook, sheet: usize, formula: &str) -> String {
     parse_ref(wb, sheet, formula)
@@ -606,7 +597,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let mut trend_left = MAX_TRENDLINES;
     let mut category_levels = Vec::new();
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
-        let values = nums(wb, sheet, &s.values, limit);
+        let Some(values) = shown::points(wb, sheet, &s.values, limit, chart.plotted.hidden, chart.plotted.blanks) else { continue };
         let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
         let color = s
             .color
@@ -617,22 +608,21 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         let kind = chart.series_kind(i);
         let x = match (&s.categories, numeric_x || matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)) {
             // X values with text in them (labels) are ignored: the points are numbered 1..n.
-            (Some(f), true) => {
-                Some(eval_list_in(wb, sheet, f, limit, 0)).filter(|xs| !xs.iter().any(Value::is_text)).map(|xs| xs.iter().map(to_num).collect())
-            }
+            (Some(f), true) => shown::numbers(wb, sheet, f, limit, chart.plotted.hidden),
             _ => None,
         };
         if categories.is_none()
             && let Some(f) = &s.categories
         {
-            let (mut c, outer) = category_table(wb, sheet, f, &s.values, limit, s.innermost_categories);
+            let shown = if chart.plotted.hidden { None } else { shown::category_table(wb, sheet, (f, &s.values), limit, s.innermost_categories) };
+            let (mut c, outer) = shown.unwrap_or_else(|| category_table(wb, sheet, f, &s.values, limit, s.innermost_categories));
             c.truncate(limit);
             if !c.is_empty() {
                 categories = Some(c);
                 category_levels = outer;
             }
         }
-        let sizes = s.bubble_sizes.as_deref().map(|f| nums(wb, sheet, f, limit));
+        let sizes = s.bubble_sizes.as_deref().and_then(|f| shown::points(wb, sheet, f, limit, chart.plotted.hidden, SparklineEmpty::Gap));
         let trendlines = s
             .trendlines
             .iter()

@@ -6,6 +6,10 @@ use crate::render::{DOWN, MIN_BAR_PX, finalize};
 use crate::resolve::MAX_POINTS;
 use crate::{Prim, Rgba};
 
+mod look;
+
+pub use look::{SparklineData, SparklineScales, draw_sparkline, resolve_sparkline};
+
 /// Draws a sparkline into a `w`×`h` box at the origin. Gaps (`None`) break lines; column and
 /// win/loss sparklines draw negatives in our "down" red.
 pub fn render_sparkline(kind: SparklineKind, values: &[Option<f64>], color: Rgba, markers: bool, w: f32, h: f32) -> Vec<Prim> {

@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
-use gridcraft_model::{Color, NumFmt, Sparkline, SparklineKind};
+use gridcraft_model::{Color, NumFmt, Sparkline, SparklineGroup, SparklineKind};
 use serde_json::{Value as Json, json};
 
 use super::{CommandSpec, EngineError, PROTECTED, Result, Session, bad, bool_param, cmd, edit, has_doc, str_param, target_range, target_sheet};
@@ -277,9 +277,10 @@ fn add_sparklines(s: &mut Session, p: &Json) -> Result<Json> {
     let count = sparks.len();
     edit(s, |cx| {
         let sh = cx.sheet_mut(sheet)?;
+        sh.sparklines.retain(|x| sparks.iter().all(|(cell, _)| *cell != x.cell));
+        let group = (count > 1).then(|| SparklineGroup::alone(super::sparkline::free_group(sh)));
         for (cell, source) in sparks {
-            sh.sparklines.retain(|x| x.cell != cell);
-            sh.sparklines.push(Sparkline { cell, source, kind, color: Color::Theme(4, 0), markers, group: None });
+            sh.sparklines.push(Sparkline { cell, source, kind, color: Color::Theme(4, 0), markers, group, look: None });
         }
         Ok(())
     })?;
