@@ -705,8 +705,11 @@ pub struct Session {
     /// canonical JSON, from [`macros::fingerprint`]).
     pub macro_approvals: std::collections::HashSet<(u64, String)>,
     /// How many macro steps' commands are running. A control action a step starts is nested in a
-    /// macro, and gets no approval from the step's parameters.
+    /// macro: it gets no approval from the step's parameters, and the nesting is limited.
     pub(crate) macro_nest: u32,
+    /// The macro steps the running top-level command has executed, its nested runs included (the
+    /// budget they share). Reset when a top-level command starts.
+    pub(crate) macro_steps: u64,
     /// The macro being debugged, between debugger actions.
     pub macro_debug: Option<macros::debug::Debugger>,
     /// How many times `view.defaultZoom` was given a percent. Like the preference it counts, a
@@ -1061,6 +1064,10 @@ impl Session {
     /// Panics inside commands are caught and reported; the workbook is restored.
     pub fn execute(&mut self, id: &str, params: Json) -> Result<Json> {
         let (spec, query) = self.prepare_command(id)?;
+        // A top-level command starts a new step budget for the macros it runs (nested calls don't).
+        if self.depth == 0 {
+            self.macro_steps = 0;
+        }
         // Independent preference commands during a paused debug run must survive
         // a later macro rollback. Steps execute with the debugger's machine out.
         let external_zoom = (self.depth == 0 && id != "macro.debug" && self.macro_debug.as_ref().is_some_and(|d| !d.stepping()))

@@ -41,6 +41,9 @@ pub const MAX_INPUT_CELLS: u64 = 1_000_000;
 /// The most bytes of parameters one run passes to its commands, all steps together: on the web
 /// build, where there is no clock, this and the step limit bound the work a run does.
 pub const MAX_PARAM_BYTES: u64 = 256 * 1024 * 1024;
+/// The most macro steps' commands one inside another: a control's action that a step runs can start
+/// a macro whose steps do the same. Each level takes stack, so a longer chain is stopped.
+pub const MAX_NESTED_STEPS: u32 = 8;
 /// The most ranges a footprint lists per sheet (the counts stay exact).
 const MAX_LISTED_RANGES: usize = 500;
 
@@ -699,6 +702,14 @@ impl Machine {
         if self.executed > MAX_EXECUTED_STEPS {
             return Err(at(format!("The macro ran more than {MAX_EXECUTED_STEPS} steps and was stopped.")));
         }
+        // The steps of the runs a step starts share one budget per top-level command, so nested
+        // dry runs and runs cannot multiply past it. Top-level steps are counted by their machine.
+        if s.macro_nest > 0 {
+            s.macro_steps = s.macro_steps.saturating_add(1);
+            if s.macro_steps > MAX_EXECUTED_STEPS {
+                return Err(at(format!("The macro ran more than {MAX_EXECUTED_STEPS} steps and was stopped.")));
+            }
+        }
         if self.clock.elapsed_ms().is_some_and(|ms| ms > self.time_limit_ms) {
             return Err(at(format!("The macro ran longer than {} seconds and was stopped.", (self.time_limit_ms / 1000.0).round())));
         }
@@ -837,6 +848,11 @@ impl Machine {
             d.edits = Some(Vec::new());
             d.wb.clone()
         });
+        if s.macro_nest >= MAX_NESTED_STEPS {
+            return Err(fail(format!(
+                "{id} runs inside more than {MAX_NESTED_STEPS} macros, one started by another (a control's action), and was stopped."
+            )));
+        }
         let queued = s.ui_requests.len();
         // Only an approved file step reaches the file system: any other step runs as a script's
         // does, so a command that reads or writes a file under another parameter name can't.

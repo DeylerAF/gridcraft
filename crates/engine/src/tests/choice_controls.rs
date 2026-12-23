@@ -385,3 +385,37 @@ fn an_approval_in_a_macro_step_does_not_approve_a_macro_that_a_control_starts() 
     s.execute("control.setValue", json!({"id": c, "value": true, "approve": true})).unwrap();
     assert_ne!(at(&s, "Z9"), Value::Empty);
 }
+
+/// Check boxes in a chain: the macro of each one sets the next, and the last has none.
+fn chain(s: &mut crate::Session, len: usize) -> Vec<u64> {
+    let ids: Vec<u64> = (0..len)
+        .map(|k| id(&s.execute("insert.checkBoxControl", json!({"at": format!("D{}", k + 2), "link": format!("B{}", k + 1)})).unwrap()))
+        .collect();
+    for k in 0..len - 1 {
+        s.execute(
+            "macro.save",
+            json!({"name": format!("Next{k}"), "steps": [{"command": "control.setValue", "params": {"id": ids[k + 1], "value": true}}]}),
+        )
+        .unwrap();
+        s.execute("control.assign", json!({"id": ids[k], "macro": format!("Next{k}")})).unwrap();
+    }
+    ids
+}
+
+#[test]
+fn a_chain_of_control_actions_completes_when_short_and_stops_past_its_depth_limit() {
+    {
+        let mut short = s();
+        let ids = chain(&mut short, 3);
+        short.execute("control.setValue", json!({"id": ids[0], "value": true})).unwrap();
+        assert_eq!(at(&short, "B3"), Value::Bool(true));
+    }
+    // Each link starts the next macro inside the last one's step; past the limit the whole chain
+    // stops, and nothing it changed stays.
+    let mut long = s();
+    let ids = chain(&mut long, 12);
+    let e = err(long.execute("control.setValue", json!({"id": ids[0], "value": true})));
+    assert!(e.contains("more than 8 macros"), "{e}");
+    assert_eq!(at(&long, "B1"), Value::Empty);
+    assert_eq!(at(&long, "B12"), Value::Empty);
+}
