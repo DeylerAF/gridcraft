@@ -35,10 +35,6 @@ pub struct El {
     /// element has the bit of that child's name set ([`El::lost`]): bit `i` for the caller's
     /// listed name at place `i`, counted from 0 (the names at place 31 and on share the last bit).
     pub cut: u32,
-    /// A shared string lost text immediately before this child.
-    pub text_gap_before: bool,
-    /// A shared string lost text after its last retained child.
-    pub(crate) pending_text_gap: bool,
 }
 
 /// The bit in [`El::cut`] of the caller's listed child name at place `i`.
@@ -424,7 +420,7 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
     fn finish(
         stack: &mut [El],
         root: &mut Option<El>,
-        mut el: El,
+        el: El,
         how: Streaming<'_>,
         cb: &mut dyn FnMut(El) -> Result<(), IoError>,
         tally: &mut Tally,
@@ -492,11 +488,6 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
                             counts.retain(|(slot, n)| *n > 0 || matches!(slot, Slot::Listed(_)));
                         }
                     }
-                    // Preserve a boundary when a shared string loses text at the cap.
-                    // The next retained child carries it; consecutive losses need one boundary.
-                    if direct && parent.name == "si" && listed.is_some() && matches!(el.name.as_str(), "t" | "r") {
-                        parent.pending_text_gap = true;
-                    }
                     // A direct child of a name the caller doesn't list is nothing it reads: losing
                     // it doesn't cut the streamed element. A listed one marks its name's bit there.
                     parent.cut |= match (direct, listed) {
@@ -509,7 +500,6 @@ fn stream(xml: &[u8], how: Streaming<'_>, cb: &mut dyn FnMut(El) -> Result<(), I
                     if tally.kept > MAX_XML_NODES {
                         return Err(IoError::Xml(format!("the part holds more than {MAX_XML_NODES} elements")));
                     }
-                    el.text_gap_before = std::mem::take(&mut parent.pending_text_gap);
                     parent.children.push(el);
                 }
             }
@@ -1220,11 +1210,9 @@ mod tests {
     #[test]
     fn rich_text_reads_each_element_on_its_own() {
         // A surrogate pair split by a run boundary is two escapes, not one character, and a pair
-        // within one element is one character; a dropped part changes nothing.
+        // within one element is one character.
         let run = |text: &str| El { name: "r".into(), children: vec![El { name: "t".into(), text: text.into(), ..El::default() }], ..El::default() };
-        let mut si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
-        assert_eq!(rich_text(&si), "_xD83D__xDE00_");
-        si.children[1].text_gap_before = true;
+        let si = El { children: vec![run("_xD83D_"), run("_xDE00_")], ..El::default() };
         assert_eq!(rich_text(&si), "_xD83D__xDE00_");
         assert_eq!(rich_text(&El { children: vec![run("_xD83D__xDE00_")], ..El::default() }), "😀");
     }
