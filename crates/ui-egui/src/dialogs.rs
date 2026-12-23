@@ -95,6 +95,8 @@ pub struct Dialog {
     pick: Option<RefPick>,
     /// The linked cell's initial display text; unchanged text must not replace a number or formula.
     original_link_text: Option<String>,
+    /// The style Format Cells opened with: its OK sends only what the dialog changed from it.
+    original_style: Option<Json>,
     /// The state of the dialog's reference boxes (RefEdit).
     refs: ref_edit::RefBoxes,
 }
@@ -295,6 +297,7 @@ impl Dialog {
             focus_initialized: false,
             pick: None,
             original_link_text: None,
+            original_style: None,
             refs: ref_edit::RefBoxes::default(),
         }
     }
@@ -324,6 +327,7 @@ impl Dialog {
             focus_initialized: false,
             pick: None,
             original_link_text: None,
+            original_style: None,
             refs: ref_edit::RefBoxes::default(),
         }
     }
@@ -1050,6 +1054,7 @@ impl Dialog {
                 d.tab = p("tab").as_str().unwrap_or("Number").to_string();
                 if let Ok(st) = app.session.run("cell.get", json!({})) {
                     d.values.insert("style".into(), st["style"].clone());
+                    d.original_style = Some(st["style"].clone());
                 }
                 d
             }
