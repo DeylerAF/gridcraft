@@ -454,14 +454,19 @@ fn valid_ymd(sys: DateSystem, y: i64, m: i64, d: i64) -> Option<f64> {
     serial_from_ymd(sys, y, m, d)
 }
 
-/// The year used for dates typed without one, from the system clock (browser clock on wasm).
-/// Falls back to 2026 only when no clock is available.
+/// The year used for dates typed without one: the local year, from the system clock and its UTC offset
+/// (the browser's on wasm), as TODAY reads the day. Falls back to 2026 only when no clock is available.
 pub fn current_year() -> i64 {
-    if let Some(ms) = crate::date::unix_now_ms() {
-        let days = (ms / 86_400_000.0).floor() as i64;
-        return crate::date::civil_from_days(days).0 as i64;
+    match crate::date::unix_now_ms() {
+        Some(ms) => year_at(ms, crate::date::local_offset_minutes()),
+        None => 2026,
     }
-    2026
+}
+
+/// The year of the local date at a Unix time in milliseconds, read at a UTC offset in minutes.
+fn year_at(ms: f64, offset_minutes: i32) -> i64 {
+    let days = ((ms + f64::from(offset_minutes) * 60_000.0) / 86_400_000.0).floor() as i64;
+    i64::from(crate::date::civil_from_days(days).0)
 }
 
 /// Read regional dates, times or bounded date/time tails without quadratic prefix retries.
@@ -999,5 +1004,18 @@ mod tests {
         for text in ["3/4/2026", "10:30", "1 1/2", "abc", "12abc", "", "  ", "TRUE", "#N/A", "((1))", "(-5)", "$(5)%", "(1/2)"] {
             assert_eq!(number_stored_as_text(text), None, "{text}");
         }
+    }
+
+    /// A date typed without a year is in the local year: at 31 December 2025 23:30 UTC it is 2026 in a zone
+    /// one hour ahead of UTC, and 2026 at 00:30 UTC on 1 January is still 2025 one hour behind it.
+    #[test]
+    fn a_date_without_a_year_is_in_the_local_year() {
+        let new_year_utc = 1_767_225_600_000.0;
+        assert_eq!(year_at(new_year_utc - 30.0 * 60_000.0, 0), 2025);
+        assert_eq!(year_at(new_year_utc - 30.0 * 60_000.0, 60), 2026);
+        assert_eq!(year_at(new_year_utc + 30.0 * 60_000.0, 0), 2026);
+        assert_eq!(year_at(new_year_utc + 30.0 * 60_000.0, -60), 2025);
+        assert_eq!(year_at(new_year_utc, -840), 2025, "the lowest offset");
+        assert_eq!(year_at(new_year_utc, 840), 2026, "the highest offset");
     }
 }

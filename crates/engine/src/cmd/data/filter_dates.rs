@@ -2,7 +2,9 @@
 //! dynamic filter, in both date systems. "Today" is the clock TODAY() reads.
 
 use gridcraft_core::Value;
-use gridcraft_core::date::{DateSystem, DateTime, datetime_from_serial, serial_from_ymd, serial_in_system};
+#[cfg(test)]
+use gridcraft_core::date::DateTime;
+use gridcraft_core::date::{DateSystem, datetime_from_serial, serial_from_ymd, serial_in_system};
 use gridcraft_model::{DateGroup, DynamicKind};
 use gridcraft_numfmt::{FormatKind, NumberFormat};
 
@@ -94,7 +96,9 @@ pub fn date_serial(num_fmt: &str, v: &Value) -> Option<f64> {
 }
 
 /// Whether the moment `t` falls in the date-tree item `g`: its year, and the month, day, hour,
-/// minute and second beneath it, as far as the item goes.
+/// minute and second beneath it, as far as the item goes. The filter answers from its index
+/// (`DateItems`); this plain reading is what the tests check the index against.
+#[cfg(test)]
 pub fn group_contains(g: &DateGroup, t: &DateTime) -> bool {
     i32::from(g.year) == t.year
         && g.month.is_none_or(|v| u32::from(v) == t.month)
