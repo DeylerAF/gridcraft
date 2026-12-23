@@ -655,6 +655,23 @@ pub enum UiRequest {
 /// the measure takes (egui's: see `theme::cell_text_width` in the UI crate).
 pub type TextWidth = Arc<dyn Fn(&str, &model::Font, bool) -> f32 + Send + Sync>;
 
+/// The font a print or export draws one text in, as a [`FontSource`] answers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrintFace {
+    /// The face registered with `gridcraft_pdf::register_face`, or a standard font.
+    pub font: gridcraft_pdf::Font,
+    /// Draw the text bold by stroking its glyphs (the face has no bold of its own). For a standard
+    /// font, the bold face of its family is drawn instead; Symbol has none and keeps its own look.
+    pub synthetic_bold: bool,
+    /// Draw the text italic by slanting its glyphs (the face has no italic of its own). For a standard
+    /// font, the oblique face of its family is drawn instead; Symbol has none and keeps its own look.
+    pub synthetic_italic: bool,
+}
+
+/// Asked, for each text a print or export draws, for its font: the family name, bold and italic.
+/// `None` keeps the standard PDF font that the family and style map to, as without a source.
+pub type FontSource = Arc<dyn Fn(&str, bool, bool) -> Option<PrintFace> + Send + Sync>;
+
 #[derive(Default)]
 pub struct Session {
     docs: Vec<DocState>,
@@ -746,6 +763,10 @@ pub struct Session {
     /// Measures cell text for AutoFit Column Width. Without it (CLI, MCP) AutoFit uses
     /// [`cmd::format::approx_text_width`].
     pub text_width: Option<TextWidth>,
+    /// Chooses the font of each text in a print or export: a face registered with
+    /// `gridcraft_pdf::register_face` is embedded in the PDF. Without a source, the standard PDF
+    /// fonts are used, as before.
+    pub font_source: Option<FontSource>,
 }
 
 /// The region a tag names (`pt-BR`, case and `_` insensitive); an error listing the valid tags

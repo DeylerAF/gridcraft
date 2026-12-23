@@ -1,7 +1,7 @@
 use super::draw::{Block, Look, rgb_of};
 use super::{
-    Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, Style, StyleTable, TextDirection, Underline,
-    VAlign, Value, Workbook,
+    Baseline, CellRef, Color, Font, HAlign, MAX_COLS, Page, Point, RangeRef, ReadingOrder, Sheet, StyleTable, TextDirection, Underline, VAlign,
+    Value, Workbook,
 };
 use gridcraft_model::ErrorPrintMode;
 use unicode_segmentation::UnicodeSegmentation;
@@ -148,10 +148,6 @@ fn break_measured_word(word: &str, fits: &impl Fn(&str) -> bool, direction: Text
     }
 }
 
-pub(super) fn font_for(style: &Style) -> Font {
-    Font::styled(Font::family_for(&style.font.name), style.font.bold, style.font.italic)
-}
-
 /// One piece of a rich text line, laid out for print: its text in its own font, size, colour and
 /// height above the baseline, with its width.
 struct Segment {
@@ -184,7 +180,7 @@ fn rich_segments(b: &Block, c: CellRef, cf: Option<&crate::cf::CfLook>, text: &s
             gridcraft_model::VertAlign::Subscript => (nominal * 0.65, -nominal * 0.1),
             gridcraft_model::VertAlign::Baseline => (nominal, 0.0),
         };
-        let font = Font::styled(Font::family_for(&f.name), f.bold, f.italic);
+        let font = b.fonts.font(&f.name, f.bold, f.italic);
         let text = run.text.replace(['\n', '\r'], " ");
         let width = gridcraft_pdf::text_width(font, size, &text);
         out.push(Segment { text, font, size, color: rgb_of(f.color, b.wb).unwrap_or(color), rise, underline: f.underline, strike: f.strike, width });
@@ -361,7 +357,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     }
     let st = &l.style;
     let mut size = st.font.size.clamp(1.0, 409.0) * b.scale;
-    let font = font_for(st);
+    let font = b.fonts.font(&st.font.name, st.font.bold, st.font.italic);
     let pad = PAD_PX * b.k;
     let indent = st.align.indent as f32 * 9.0 * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);

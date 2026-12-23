@@ -2648,3 +2648,46 @@ fn rich_text_prints_each_run_as_its_own_piece_of_the_line() {
     assert!(contains(&pdf, "(bold) Tj"), "bold run drawn");
     assert!(contains(&pdf, "(H) Tj") && contains(&pdf, "(2) Tj") && contains(&pdf, "(O) Tj"), "subscript run drawn");
 }
+
+/// A one-cell sheet with headings and a page header, printed with the font source `source`.
+fn headed_sheet(source: Option<crate::FontSource>) -> Session {
+    let mut s = s();
+    s.font_source = source;
+    s.execute("range.setValues", json!({"range": "A1", "values": [["Source"]]})).unwrap();
+    s.execute("pageLayout.pageSetup", json!({"headings": true, "header": "&LHead"})).unwrap();
+    s
+}
+
+#[test]
+fn font_source_is_asked_for_each_print_font_and_its_answer_is_drawn() {
+    let asked: std::sync::Arc<std::sync::Mutex<Vec<(String, bool, bool)>>> = std::sync::Arc::default();
+    let log = std::sync::Arc::clone(&asked);
+    let source: crate::FontSource = std::sync::Arc::new(move |name: &str, bold: bool, italic: bool| {
+        log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((name.to_string(), bold, italic));
+        Some(crate::PrintFace { font: gridcraft_pdf::Font::Courier, synthetic_bold: false, synthetic_italic: false })
+    });
+    let mut s = headed_sheet(Some(source));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    assert!(asked.iter().any(|(name, _, _)| name == "Arial"), "the headings ask for the sans family: {asked:?}");
+    assert!(contains(&pdf, "/BaseFont /Courier"), "the answer is the font the text is drawn in");
+}
+
+#[test]
+fn a_font_source_without_an_answer_prints_as_without_one() {
+    let mut plain = headed_sheet(None);
+    let mut unanswered = headed_sheet(Some(std::sync::Arc::new(|_: &str, _: bool, _: bool| None)));
+    assert_eq!(pdf_pages(&mut plain), pdf_pages(&mut unanswered));
+}
+
+#[test]
+fn a_standard_font_answer_with_synthetic_emphasis_prints_its_own_bold_and_oblique() {
+    // A standard font takes the bold or oblique of its family, not a stroke or a slant on top of it.
+    let source: crate::FontSource = std::sync::Arc::new(|_: &str, _: bool, _: bool| {
+        Some(crate::PrintFace { font: gridcraft_pdf::Font::Courier, synthetic_bold: true, synthetic_italic: true })
+    });
+    let mut s = headed_sheet(Some(source));
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    assert!(contains(&pdf, "/BaseFont /Courier-BoldOblique"), "the bold oblique of the family is drawn");
+    assert!(!contains(&pdf, "/BaseFont /Courier /"), "the plain Courier is not drawn under the emphasis");
+}

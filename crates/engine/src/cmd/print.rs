@@ -26,12 +26,14 @@ use super::{
 };
 
 pub(crate) mod draw;
+pub(crate) mod fonts;
 mod header_footer;
 mod layout;
 mod objects;
 mod text;
 
 use draw::{Block, GradientBudget, PrintedBlock, draw_block, draw_block_links, draw_headings, make_block, printed_target};
+use fonts::PrintFonts;
 use header_footer::draw_header_footer;
 pub use header_footer::{
     HF_FIELDS, HfContext, HfSection, codes_to_fields, expand_header_footer, fields_to_codes, hf_date_time, join_header_footer, split_header_footer,
@@ -260,8 +262,15 @@ fn render_pdf_with_budgets(
 
 // ---------------------------------------------------------------- commands
 
+/// The options of a print or preview: the page choices, and the session's font source.
+fn print_options(s: &Session, p: &Json, cmd: &str) -> Result<PrintOptions> {
+    let mut opts = PrintOptions::from_params(p, cmd)?;
+    opts.fonts = PrintFonts::new(s.font_source.clone());
+    Ok(opts)
+}
+
 fn build_pdf(s: &mut Session, p: &Json, cmd: &str) -> Result<(Vec<u8>, usize)> {
-    let opts = PrintOptions::from_params(p, cmd)?;
+    let opts = print_options(s, p, cmd)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let (first, last) = opts.page_span(lays.iter().map(|l| l.pages.len()).sum(), cmd)?;
@@ -302,7 +311,7 @@ fn print(s: &mut Session, p: &Json) -> Result<Json> {
 /// the pages in it, under their own numbers.
 fn print_preview(s: &mut Session, p: &Json) -> Result<Json> {
     const CMD: &str = "file.printPreview";
-    let opts = PrintOptions::from_params(p, CMD)?;
+    let opts = print_options(s, p, CMD)?;
     let d = s.doc()?;
     let lays = layouts(&d.wb, &opts);
     let total: usize = lays.iter().map(|l| l.pages.len()).sum();

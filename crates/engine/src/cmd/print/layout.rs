@@ -1,6 +1,7 @@
 use super::draw::cell_look;
+use super::fonts::PrintFonts;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
-use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow, font_for};
+use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow};
 use super::{
     Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
     Visibility, Workbook, bad, bool_param, split_sheet, str_param,
@@ -23,6 +24,8 @@ pub fn paper_size(name: &str) -> (f32, f32) {
 #[derive(Clone, Debug)]
 pub struct SheetLayout {
     pub sheet: usize,
+    /// The fonts the page's text is measured and drawn in.
+    pub fonts: PrintFonts,
     pub settings: PrintSettings,
     pub page_w: f32,
     pub page_h: f32,
@@ -79,6 +82,8 @@ pub struct PrintOptions {
     /// whole job in sheet order. `None` = from the first page, to the last.
     pub from: Option<usize>,
     pub to: Option<usize>,
+    /// The fonts of the print (see [`PrintFonts`]); the standard fonts unless a source is set.
+    pub fonts: PrintFonts,
 }
 
 impl PrintOptions {
@@ -95,7 +100,7 @@ impl PrintOptions {
             }
         }
         let (from, to) = (page_param(p, "from", cmd)?, page_param(p, "to", cmd)?);
-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), from, to })
+        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), from, to, fonts: PrintFonts::default() })
     }
 
     /// The first and last page that print out of a job of `total` pages (1-based, inclusive),
@@ -183,7 +188,7 @@ pub fn print_range(sh: &Sheet) -> Option<RangeRef> {
 
 /// Widens the used range to the right so that plain text overflowing past its last column is not clipped (#2333).
 /// A print area set by the user is kept as it is.
-fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> RangeRef {
+fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef, fonts: &PrintFonts) -> RangeRef {
     let last = r.end.col;
     if sh.print.print_area.is_some() || sh.show_formulas || last + 1 >= MAX_COLS {
         return r;
@@ -214,7 +219,8 @@ fn grow_for_overflow(wb: &Workbook, si: usize, sh: &Sheet, r: RangeRef) -> Range
             continue;
         }
         let text = text.replace(['\n', '\r'], " ");
-        let tw = gridcraft_pdf::text_width(font_for(st), st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
+        let font = fonts.font(&st.font.name, st.font.bold, st.font.italic);
+        let tw = gridcraft_pdf::text_width(font, st.font.size.clamp(1.0, 409.0), &text) / PX_TO_PT;
         let mut need = tw + 2.0 * PAD_PX + f32::from(a.indent) * 9.0 - sh.col_width(c.col);
         let general_centered = a.h == HAlign::General && matches!(v, Value::Bool(_) | Value::Error(_));
         if general_centered || matches!(a.h, HAlign::Center | HAlign::Distributed) {
@@ -311,7 +317,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     }
     let area = match range_override {
         Some(r) => trim_full(sh, r),
-        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
+        None => print_range(sh).map(|r| grow_for_overflow(wb, si, sh, r, &opts.fonts)).unwrap_or(RangeRef::cell(CellRef::new(0, 0))),
     };
     // A print area from a file or JSON can name coordinates past the grid; pagination walks every
     // line of the area (zero-height rows never fill a band), so it is held to the grid first.
@@ -330,6 +336,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     };
     let mut lay = SheetLayout {
         sheet: si,
+        fonts: opts.fonts.clone(),
         settings: st.clone(),
         page_w: pw,
         page_h: ph,
