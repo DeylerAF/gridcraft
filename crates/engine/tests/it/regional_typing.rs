@@ -373,3 +373,29 @@ fn a_regional_whole_number_bound_given_as_a_formula_reads_in_the_region() {
     assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "5"})).unwrap()["ok"], json!(true));
     assert_eq!(s.execute("data.validate", json!({"cell": "A1", "input": "11"})).unwrap()["ok"], json!(false));
 }
+
+#[test]
+fn a_regional_csv_reopens_each_date_as_the_same_day() {
+    let mut s = session("es-ES");
+    // 5 April and 3 February 2026 as es-ES writes them: day first, so every date in the column is
+    // ambiguous to a reader that doesn't know the region.
+    s.execute("cell.set", json!({"cell": "A1", "input": "05/04/2026", "regional": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "A2", "input": "03/02/2026", "regional": true})).unwrap();
+    // A column with a day-first date only (25 September) keeps reading day first, as it always did.
+    s.execute("cell.set", json!({"cell": "B1", "input": "05/04/2026", "regional": true})).unwrap();
+    s.execute("cell.set", json!({"cell": "B2", "input": "25/09/2026", "regional": true})).unwrap();
+    let bytes = {
+        let d = s.doc().unwrap();
+        csv_regional_bytes(&d.wb, false, region_of("es-ES")).unwrap()
+    };
+    let (wb, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead { as_text: false, region: Some(region_of("es-ES")) }).unwrap();
+    let sh = wb.active().unwrap();
+    assert_eq!(sh.value(CellRef::parse("A1").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 4, 5).unwrap()), "5 April, not 4 May");
+    assert_eq!(sh.value(CellRef::parse("A2").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 2, 3).unwrap()), "3 February");
+    assert_eq!(sh.value(CellRef::parse("B1").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 4, 5).unwrap()));
+    assert_eq!(sh.value(CellRef::parse("B2").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 9, 25).unwrap()));
+
+    // The default reader is en-US, so the same text reads month first, as the file has always been read.
+    let (en, _) = open_bytes_csv("regional.csv", &bytes, None, CsvRead::default()).unwrap();
+    assert_eq!(en.active().unwrap().value(CellRef::parse("A1").unwrap()), Value::Number(serial_from_ymd(DateSystem::D1900, 2026, 5, 4).unwrap()));
+}

@@ -97,21 +97,35 @@ enum DateRule {
     MonthFirst,
     /// A value reads only day first (`31/05/2026`), none reads only month first.
     DayFirst,
-    /// Every date is ambiguous (`03/04/2026`): keep the input parser's month-first reading.
+    /// Every date is ambiguous (`03/04/2026`) and no region gives the order: keep the input
+    /// parser's month-first reading.
     Ambiguous,
     /// Values read only day first and values read only month first: the dates stay text.
     Conflict,
 }
 
 impl DateRule {
-    fn of(day_first: usize, month_first: usize, ambiguous: usize) -> Self {
+    /// The rule of a column from its evidence. A column of ambiguous dates alone takes
+    /// `ambiguous_rule`, see [`ambiguous_rule`].
+    fn of(day_first: usize, month_first: usize, ambiguous: usize, ambiguous_rule: DateRule) -> Self {
         match (day_first > 0, month_first > 0, ambiguous > 0) {
             (true, true, _) => Self::Conflict,
             (true, false, _) => Self::DayFirst,
             (false, true, _) => Self::MonthFirst,
-            (false, false, true) => Self::Ambiguous,
+            (false, false, true) => ambiguous_rule,
             (false, false, false) => Self::NoDates,
         }
+    }
+}
+
+/// The rule for a column whose dates are all ambiguous. A file read in a region was written with
+/// that region's date order (the region shows its dates that way), so the region's order decides;
+/// without a region the input parser's month-first reading stays.
+fn ambiguous_rule(region: Option<&Region>) -> DateRule {
+    match region.map(|r| r.date_order) {
+        Some(gridcraft_core::region::DateOrder::Dmy) => DateRule::DayFirst,
+        Some(gridcraft_core::region::DateOrder::Mdy) => DateRule::MonthFirst,
+        Some(gridcraft_core::region::DateOrder::Ymd) | None => DateRule::Ambiguous,
     }
 }
 
@@ -250,8 +264,8 @@ fn sample_records(text: &str, delim: char, quote: char) -> Vec<Vec<String>> {
     rows
 }
 
-/// The date rule for each column, from the sample.
-fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, DateEvidence)> {
+/// The date rule for each column, from the sample, read in `region` when the file is read in one.
+fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem, region: Option<&Region>) -> Vec<(DateRule, DateEvidence)> {
     let width = rows.iter().map(Vec::len).max().unwrap_or(0).min(MAX_COLS as usize);
     let mut columns = vec![DateEvidence::default(); width];
     for row in rows {
@@ -276,7 +290,8 @@ fn infer_date_rules(rows: &[Vec<String>], sys: DateSystem) -> Vec<(DateRule, Dat
             }
         }
     }
-    columns.into_iter().map(|c| (DateRule::of(c.day_first, c.month_first, c.ambiguous), c)).collect()
+    let ambiguous = ambiguous_rule(region);
+    columns.into_iter().map(|c| (DateRule::of(c.day_first, c.month_first, c.ambiguous, ambiguous), c)).collect()
 }
 
 /// Warns when the sample could not choose a date order: an all-ambiguous column keeps the
@@ -351,7 +366,7 @@ pub fn read_csv_with_report(bytes: &[u8], opts: &CsvOptions) -> Result<(Workbook
         }
     };
     let (delim, quote) = stand_ins(body, delim, quote)?;
-    let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system) } else { vec![] };
+    let date_columns = if opts.parse_values { infer_date_rules(&sample_records(body, delim, quote), opts.date_system, opts.region) } else { vec![] };
     let mut report = ReadReport::default();
     date_warnings(&date_columns, &mut report);
     let mut sheet = Sheet::new("Sheet1");
