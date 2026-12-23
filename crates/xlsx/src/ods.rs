@@ -4,6 +4,7 @@
 
 mod cell;
 mod content;
+mod encrypted;
 pub(crate) mod formula;
 mod styles;
 mod views;
@@ -18,6 +19,7 @@ use gridcraft_model::Workbook;
 use crate::package::MAX_ENTRIES;
 use crate::{IoError, ReadReport};
 
+pub use encrypted::{decrypt_ods, is_encrypted_ods};
 pub use write::{write_ods, write_ods_report};
 
 /// The media type of a spreadsheet, and of a spreadsheet template (`.ots`), which reads the same.
@@ -77,7 +79,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     }
     let mut package = craft_odf::Package::open(bytes, &craft_odf::Limits::DEFAULT).map_err(map_odf)?;
     if package.is_encrypted() {
-        return Err(IoError::Format("encrypted ODS files are not supported".into()));
+        return Err(IoError::Format("the ODS file is password-protected; open it with its password".into()));
     }
     let content = package.read("content.xml").map_err(map_odf)?.ok_or_else(|| IoError::Format("the ODS package has no content.xml".into()))?;
 

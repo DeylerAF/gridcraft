@@ -1972,3 +1972,22 @@ fn encode_workbook_as_ods_reopens_with_its_values() {
     let (opened, _) = open_bytes(name, &bytes).unwrap();
     assert_eq!(opened.sheet(0).unwrap().value(CellRef::new(1, 0)), Value::Number(42.0));
 }
+
+#[test]
+fn an_encrypted_ods_asks_for_its_password_and_opens_with_it() {
+    let mut wb = gridcraft_model::Workbook::new();
+    let sheet = std::sync::Arc::make_mut(&mut wb.sheets[0]);
+    let cell =
+        gridcraft_model::Cell { value: gridcraft_core::Value::text("hidden"), formula: None, style: gridcraft_model::StyleId::DEFAULT, py: None };
+    sheet.cells.set(gridcraft_core::CellRef::new(0, 0), cell);
+    let plain = gridcraft_xlsx::write_ods(&wb).expect("the workbook is written");
+    let file = gridcraft_xlsx::testing::encrypt_ods(&plain, "Pass1234");
+
+    let msg = open_bytes_with_password("book.ods", &file, None).unwrap_err().to_string();
+    assert!(msg.contains(PASSWORD_REQUIRED), "got: {msg}");
+    let msg = open_bytes_with_password("book.ods", &file, Some("nope")).unwrap_err().to_string();
+    assert!(msg.contains(WRONG_PASSWORD), "got: {msg}");
+    let (opened, warnings) = open_bytes_with_password("book.ods", &file, Some("Pass1234")).expect("the right password opens it");
+    assert_eq!(warnings.first().map(String::as_str), Some(DECRYPTED_NOTICE));
+    assert_eq!(opened.sheets[0].cell(gridcraft_core::CellRef::new(0, 0)).map(|c| c.value.clone()), Some(gridcraft_core::Value::text("hidden")));
+}
