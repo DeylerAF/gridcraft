@@ -204,6 +204,7 @@ fn libreoffice_opens_the_written_file_and_a_libreoffice_file_round_trips() {
         eprintln!("skipped: GRIDCRAFT_ODS_SCRATCH is not set");
         return;
     };
+    let _profile = super::LIBREOFFICE.lock().unwrap_or_else(|e| e.into_inner());
     let wb = fixture();
     let written = scratch.join("written.ods");
     fs::write(&written, write_ods(&wb).expect("written")).expect("the scratch file is written");
@@ -341,4 +342,42 @@ fn through_libreoffice(scratch: &Path, name: &str, wb: &Workbook) -> Workbook {
     fs::write(&written, write_ods(wb).expect("written")).expect("the scratch file is written");
     let xlsx = soffice(scratch, "xlsx", &written).expect("soffice converts the written file to xlsx");
     read_xlsx(&fs::read(&xlsx).expect("the xlsx")).expect("the xlsx reads").0
+}
+
+#[test]
+fn settings_the_file_cannot_hold_are_named_in_the_warnings() {
+    use gridcraft_model::Orientation;
+    let mut wb = Workbook::new();
+    {
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.print.orientation = Orientation::Landscape;
+        sheet.show_formulas = true;
+    }
+    let (_, warnings) = write_ods_report(&wb, &|_, _| String::new()).unwrap();
+    let text = warnings.join("\n");
+    assert!(text.contains("print settings"), "{text}");
+    assert!(text.contains("sheet view options"), "{text}");
+    // A workbook with the default settings reports nothing.
+    let (_, none) = write_ods_report(&Workbook::new(), &|_, _| String::new()).unwrap();
+    assert!(none.is_empty(), "{none:?}");
+}
+
+/// An OpenDocument spreadsheet template (`.ots`) has the same parts with its own media type, and
+/// reads like the spreadsheet it is based on.
+#[test]
+fn a_template_reads_like_the_spreadsheet_it_is_based_on() {
+    let wb = fixture();
+    let ods = write_ods(&wb).expect("written");
+    let mut package = craft_odf::Package::open(&ods, &craft_odf::Limits::DEFAULT).expect("the written file opens");
+    let mut template = craft_odf::PackageWriter::new("application/vnd.oasis.opendocument.spreadsheet-template");
+    for name in ["content.xml", "styles.xml", "settings.xml", "meta.xml"] {
+        let data = package.read(name).expect("the part reads").expect("the part is there");
+        template.file(name, "text/xml", &data);
+    }
+    let bytes = template.finish().expect("the template is written");
+    assert_eq!(crate::sniff(&bytes), crate::Format::Ods);
+    let (back, _) = read_ods(&bytes).expect("the template reads");
+    assert_eq!(back.sheets.len(), wb.sheets.len());
+    let (a, b) = (wb.sheet(0).expect("a sheet").value(at(0, 0)), back.sheet(0).expect("a sheet").value(at(0, 0)));
+    assert!(same_value(&a, &b), "{a:?} vs {b:?}");
 }
