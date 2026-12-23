@@ -173,9 +173,7 @@ fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -
         para.push_str(&format!(" fo:text-align=\"{h}\""));
     }
     if style.align.indent > 0 {
-        // The indent level as the paragraph's left margin (LibreOffice's step of 0.1042 inch).
-        let level = f64::from(style.align.indent.min(MAX_INDENT));
-        para.push_str(&format!(" fo:margin-left=\"{:.4}in\"", level * 0.10417));
+        para.push_str(&indent_margin(style.align.indent));
     }
     let mut cell = fill_props(style, losses);
     cell.push_str(&borders(&style.borders));
@@ -192,6 +190,13 @@ fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -
         body.push_str(&format!("<style:paragraph-properties{para}/>"));
     }
     body
+}
+
+/// The paragraph margin of an indent level, the indent as LibreOffice writes it: one step of 0.10417 inch
+/// a level, at most `MAX_INDENT` levels.
+pub(super) fn indent_margin(indent: u8) -> String {
+    let level = f64::from(indent.min(MAX_INDENT));
+    format!(" fo:margin-left=\"{:.4}in\"", level * 0.10417)
 }
 
 /// `style:text-properties` for a font, and the font's name for the document's font declarations.

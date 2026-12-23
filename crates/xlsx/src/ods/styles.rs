@@ -149,6 +149,7 @@ impl CellStyles {
         let mut style = Style::default();
         self.font(&chain, &mut style.font);
         dxf_font_flags(&chain, &style.font, &mut style.dxf_stated);
+        dxf_font_effects(&chain, &mut style.font, &mut style.dxf_stated);
         fill(&chain, &mut style.fill);
         style.borders = borders(&chain);
         let aligned = chain.get(PARA, "fo:text-align").is_some()
@@ -343,6 +344,19 @@ fn dxf_font_flags(chain: &Chain<'_>, font: &Font, flags: &mut DxfStated) {
     }
     if chain.get(TEXT, "style:font-name").is_some() || chain.get(TEXT, "fo:font-family").is_some() {
         flags.name = font.name == Font::default().name;
+    }
+}
+
+/// The outline and the shadow of a differential font, as the file states them. A value stated off is
+/// recorded in `flags`, as `dxf_font_flags` records the other properties, so the model keeps it.
+fn dxf_font_effects(chain: &Chain<'_>, font: &mut Font, flags: &mut DxfStated) {
+    if let Some(outline) = chain.get(TEXT, "style:text-outline") {
+        font.outline = outline == "true";
+        flags.outline = !font.outline;
+    }
+    if let Some(shadow) = chain.get(TEXT, "fo:text-shadow") {
+        font.shadow = shadow != "none";
+        flags.shadow = !font.shadow;
     }
 }
 

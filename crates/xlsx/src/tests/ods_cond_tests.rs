@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::style::DxfStated;
+use gridcraft_model::style::{DxfStated, Protection};
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, CfOperator, CfRule, CfValueKind, Color, CondFormat, Fill, Font, HAlign, Sheet, Style, Underline,
     Workbook,
@@ -634,4 +634,65 @@ fn libreoffice_reads_a_quote_in_a_text_rule_of_a_written_ods_as_the_quote() {
         })
         .collect();
     assert_eq!(texts, ["a\"b", "\"x"], "LibreOffice's reading of each text rule");
+}
+
+#[test]
+fn a_conditional_style_keeps_its_outline_shadow_and_indent() {
+    // An outline and a shadow the rule states on, and an outline and a shadow it states off.
+    let outlined = Style {
+        font: Font { outline: true, shadow: true, ..Font::default() },
+        align: Alignment { indent: 2, ..Alignment::default() },
+        ..Style::default()
+    };
+    let stated_off = Style { dxf_stated: DxfStated { outline: true, shadow: true, ..DxfStated::default() }, ..Style::default() };
+    let formats = numbered(vec![
+        format(&["A1:A3"], CfRule::Errors { style: Box::new(outlined) }, false),
+        format(&["B1:B3"], CfRule::Errors { style: Box::new(stated_off) }, false),
+    ]);
+    let (bytes, warnings) = write_ods_report(&workbook(formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    let (back, _) = read(&bytes);
+    assert_eq!(back, formats);
+}
+
+#[test]
+fn a_conditional_style_keeps_its_cell_protection() {
+    let unlocked = Style { protection: Protection { locked: false, hidden: false }, ..Style::default() };
+    let hidden = Style { protection: Protection { locked: true, hidden: true }, ..Style::default() };
+    let formats = numbered(vec![
+        format(&["A1:A3"], CfRule::Errors { style: Box::new(unlocked) }, false),
+        format(&["B1:B3"], CfRule::Errors { style: Box::new(hidden) }, false),
+    ]);
+    let (bytes, warnings) = write_ods_report(&workbook(formats.clone()), &|_, _| String::new()).expect("a writable workbook");
+    assert!(!warnings.iter().any(|w| w.contains("conditional")), "{warnings:#?}");
+    let (back, _) = read(&bytes);
+    assert_eq!(back, formats);
+}
+
+#[test]
+fn condensed_and_extended_fonts_of_a_conditional_style_are_named() {
+    // ODS has no font condense or extend: the save names them and writes the rest of the style.
+    let styled = Style { font: Font { condense: true, extend: true, bold: true, ..Font::default() }, ..Style::default() };
+    let (_, line) = write_with_losses(numbered(vec![format(&["A1:A3"], CfRule::Errors { style: Box::new(styled) }, false)]));
+    assert!(line.contains("condensed and extended fonts"), "{line}");
+}
+
+/// LibreOffice reads the outline, shadow and indent of a written conditional style as the model holds them.
+#[test]
+fn libreoffice_reads_the_outline_shadow_and_indent_of_a_written_ods() {
+    let styled = Style {
+        font: Font { outline: true, shadow: true, ..Font::default() },
+        align: Alignment { indent: 2, ..Alignment::default() },
+        ..Style::default()
+    };
+    let formats = numbered(vec![format(&["A1:A3"], CfRule::Errors { style: Box::new(styled) }, false)]);
+    let (bytes, _) = write_ods_report(&workbook(formats), &|_, _| String::new()).expect("a writable workbook");
+    let Some(xlsx) = libreoffice_xlsx("dxf-effects", &bytes) else {
+        eprintln!("skipped: set GRIDCRAFT_ODS_SCRATCH and GRIDCRAFT_ODS_PROFILE, with soffice on the PATH");
+        return;
+    };
+    let (wb, _) = read_xlsx(&xlsx).expect("LibreOffice's XLSX reads");
+    let style = wb.sheets[0].cond_formats[0].rule.style().expect("a style");
+    assert!(style.font.outline && style.font.shadow, "{style:#?}");
+    assert_eq!(style.align.indent, 2, "{style:#?}");
 }

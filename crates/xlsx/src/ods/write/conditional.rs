@@ -15,7 +15,7 @@ use gridcraft_model::{Alignment, Borders, CfOperator, CfRule, CfValueKind, Color
 
 use super::Ctx;
 use super::Losses;
-use super::styles::{align_h, alignment, borders, fill_props};
+use super::styles::{align_h, alignment, borders, fill_props, indent_margin};
 use super::validation::{body, sheet_ref};
 use crate::ods::conditional::MAX_RANGES;
 
@@ -230,6 +230,18 @@ fn dxf_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) ->
         VertAlign::Subscript => text.push_str(" style:text-position=\"sub 58%\""),
         VertAlign::Baseline => {}
     }
+    // An outline and a shadow are stated on, or off where the format says so, as the bold is above.
+    if font.outline || stated.outline {
+        text.push_str(if font.outline { " style:text-outline=\"true\"" } else { " style:text-outline=\"false\"" });
+    }
+    if font.shadow {
+        text.push_str(" fo:text-shadow=\"1pt 1pt\"");
+    } else if stated.shadow {
+        text.push_str(" fo:text-shadow=\"none\"");
+    }
+    if font.condense || font.extend {
+        losses.features.insert("condensed and extended fonts of conditional formats");
+    }
     let mut cell = String::new();
     if style.fill != Fill::default() {
         cell.push_str(&fill_props(style, losses));
@@ -247,6 +259,22 @@ fn dxf_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) ->
         if let Some(h) = align_h(style.align.h) {
             para.push_str(&format!(" fo:text-align=\"{h}\""));
         }
+        if style.align.indent > 0 {
+            para.push_str(&indent_margin(style.align.indent));
+        }
+    }
+    // An unlocked hidden cell has no spelling in ODS: it is written unlocked, and the save names it.
+    let protect = match (style.protection.locked, style.protection.hidden) {
+        (true, false) => None,
+        (false, false) => Some("none"),
+        (true, true) => Some("hidden-and-protected"),
+        (false, true) => {
+            losses.features.insert("unlocked hidden cells of conditional formats");
+            Some("none")
+        }
+    };
+    if let Some(p) = protect {
+        cell.push_str(&format!(" style:cell-protect=\"{p}\""));
     }
     let mut body = format!("<style:table-cell-properties{cell}/><style:text-properties{text}/>");
     if !para.is_empty() {
