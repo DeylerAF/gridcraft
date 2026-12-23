@@ -34,9 +34,18 @@
 //!   uses. French (Switzerland) writes a decimal point like the other Swiss regions and glibc's
 //!   `fr_CH`, where CLDR has a comma.
 //!
-//! Regions this module doesn't list (`de-AT`, `es-MX`, `en-CA`…) resolve to the main region of
-//! their language through [`lookup`]; their own conventions (a Mexican decimal point) are not
-//! modelled.
+//! The Spanish of the Americas (`es-MX`, `es-US`, `es-CR`, `es-AR`, `es-CO`, `es-CL`, `es-PE`,
+//! `es-GT`, `es-PA`, `es-UY`, `es-VE`, `es-EC`, `es-DO`), `en-CA`, `fr-CA`, `de-AT` and `nl-BE` come
+//! from the same CLDR files, with the glibc locale definitions (`/usr/share/i18n/locales/`) as a
+//! check on the facts (decimal and group marks, date order and separator, the currency symbol and
+//! its place, the 12- or 24-hour clock). Where glibc and CLDR differ, CLDR is used; for `es-MX` glibc
+//! writes a space as the group mark and CLDR a comma. Their month and day names are Spanish, French
+//! or German as in the country: `es-419` and the other Spanish-speaking territories of the
+//! Americas resolve to `es-MX`, Puerto Rico to `es-US`, and [`lookup`] never sends an American
+//! Spanish tag to Spain.
+//!
+//! [`Region::mixed`] builds a region from the numbers of one region, the dates of another and the
+//! money of a third, as a Linux desktop may set `LC_NUMERIC`, `LC_TIME` and `LC_MONETARY` apart.
 
 /// How digits are grouped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +76,9 @@ pub struct Region {
     pub decimal: char,
     pub group: char,
     pub grouping: Grouping,
+    /// The argument separator Excel uses in formulas typed in this region: `;` where the decimal
+    /// mark is a comma and in the Swiss regions, `,` elsewhere.
+    pub list_separator: char,
     pub date_order: DateOrder,
     pub date_sep: char,
     pub time_sep: char,
@@ -113,6 +125,7 @@ pub static EN_US: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Thousands,
+    list_separator: ',',
     date_order: DateOrder::Mdy,
     date_sep: '/',
     time_sep: ':',
@@ -139,6 +152,7 @@ static EN_GB: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Thousands,
+    list_separator: ',',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -165,6 +179,7 @@ static EN_IN: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Indian,
+    list_separator: ',',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -192,6 +207,7 @@ static EN_CH: Region = Region {
     decimal: '.',
     group: '\'',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -218,6 +234,7 @@ static ES_ES: Region = Region {
     decimal: ',',
     group: '.',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -244,6 +261,7 @@ static DE_DE: Region = Region {
     decimal: ',',
     group: '.',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -270,6 +288,7 @@ static DE_CH: Region = Region {
     decimal: '.',
     group: '\'',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -296,6 +315,7 @@ static FR_FR: Region = Region {
     decimal: ',',
     group: '\u{a0}',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -322,6 +342,7 @@ static FR_CH: Region = Region {
     decimal: '.',
     group: '\'',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -348,6 +369,7 @@ static IT_IT: Region = Region {
     decimal: ',',
     group: '.',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -374,6 +396,7 @@ static IT_CH: Region = Region {
     decimal: '.',
     group: '\'',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -400,6 +423,7 @@ static NL_NL: Region = Region {
     decimal: ',',
     group: '.',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '-',
     time_sep: ':',
@@ -426,6 +450,7 @@ static PT_BR: Region = Region {
     decimal: ',',
     group: '.',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -452,6 +477,7 @@ static PT_PT: Region = Region {
     decimal: ',',
     group: '\u{a0}',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '/',
     time_sep: ':',
@@ -478,6 +504,7 @@ static RU_RU: Region = Region {
     decimal: ',',
     group: '\u{a0}',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -504,6 +531,7 @@ static CS_CZ: Region = Region {
     decimal: ',',
     group: '\u{a0}',
     grouping: Grouping::Thousands,
+    list_separator: ';',
     date_order: DateOrder::Dmy,
     date_sep: '.',
     time_sep: ':',
@@ -530,6 +558,7 @@ static JA_JP: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Thousands,
+    list_separator: ',',
     date_order: DateOrder::Ymd,
     date_sep: '/',
     time_sep: ':',
@@ -556,6 +585,7 @@ static KO_KR: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Thousands,
+    list_separator: ',',
     date_order: DateOrder::Ymd,
     date_sep: '-',
     time_sep: ':',
@@ -582,6 +612,7 @@ static ZH_CN: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Thousands,
+    list_separator: ',',
     date_order: DateOrder::Ymd,
     date_sep: '/',
     time_sep: ':',
@@ -608,6 +639,7 @@ static ZH_TW: Region = Region {
     decimal: '.',
     group: ',',
     grouping: Grouping::Thousands,
+    list_separator: ',',
     date_order: DateOrder::Ymd,
     date_sep: '/',
     time_sep: ':',
@@ -627,9 +659,498 @@ static ZH_TW: Region = Region {
     currency_format_int: "\"NT$\"#,##0",
 };
 
-static ALL: [&Region; 20] = [
-    &EN_US, &EN_GB, &EN_IN, &EN_CH, &ES_ES, &DE_DE, &DE_CH, &FR_FR, &FR_CH, &IT_IT, &IT_CH, &NL_NL, &PT_BR, &PT_PT, &RU_RU, &CS_CZ, &JA_JP, &KO_KR,
-    &ZH_CN, &ZH_TW,
+const ES_MONTHS: [&str; 12] =
+    ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const ES_MONTHS_ABBR: [&str; 12] = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const ES_DAYS: [&str; 7] = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const ES_DAYS_ABBR: [&str; 7] = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+
+/// Mexican Spanish: the decimal point and the dd/mm/yyyy date of Mexico's conventions, a
+/// 12-hour clock. The Spanish of the other American regions below follows the same pattern.
+static ES_MX: Region = Region {
+    tag: "es-MX",
+    name: "Español (México)",
+    lcid: 0x080A,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "$",
+    currency_format: "\"$\" #,##0.00",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Spanish (United States): the US order of the date, a decimal point and a 12-hour clock.
+static ES_US: Region = Region {
+    tag: "es-US",
+    name: "Español (Estados Unidos)",
+    lcid: 0x540A,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Mdy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "m/d/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "m/d/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a. m.", "p. m."],
+    currency: "$",
+    currency_format: "\"$\" #,##0.00",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Costa Rican Spanish: a decimal comma, a space between groups, the colón.
+static ES_CR: Region = Region {
+    tag: "es-CR",
+    name: "Español (Costa Rica)",
+    lcid: 0x140A,
+    decimal: ',',
+    group: '\u{a0}',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "₡",
+    currency_format: "\"₡\" #,##0.00",
+    currency_format_int: "\"₡\" #,##0",
+};
+
+/// Argentine Spanish: a decimal comma and a full stop between groups, a 24-hour clock.
+static ES_AR: Region = Region {
+    tag: "es-AR",
+    name: "Español (Argentina)",
+    lcid: 0x2C0A,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd/mm/yyyy hh:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: AM_PM,
+    currency: "$",
+    currency_format: "\"$\" #,##0.00",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Colombian Spanish: a decimal comma, a full stop between groups, a 12-hour clock.
+static ES_CO: Region = Region {
+    tag: "es-CO",
+    name: "Español (Colombia)",
+    lcid: 0x240A,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a. m.", "p. m."],
+    currency: "$",
+    currency_format: "\"$\" #,##0.00",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Chilean Spanish: a decimal comma, a full stop between groups, a 24-hour clock, and the peso
+/// with no decimals (the peso has none in use).
+static ES_CL: Region = Region {
+    tag: "es-CL",
+    name: "Español (Chile)",
+    lcid: 0x340A,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '-',
+    time_sep: ':',
+    short_date: "dd-mm-yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd-mm-yyyy hh:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: AM_PM,
+    currency: "$",
+    currency_format: "\"$\" #,##0",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Peruvian Spanish: a decimal point, a 12-hour clock, the sol.
+static ES_PE: Region = Region {
+    tag: "es-PE",
+    name: "Español (Perú)",
+    lcid: 0x280A,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "S/",
+    currency_format: "\"S/\" #,##0.00",
+    currency_format_int: "\"S/\" #,##0",
+};
+
+/// Guatemalan Spanish: a decimal point, a 12-hour clock, the quetzal.
+static ES_GT: Region = Region {
+    tag: "es-GT",
+    name: "Español (Guatemala)",
+    lcid: 0x100A,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "Q",
+    currency_format: "\"Q\" #,##0.00",
+    currency_format_int: "\"Q\" #,##0",
+};
+
+/// Panamanian Spanish: a decimal point, a 12-hour clock, the balboa.
+static ES_PA: Region = Region {
+    tag: "es-PA",
+    name: "Español (Panamá)",
+    lcid: 0x180A,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "B/.",
+    currency_format: "\"B/.\" #,##0.00",
+    currency_format_int: "\"B/.\" #,##0",
+};
+
+/// Uruguayan Spanish: a decimal comma, a full stop between groups, a 24-hour clock.
+static ES_UY: Region = Region {
+    tag: "es-UY",
+    name: "Español (Uruguay)",
+    lcid: 0x380A,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd/mm/yyyy hh:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: AM_PM,
+    currency: "$",
+    currency_format: "\"$\" #,##0.00",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Venezuelan Spanish: a decimal comma, a full stop between groups, a 12-hour clock, the bolívar.
+static ES_VE: Region = Region {
+    tag: "es-VE",
+    name: "Español (Venezuela)",
+    lcid: 0x200A,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a. m.", "p. m."],
+    currency: "Bs.",
+    currency_format: "\"Bs.\" #,##0.00",
+    currency_format_int: "\"Bs.\" #,##0",
+};
+
+/// Ecuadorian Spanish: a decimal comma, a full stop between groups, a 24-hour clock, the US dollar.
+static ES_EC: Region = Region {
+    tag: "es-EC",
+    name: "Español (Ecuador)",
+    lcid: 0x300A,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd/mm/yyyy hh:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: AM_PM,
+    currency: "$",
+    currency_format: "\"$\" #,##0.00",
+    currency_format_int: "\"$\" #,##0",
+};
+
+/// Dominican Spanish: a decimal point, a 12-hour clock, the peso marked RD$.
+static ES_DO: Region = Region {
+    tag: "es-DO",
+    name: "Español (República Dominicana)",
+    lcid: 0x1C0A,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd, d \"de\" mmmm \"de\" yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "dd/mm/yyyy h:mm",
+    months: ES_MONTHS,
+    months_abbr: ES_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: ES_DAYS,
+    weekdays_abbr: ES_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "RD$",
+    currency_format: "\"RD$\" #,##0.00",
+    currency_format_int: "\"RD$\" #,##0",
+};
+
+/// Canadian English: the ISO short date, a decimal point and the Canadian dollar, as the
+/// dollar sign before the number.
+static EN_CA: Region = Region {
+    tag: "en-CA",
+    name: "English (Canada)",
+    lcid: 0x1009,
+    decimal: '.',
+    group: ',',
+    grouping: Grouping::Thousands,
+    list_separator: ',',
+    date_order: DateOrder::Ymd,
+    date_sep: '-',
+    time_sep: ':',
+    short_date: "yyyy-mm-dd",
+    long_date: "dddd, mmmm d, yyyy",
+    short_time: "h:mm AM/PM",
+    long_time: "h:mm:ss AM/PM",
+    datetime: "yyyy-mm-dd h:mm",
+    months: EN_MONTHS,
+    months_abbr: EN_MONTHS_ABBR,
+    months_genitive: None,
+    weekdays: EN_DAYS,
+    weekdays_abbr: EN_DAYS_ABBR,
+    am_pm: ["a.m.", "p.m."],
+    currency: "$",
+    currency_format: "\"$\"#,##0.00",
+    currency_format_int: "\"$\"#,##0",
+};
+
+/// Canadian French: a decimal comma, a no-break space between groups, the ISO date, the dollar
+/// after the number.
+static FR_CA: Region = Region {
+    tag: "fr-CA",
+    name: "Français (Canada)",
+    lcid: 0x0C0C,
+    decimal: ',',
+    group: '\u{a0}',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Ymd,
+    date_sep: '-',
+    time_sep: ':',
+    short_date: "yyyy-mm-dd",
+    long_date: "dddd d mmmm yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "yyyy-mm-dd hh:mm",
+    months: ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"],
+    months_abbr: ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juill.", "août", "sept.", "oct.", "nov.", "déc."],
+    months_genitive: None,
+    weekdays: ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"],
+    weekdays_abbr: ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."],
+    am_pm: AM_PM,
+    currency: "$",
+    currency_format: "#,##0.00 \"$\"",
+    currency_format_int: "#,##0 \"$\"",
+};
+
+/// Austrian German: the same names and the dd.mm.yyyy date as Germany, a no-break space between
+/// groups and the euro after the number.
+static DE_AT: Region = Region {
+    tag: "de-AT",
+    name: "Deutsch (Österreich)",
+    lcid: 0x0C07,
+    decimal: ',',
+    group: '\u{a0}',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '.',
+    time_sep: ':',
+    short_date: "dd.mm.yyyy",
+    long_date: "dddd, d. mmmm yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd.mm.yyyy hh:mm",
+    months: ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
+    months_abbr: ["Jän", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"],
+    months_genitive: None,
+    weekdays: ["Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"],
+    weekdays_abbr: ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"],
+    am_pm: AM_PM,
+    currency: "€",
+    currency_format: "#,##0.00 \"€\"",
+    currency_format_int: "#,##0 \"€\"",
+};
+
+/// Belgian Dutch: the Dutch names, a full stop between groups, the slash in the date, the euro
+/// before the number.
+static NL_BE: Region = Region {
+    tag: "nl-BE",
+    name: "Nederlands (België)",
+    lcid: 0x0813,
+    decimal: ',',
+    group: '.',
+    grouping: Grouping::Thousands,
+    list_separator: ';',
+    date_order: DateOrder::Dmy,
+    date_sep: '/',
+    time_sep: ':',
+    short_date: "dd/mm/yyyy",
+    long_date: "dddd d mmmm yyyy",
+    short_time: "hh:mm",
+    long_time: "hh:mm:ss",
+    datetime: "dd/mm/yyyy hh:mm",
+    months: ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"],
+    months_abbr: ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"],
+    months_genitive: None,
+    weekdays: ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"],
+    weekdays_abbr: ["zo", "ma", "di", "wo", "do", "vr", "za"],
+    am_pm: AM_PM,
+    currency: "€",
+    currency_format: "\"€\" #,##0.00",
+    currency_format_int: "\"€\" #,##0",
+};
+
+static ALL: [&Region; 37] = [
+    &EN_US, &EN_GB, &EN_IN, &EN_CH, &EN_CA, &ES_ES, &ES_MX, &ES_US, &ES_CR, &ES_AR, &ES_CO, &ES_CL, &ES_PE, &ES_GT, &ES_PA, &ES_UY, &ES_VE, &ES_EC,
+    &ES_DO, &DE_DE, &DE_CH, &DE_AT, &FR_FR, &FR_CH, &FR_CA, &IT_IT, &IT_CH, &NL_NL, &NL_BE, &PT_BR, &PT_PT, &RU_RU, &CS_CZ, &JA_JP, &KO_KR, &ZH_CN,
+    &ZH_TW,
 ];
 
 /// Every region, English (United States) first.
@@ -681,6 +1202,7 @@ pub fn lookup(tag: &str) -> &'static Region {
             "GB" | "AU" | "NZ" | "IE" => "en-GB",
             "IN" => "en-IN",
             "CH" | "LI" => "en-CH",
+            "CA" => "en-CA",
             _ => "en-US",
         },
         "pt" => match country.as_str() {
@@ -694,20 +1216,43 @@ pub fn lookup(tag: &str) -> &'static Region {
             _ if script == "hant" => "zh-TW",
             _ => "zh-CN",
         },
-        "es" => "es-ES",
+        "es" => match country.as_str() {
+            "US" | "PR" => "es-US",
+            "MX" => "es-MX",
+            "AR" => "es-AR",
+            "CO" => "es-CO",
+            "CL" => "es-CL",
+            "PE" => "es-PE",
+            "GT" => "es-GT",
+            "PA" => "es-PA",
+            "UY" => "es-UY",
+            "VE" => "es-VE",
+            "EC" => "es-EC",
+            "DO" => "es-DO",
+            "CR" => "es-CR",
+            // The other Spanish-speaking territories of the Americas (and UN region 419) use the
+            // Mexican conventions, the largest American market; they are not Spain.
+            c if is_american_country(c) => "es-MX",
+            _ => "es-ES",
+        },
         "de" => match country.as_str() {
             "CH" | "LI" => "de-CH",
+            "AT" => "de-AT",
             _ => "de-DE",
         },
         "fr" => match country.as_str() {
             "CH" | "LI" => "fr-CH",
+            "CA" => "fr-CA",
             _ => "fr-FR",
         },
         "it" => match country.as_str() {
             "CH" | "LI" => "it-CH",
             _ => "it-IT",
         },
-        "nl" => "nl-NL",
+        "nl" => match country.as_str() {
+            "BE" => "nl-BE",
+            _ => "nl-NL",
+        },
         "ru" => "ru-RU",
         "cs" => "cs-CZ",
         "ja" => "ja-JP",
@@ -718,6 +1263,39 @@ pub fn lookup(tag: &str) -> &'static Region {
 }
 
 impl Region {
+    /// A region whose numbers, dates and money come from three regions. The formula argument
+    /// separator follows the numbers, since it follows the decimal mark. Its tag is `mixed`, so
+    /// [`find`] never returns it; a host that wants it for the whole session leaks one copy
+    /// (`Box::leak`) and passes it to `Session::set_region_override`.
+    pub fn mixed(numbers: &Region, dates: &Region, money: &Region) -> Region {
+        Region {
+            tag: "mixed",
+            name: "Mixed regional formats",
+            lcid: dates.lcid,
+            decimal: numbers.decimal,
+            group: numbers.group,
+            grouping: numbers.grouping,
+            list_separator: numbers.list_separator,
+            date_order: dates.date_order,
+            date_sep: dates.date_sep,
+            time_sep: dates.time_sep,
+            short_date: dates.short_date,
+            long_date: dates.long_date,
+            short_time: dates.short_time,
+            long_time: dates.long_time,
+            datetime: dates.datetime,
+            months: dates.months,
+            months_abbr: dates.months_abbr,
+            months_genitive: dates.months_genitive,
+            weekdays: dates.weekdays,
+            weekdays_abbr: dates.weekdays_abbr,
+            am_pm: dates.am_pm,
+            currency: money.currency,
+            currency_format: money.currency_format,
+            currency_format_int: money.currency_format_int,
+        }
+    }
+
     /// True for the characters that separate groups of digits in this region. A region that
     /// groups with a space also accepts the other space-like characters (NBSP, narrow NBSP, thin
     /// space), as people type and paste any of them; one that groups with an apostrophe accepts
@@ -779,6 +1357,17 @@ impl Region {
     }
 }
 
+/// Territories of the Americas (ISO 3166-1 alpha-2 and UN M.49 region 419) for the default
+/// Spanish of a region that the table doesn't list. Spain's own codes are not here.
+fn is_american_country(c: &str) -> bool {
+    const AMERICAS: &[&str] = &[
+        "AG", "AI", "AR", "AW", "BB", "BL", "BM", "BO", "BQ", "BS", "BZ", "CA", "CL", "CO", "CR", "CU", "CW", "DM", "DO", "EC", "FK", "GD", "GF",
+        "GL", "GP", "GT", "GY", "HN", "HT", "JM", "KN", "KY", "LC", "MF", "MQ", "MS", "MX", "NI", "PA", "PE", "PM", "PR", "PY", "SR", "SV", "SX",
+        "TC", "TT", "US", "UY", "VC", "VE", "VG", "VI", "419",
+    ];
+    AMERICAS.contains(&c)
+}
+
 fn is_space_like(c: char) -> bool {
     matches!(c, ' ' | '\u{a0}' | '\u{202f}' | '\u{2009}')
 }
@@ -800,7 +1389,7 @@ mod tests {
             ("pt-PT", "pt-PT"),
             ("pt-AO", "pt-PT"),
             ("de", "de-DE"),
-            ("de-AT", "de-DE"),
+            ("de-AT", "de-AT"),
             ("de_CH.UTF-8", "de-CH"),
             ("de-LI", "de-CH"),
             ("fr-CH", "fr-CH"),
@@ -814,7 +1403,7 @@ mod tests {
             ("en-AU", "en-GB"),
             ("en_GB.UTF-8", "en-GB"),
             ("en-IN", "en-IN"),
-            ("en-CA", "en-US"),
+            ("en-CA", "en-CA"),
             ("zh-Hant", "zh-TW"),
             ("zh-HK", "zh-TW"),
             ("zh", "zh-CN"),
@@ -879,5 +1468,82 @@ mod tests {
         let ch = find("de-CH").unwrap();
         assert!(ch.is_group('\'') && ch.is_group('\u{2019}'));
         assert!(!ch.is_group(' ') && !find("de-DE").unwrap().is_group('\''));
+    }
+    #[test]
+    fn american_spanish_and_the_new_regions_resolve() {
+        let cases = [
+            ("es-419", "es-MX"),
+            ("es-MX", "es-MX"),
+            ("es_MX.UTF-8", "es-MX"),
+            ("es-BO", "es-MX"),
+            ("es-US", "es-US"),
+            ("es-PR", "es-US"),
+            ("es-CR", "es-CR"),
+            ("es-AR", "es-AR"),
+            ("es-CO", "es-CO"),
+            ("es-CL", "es-CL"),
+            ("es-PE", "es-PE"),
+            ("es-GT", "es-GT"),
+            ("es-PA", "es-PA"),
+            ("es-UY", "es-UY"),
+            ("es-VE", "es-VE"),
+            ("es-EC", "es-EC"),
+            ("es-DO", "es-DO"),
+            ("es", "es-ES"),
+            ("es-ES", "es-ES"),
+            ("es-GQ", "es-ES"),
+            ("en-CA", "en-CA"),
+            ("fr-CA", "fr-CA"),
+            ("de-AT", "de-AT"),
+            ("nl-BE", "nl-BE"),
+            ("nl-NL", "nl-NL"),
+            ("pt-PT", "pt-PT"),
+        ];
+        for (tag, expected) in cases {
+            assert_eq!(lookup(tag).tag, expected, "{tag}");
+        }
+    }
+
+    #[test]
+    fn american_regions_keep_their_countrys_conventions() {
+        let mx = find("es-MX").unwrap();
+        assert_eq!((mx.decimal, mx.group, mx.date_order, mx.list_separator), ('.', ',', DateOrder::Dmy, ','));
+        assert!(mx.is_12_hour() && mx.currency_first(), "the dollar sign comes before the number in Mexico");
+        let us = find("es-US").unwrap();
+        assert_eq!((us.decimal, us.date_order), ('.', DateOrder::Mdy));
+        let cr = find("es-CR").unwrap();
+        assert!(cr.is_group('\u{a0}') && cr.currency_first() && cr.currency == "₡" && cr.is_12_hour());
+        let ar = find("es-AR").unwrap();
+        assert!(ar.is_group('.') && !ar.is_12_hour() && ar.decimal == ',');
+        let cl = find("es-CL").unwrap();
+        assert_eq!(cl.currency_format, "\"$\" #,##0", "the peso has no decimals in use");
+        let ca = find("en-CA").unwrap();
+        assert_eq!((ca.date_order, ca.decimal), (DateOrder::Ymd, '.'));
+        assert!(ca.currency_first());
+        let fr_ca = find("fr-CA").unwrap();
+        assert!(!fr_ca.currency_first() && fr_ca.decimal == ',' && fr_ca.date_order == DateOrder::Ymd);
+        let be = find("nl-BE").unwrap();
+        assert!(be.group == '.' && be.currency_first() && be.decimal == ',');
+        let at = find("de-AT").unwrap();
+        assert!(at.is_group('\u{a0}') && !at.currency_first() && at.month_from_name("Jänner") == Some(1));
+    }
+
+    #[test]
+    fn mixed_takes_each_part_from_its_own_region() {
+        let m = Region::mixed(find("es-ES").unwrap(), find("en-US").unwrap(), find("pt-BR").unwrap());
+        assert_eq!((m.decimal, m.group, m.list_separator), (',', '.', ';'));
+        assert_eq!((m.date_order, m.short_date, m.months[0]), (DateOrder::Mdy, "m/d/yyyy", "January"));
+        assert_eq!((m.currency, m.currency_format), ("R$", "\"R$\" #,##0.00"));
+        assert_eq!(find(m.tag), None);
+        let swapped = Region::mixed(find("en-US").unwrap(), find("es-ES").unwrap(), find("en-US").unwrap());
+        assert_eq!((swapped.decimal, swapped.list_separator, swapped.months[0]), ('.', ',', "enero"));
+    }
+
+    #[test]
+    fn the_formula_list_separator_follows_the_decimal_mark_except_in_switzerland() {
+        for r in all() {
+            let expected = if r.decimal == ',' || r.tag.ends_with("-CH") { ';' } else { ',' };
+            assert_eq!(r.list_separator, expected, "{}", r.tag);
+        }
     }
 }
