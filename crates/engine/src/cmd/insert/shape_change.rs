@@ -13,6 +13,11 @@ const ENDS: [&str; 6] = ["none", "triangle", "stealth", "diamond", "oval", "arro
 /// The kind and the geometry of a new shape that is a preset, by its name (`star5`), or `None` for a
 /// name no preset has.
 pub(super) fn of_preset(name: &str) -> Option<(ShapeKind, Option<ShapeGeometry>)> {
+    // A text box is a kind of its own: as a preset it would keep a geometry named `textBox`, which
+    // no drawing preset is, and its kind would fall back to a rectangle.
+    if name == "textBox" {
+        return Some((ShapeKind::TextBox, None));
+    }
     let info = preset::info(name)?;
     let kind = ShapeKind::of_preset(info.name).unwrap_or(ShapeKind::Rectangle);
     // The gallery calls this one an arrow; the plain line is `line`.
@@ -160,6 +165,21 @@ mod tests {
         assert!(change(json!({"preset": "cloudy"})).is_err());
         assert!(change(json!({"end": "sharp"})).is_err());
         assert_eq!(change(json!({"preset": "rect", "flipV": false})).unwrap().geometry, None);
+    }
+
+    /// A text box is a kind, not a preset: changing to one leaves no geometry, and a save keeps the kind.
+    #[test]
+    fn a_shape_changed_to_a_text_box_is_one_without_a_preset_and_stays_one_through_a_save() {
+        let mut s = session();
+        let id = s.execute("insert.shape", json!({"kind": "rectangle"})).unwrap()["shape"].clone();
+        s.execute("shape.change", json!({"id": id, "preset": "textBox"})).unwrap();
+        let changed = shape(&s);
+        assert_eq!((changed.kind, changed.geometry.clone()), (ShapeKind::TextBox, None));
+        let bytes = crate::io::save_bytes(&s.active().unwrap().wb, "b.xlsx").unwrap();
+        let (wb, warnings) = crate::io::open_bytes("b.xlsx", &bytes).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let back = &wb.sheets[0].shapes[0];
+        assert_eq!((back.kind, back.geometry.clone()), (ShapeKind::TextBox, None));
     }
 
     #[test]
