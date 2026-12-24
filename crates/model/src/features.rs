@@ -990,6 +990,14 @@ pub struct Image {
     pub alt: String,
 }
 
+impl Image {
+    /// What [`crate::Workbook::picture_sources`] knows a picture of these bytes by, so that the source goes
+    /// where the picture goes and never with another one: FNV-1a of the bytes, and their number.
+    pub fn source_key(data: &[u8]) -> (u64, usize) {
+        (data.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)), data.len())
+    }
+}
+
 /// What a kept drawing object is, as the file made it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum KeptKind {

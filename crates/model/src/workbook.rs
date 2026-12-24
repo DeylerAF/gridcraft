@@ -1,5 +1,6 @@
 //! Workbooks.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -510,6 +511,11 @@ pub struct Workbook {
     /// CSV or TSV save writes them the same way.
     #[serde(skip)]
     pub text_form: Option<TextForm>,
+    /// What pictures of the workbook are bitmaps of (an SVG drawing, a metafile of LibreOffice), by the
+    /// key of the picture ([`crate::Image::source_key`]): a frame of an OpenDocument file has both, and a
+    /// save to one writes both.
+    #[serde(skip)]
+    pub picture_sources: BTreeMap<(u64, usize), Arc<Vec<u8>>>,
     /// GridCraft macros (typed command lists, not VBA), in the order the macro list shows them.
     /// The JSON format keeps them as this field; xlsx keeps them in hidden defined names.
     #[serde(default, skip_serializing_if = "crate::macros::Macros::is_empty", skip_deserializing)]
@@ -909,6 +915,7 @@ impl Workbook {
             vba_project: None,
             csv_delimiter: None,
             text_form: None,
+            picture_sources: BTreeMap::new(),
             macros: crate::macros::Macros::default(),
             macros_read: vec![],
             macros_unread: Arc::default(),

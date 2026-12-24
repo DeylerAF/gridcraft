@@ -347,6 +347,70 @@ fn pictures_are_stored_once_per_content_and_read_back_at_their_cells() {
 }
 
 #[test]
+fn a_picture_keeps_its_format_and_what_it_is_a_bitmap_of() {
+    let grey = png(4, 3, [0x70, 0x70, 0x70]);
+    let drawing = br#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>"#.to_vec();
+    let mut enhanced = vec![1, 0, 0, 0];
+    enhanced.resize(40, 0);
+    enhanced.extend(b" EMF");
+    let kinds: [(&str, Vec<u8>, &str); 5] = [
+        ("e.emf", enhanced, "image/x-emf"),
+        ("w.wmf", vec![0xD7, 0xCD, 0xC6, 0x9A, 0, 0], "image/x-wmf"),
+        ("t.tif", b"II*\0\x08\0\0\0".to_vec(), "image/tiff"),
+        ("p.webp", b"RIFF\0\0\0\0WEBPVP8 ".to_vec(), "image/webp"),
+        ("m.svm", b"VCLMTF\x01\0".to_vec(), ""),
+    ];
+    let frame = |hrefs: &[&str]| {
+        let images: String = hrefs.iter().map(|href| format!("<draw:image xlink:href=\"Pictures/{href}\"/>")).collect();
+        format!(
+            "<table:table-cell><draw:frame svg:x=\"0in\" svg:y=\"0in\" svg:width=\"1in\" svg:height=\"1in\">{images}</draw:frame></table:table-cell>"
+        )
+    };
+    // each alone, two with the bitmap after them, and one drawing whose bitmap is beside it without being named
+    let cells: String = kinds.iter().map(|(name, ..)| frame(&[name])).collect();
+    let cells = cells + &frame(&["d.svg", "g.png"]) + &frame(&["m.svm", "h.png"]) + &frame(&["b.svg"]) + &frame(&["g.png"]);
+    let body = format!("<table:table table:name=\"Sheet1\"><table:table-row>{cells}</table:table-row></table:table>");
+    let mut parts: Vec<(String, Vec<u8>)> = kinds.iter().map(|(name, data, _)| (format!("Pictures/{name}"), data.clone())).collect();
+    parts.extend(
+        [
+            ("d.svg", drawing.clone()),
+            ("g.png", grey.clone()),
+            ("h.png", png(2, 2, [1, 2, 3])),
+            ("b.svg", drawing.clone()),
+            ("b.png", png(3, 3, [4, 5, 6])),
+        ]
+        .map(|(name, data)| (format!("Pictures/{name}"), data)),
+    );
+    let parts: Vec<(&str, Vec<u8>)> = parts.iter().map(|(name, data)| (name.as_str(), data.clone())).collect();
+    let read = |bytes: &[u8]| read_ods(bytes).expect("the file is read");
+    let (first, report) = read(&package(&body, &parts));
+    // the metafile of LibreOffice with no bitmap is the only one that the window does not draw
+    assert!(report.warnings.iter().any(|w| w.starts_with("1 pictures")), "{:?}", report.warnings);
+    let (again, report) = read(&write_ods(&first).expect("the workbook is written"));
+    assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+    for wb in [&first, &again] {
+        let images = &wb.sheets[0].images;
+        assert_eq!(
+            images.iter().map(|i| i.mime.as_str()).collect::<Vec<_>>(),
+            ["image/x-emf", "image/x-wmf", "image/tiff", "image/webp", "image/png", "image/png", "image/png", "image/png"]
+        );
+        for (image, (_, data, _)) in images.iter().zip(&kinds[..4]) {
+            assert_eq!(image.data.as_slice(), data.as_slice());
+        }
+        let source = |at: usize| wb.picture_sources.get(&Image::source_key(&images[at].data)).map(|source| source.as_slice());
+        assert_eq!(
+            [source(0), source(4), source(5), source(6)],
+            [None, Some(drawing.as_slice()), Some(kinds[4].1.as_slice()), Some(drawing.as_slice())]
+        );
+    }
+    // a picture of its own is a part of its own, and the drawing and the metafile are not in a file of another type
+    let names = entries(&write_ods(&first).expect("the workbook is written"));
+    assert_eq!(names.iter().filter(|name| name.starts_with("Pictures/")).count(), 9, "{names:?}");
+    let other = crate::write_xlsx(&first).expect("the workbook is written");
+    assert!(!entries(&other).iter().any(|name| name.ends_with(".svg") || name.ends_with(".svm")));
+}
+
+#[test]
 fn a_broken_picture_frame_is_left_out_and_reported() {
     let frame = |href: &str, size: &str| format!("<draw:frame{size}><draw:image xlink:href=\"{href}\"/></draw:frame>");
     let body = format!(

@@ -12,6 +12,7 @@ use gridcraft_model::{Anchor, Image, ObjKind, ShapeKind, Sheet};
 use super::Ctx;
 use super::chart;
 use super::shape;
+use crate::ods::objects::source_kind;
 
 /// The package parts the objects need, which `write_ods_report` adds to the package.
 #[derive(Default)]
@@ -91,33 +92,40 @@ fn with_z_index(frame: String, z: usize) -> String {
     }
 }
 
-/// The `draw:frame` of a picture. Its bytes are a package part named by their content, so a
-/// picture that repeats is stored once.
+/// The `draw:frame` of a picture, with what it is a bitmap of before it, when the file it comes from had
+/// that ([`gridcraft_model::Workbook::picture_sources`]).
 fn picture(ctx: &mut Ctx, image: &Image) -> String {
-    let ext = crate::drawing::image_ext(&image.mime, &image.data);
-    if !matches!(ext, "png" | "jpeg" | "gif" | "bmp") {
-        ctx.losses.features.insert("pictures in formats the file does not hold");
-        return String::new();
+    let wb = ctx.wb;
+    let mut images = String::new();
+    if let Some(source) = wb.picture_sources.get(&Image::source_key(&image.data))
+        && let Some((ending, media)) = source_kind(source)
+    {
+        images = image_xml(&stored(&mut ctx.parts, ending, media, source), media);
     }
-    let hash = content_hash(&image.data);
+    let ext = crate::drawing::image_ext(&image.mime, &image.data);
+    let media = crate::drawing::image_content_type(ext);
+    images.push_str(&image_xml(&stored(&mut ctx.parts, ext, media, &image.data), media));
+    let desc = if image.alt.is_empty() { String::new() } else { format!("<svg:desc>{}</svg:desc>", esc(&image.alt)) };
+    format!("<draw:frame draw:name=\"Picture {id}\"{place}>{images}{desc}</draw:frame>", id = image.id, place = placement(&image.anchor))
+}
+
+/// The `draw:image` of the picture at `path`.
+fn image_xml(path: &str, media: &str) -> String {
+    let kind = if media.is_empty() { String::new() } else { format!(" draw:mime-type=\"{media}\"") };
+    format!("<draw:image xlink:href=\"{}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"{kind}/>", esc_attr(path))
+}
+
+/// The package part of a picture, named by its content, so one that repeats is stored once.
+fn stored(parts: &mut Parts, ext: &str, media: &str, picture: &Arc<Vec<u8>>) -> String {
+    let hash = content_hash(picture);
     let mut path = format!("Pictures/{hash:016x}.{ext}");
     let mut n = 1;
-    while let Some((_, data)) = ctx.parts.pictures.get(&path) {
-        if data.as_slice() == image.data.as_slice() {
-            break;
-        }
+    while parts.pictures.get(&path).is_some_and(|(_, data)| data != picture) {
         path = format!("Pictures/{hash:016x}-{n}.{ext}");
         n += 1;
     }
-    let media = crate::drawing::image_content_type(ext);
-    ctx.parts.pictures.entry(path.clone()).or_insert_with(|| (media.to_string(), image.data.clone()));
-    let desc = if image.alt.is_empty() { String::new() } else { format!("<svg:desc>{}</svg:desc>", esc(&image.alt)) };
-    format!(
-        "<draw:frame draw:name=\"Picture {id}\"{place}><draw:image xlink:href=\"{href}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/>{desc}</draw:frame>",
-        id = image.id,
-        place = placement(&image.anchor),
-        href = esc_attr(&path),
-    )
+    parts.pictures.entry(path.clone()).or_insert_with(|| (media.to_string(), picture.clone()));
+    path
 }
 
 /// The position and size of a frame, relative to its cell: `svg:x`, `svg:y`, `svg:width` and

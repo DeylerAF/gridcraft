@@ -153,7 +153,12 @@ pub fn write_ods_report_with(
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta.as_bytes());
     for (path, (media, data)) in &ctx.parts.pictures {
-        pkg.stored(path, media, data.as_slice());
+        // the others are compressed already
+        if [".svg", ".svm", ".tiff", ".bmp", ".emf", ".wmf"].iter().any(|end| path.ends_with(end)) {
+            pkg.file(path, media, data.as_slice());
+        } else {
+            pkg.stored(path, media, data.as_slice());
+        }
     }
     for (index, content) in ctx.parts.charts.iter().enumerate() {
         let folder = format!("Object {}", index + 1);

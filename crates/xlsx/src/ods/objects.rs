@@ -11,6 +11,7 @@ mod chart;
 mod picture;
 mod shape;
 
+pub(super) use picture::source_kind;
 use std::sync::Arc;
 
 use craft_xml::El;
@@ -44,8 +45,9 @@ pub(super) struct Pending {
 
 /// What an object is, and where its content is in the package.
 pub(super) enum Body {
-    /// A picture: the package's path (or `./` path) of its bytes, and its description.
-    Picture { href: String, alt: String },
+    /// A picture: the package's paths (or `./` paths) of its bytes in each format the frame offers, and its
+    /// description.
+    Picture { hrefs: Vec<String>, alt: String },
     /// A chart: the package folder of its object (`./Object 1`).
     Chart { href: String },
     /// A drawn shape, read in full from its element.
@@ -177,10 +179,13 @@ pub(super) fn attach(
                 mode: AnchorMode::MoveAndSize,
             };
             match object.body {
-                Body::Picture { href, alt } => match pictures.load(package, &href) {
-                    Some((mime, data)) => {
+                Body::Picture { hrefs, alt } => match pictures.load(package, &hrefs) {
+                    Some(picture::Loaded { mime, data, source }) => {
                         kept += 1;
-                        sheet.images.push(Image { id, anchor, data, mime, alt });
+                        if let Some(source) = source.filter(|source| picture::source_kind(source).is_some()) {
+                            wb.picture_sources.insert(Image::source_key(&data), source);
+                        }
+                        sheet.images.push(Image { id, anchor, data, mime: mime.to_string(), alt });
                         order.push((z, id));
                     }
                     None => unread += 1,
