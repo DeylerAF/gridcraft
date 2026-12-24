@@ -10,11 +10,12 @@ use crate::{EngineError, Result};
 
 mod sylk;
 
-/// The function library's answers to what the XLSX and XLS readers and the XLSX writer need to know about functions
+/// The function library's answers to what the readers and writers of workbooks need to know about functions
 /// (which names are built in, which parameters take a single value).
 pub const XLSX_FUNCTIONS: gridcraft_xlsx::FunctionInfo = gridcraft_xlsx::FunctionInfo {
     is_builtin: |name| gridcraft_functions::lookup(name).is_some(),
     is_scalar_arg: |name, i| gridcraft_functions::lookup(name).is_none_or(|s| s.is_scalar_arg(i)),
+    open_document: false,
 };
 
 /// File formats GridCraft reads or writes.
@@ -381,7 +382,10 @@ fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, 
         _ => kind.filter(|k| matches!(k, FileKind::Ods | FileKind::Xlsb)),
     };
     if let Some(import) = import {
-        let read = if import == FileKind::Ods { gridcraft_xlsx::read_ods } else { gridcraft_xlsx::read_xlsb };
+        let read = |bytes: &[u8]| match import {
+            FileKind::Ods => gridcraft_xlsx::read_ods_with(bytes, XLSX_FUNCTIONS),
+            _ => gridcraft_xlsx::read_xlsb(bytes),
+        };
         let (wb, report) = read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
         return Ok((wb, report.warnings));
     }
@@ -695,7 +699,8 @@ pub fn ods_warnings(wb: &Workbook) -> Result<Vec<String>> {
 
 /// The ODS file of `wb` and its warnings. A cell's text is the one the program displays, as in CSV.
 fn ods_report(wb: &Workbook) -> Result<(Vec<u8>, Vec<String>)> {
-    gridcraft_xlsx::write_ods_report(wb, &|sh, c| crate::display::value_text(wb, sh, c)).map_err(|e| EngineError::Other(e.to_string()))
+    gridcraft_xlsx::write_ods_report_with(wb, &|sh, c| crate::display::value_text(wb, sh, c), XLSX_FUNCTIONS)
+        .map_err(|e| EngineError::Other(e.to_string()))
 }
 
 /// [`save_file_bytes`] with the warnings its encoding returns (see [`save_bytes_report`]).

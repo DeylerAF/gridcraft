@@ -30,7 +30,7 @@ use gridcraft_model::{CalcMode, DEFAULT_FONT, DEFAULT_FONT_SIZE, Sheet, ShowObje
 
 use super::calc;
 use super::map_odf;
-use crate::IoError;
+use crate::{FunctionInfo, IoError};
 
 /// The media type of a spreadsheet package, which is also its first entry.
 const MIME: &str = "application/vnd.oasis.opendocument.spreadsheet";
@@ -67,6 +67,10 @@ pub(super) struct Ctx<'a> {
     sheet: usize,
     /// The master pages of the workbook, and the page layouts and header and footer styles they use.
     pages: print::Pages,
+    /// Which formulas take arrays, and so stand in a matrix of the file.
+    functions: FunctionInfo,
+    /// The defined names those formulas refer to, as analysed so far.
+    names: crate::array_formula::NameCache,
 }
 
 /// What the file could not hold, counted or named for the warnings.
@@ -97,6 +101,16 @@ pub fn write_ods(wb: &Workbook) -> Result<Vec<u8>, IoError> {
 /// The workbook as the bytes of an `.ods` file, with the text of each cell taken from `text`
 /// (the program's display), and the warnings naming what the file does not hold.
 pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String) -> Result<(Vec<u8>, Vec<String>), IoError> {
+    write_ods_report_with(wb, text, FunctionInfo::default())
+}
+
+/// [`write_ods_report`] with what the function library knows about the functions, which decides the
+/// formulas that stand in a matrix: outside one, a program that reads the file takes one value of a range.
+pub fn write_ods_report_with(
+    wb: &Workbook,
+    text: &dyn Fn(&Sheet, CellRef) -> String,
+    functions: FunctionInfo,
+) -> Result<(Vec<u8>, Vec<String>), IoError> {
     let mut losses = Losses::default();
     let pages = print::Pages::of(wb, &mut losses);
     let mut ctx = Ctx {
@@ -114,6 +128,8 @@ pub fn write_ods_report(wb: &Workbook, text: &dyn Fn(&Sheet, CellRef) -> String)
         cond_room: crate::ods::conditional::Room::default(),
         sheet: 0,
         pages,
+        functions: FunctionInfo { open_document: true, ..functions },
+        names: Default::default(),
     };
     // The calculation settings come first, then the validations, then the sheets and the workbook's
     // names, as ODS orders them.

@@ -27,8 +27,16 @@ const INTERSECT_BP: u8 = 90;
 /// The range operator binds tighter than every other operator, as in the spreadsheet grammar.
 const RANGE_BP: u8 = 100;
 
-/// The function-name prefixes that spell a function the engine knows by its plain name.
-const PREFIXES: [&str; 6] = ["COM.MICROSOFT.", "ORG.OPENOFFICE.", "ORG.LIBREOFFICE.", "COM.SUN.STAR.SHEET.ADDIN.", "_XLFN.", "LEGACY."];
+/// The function-name prefixes that spell a function of Excel by its name there: LibreOffice's, Excel's own,
+/// and the ones the first OpenDocument files gave the functions of the analysis add-in
+/// (`com.sun.star.sheet.addin.Analysis.getEdate`). A function under `ORG.LIBREOFFICE.` or `ORG.OPENOFFICE.`
+/// (`REGEX`, `FOURIER`, `WEEKS`) is one of LibreOffice alone: it keeps the whole name, which is the only one
+/// LibreOffice reads it by.
+const PREFIXES: [&str; 3] = ["COM.MICROSOFT.", "_XLFN.", "COM.SUN.STAR.SHEET.ADDIN.ANALYSIS.GET"];
+
+/// The prefix of the functions OpenFormula took over from Excel under a name it uses itself, or meant to use,
+/// for another function: `LEGACY.FDIST` is Excel's `FDIST`, the right tail, and `FDIST` the left one.
+const LEGACY_PREFIX: &str = "LEGACY.";
 
 /// An operator after an operand.
 #[derive(Clone, Copy)]
@@ -69,14 +77,52 @@ fn infix(t: &Tok) -> Option<(Infix, u8)> {
     })
 }
 
-/// The engine's name of an OpenFormula function: upper case, without the prefixes that other
-/// suites add to it.
-pub(super) fn function_name(raw: &str) -> String {
+/// The engine's call of the OpenFormula function `raw`: Excel's function of the same meaning, which may go by
+/// another name or ask for an argument OpenFormula lets a formula leave out.
+fn call(raw: &str, args: Vec<Expr>) -> Expr {
     let mut name = raw.to_ascii_uppercase();
-    while let Some(rest) = PREFIXES.iter().find_map(|p| name.strip_prefix(p)).map(str::to_string) {
+    let mut of_excel = false;
+    while let Some(rest) = PREFIXES.iter().chain([&LEGACY_PREFIX]).find_map(|p| name.strip_prefix(p)).map(str::to_string) {
         name = rest;
+        of_excel = true;
     }
-    name
+    if of_excel { Expr::Call(name, args) } else { open_call(name, args) }
+}
+
+/// The call of a function under its own OpenFormula name.
+fn open_call(name: String, mut args: Vec<Expr>) -> Expr {
+    let given = args.len();
+    // The values OpenFormula gives the arguments a formula leaves out, and the order Excel wants.
+    match (name.as_str(), given) {
+        ("ROUND" | "ROUNDUP" | "ROUNDDOWN" | "INDEX", 1) => args.push(Expr::Number(0.0)),
+        ("IF", 1) | ("CHISQDIST" | "POISSON", 2) | ("FDIST" | "NORMDIST" | "GAMMADIST", 3) => args.push(Expr::Bool(true)),
+        ("DCOUNT" | "DCOUNTA", 2) => args.insert(1, Expr::Missing),
+        // The mean and the standard deviation of the standard distribution.
+        ("LOGINV" | "LOGNORMDIST", 1 | 2) => {
+            args.resize(2, Expr::Number(0.0));
+            args.push(Expr::Number(1.0));
+        }
+        // The last argument says whether the function is cumulative, which Excel asks for before the bounds.
+        ("BETADIST", 6) => args[3..].rotate_right(1),
+        _ => {}
+    }
+    let excel = match (name.as_str(), given) {
+        ("BETADIST", 6) => "BETA.DIST",
+        ("LOGNORMDIST", 4) => "LOGNORM.DIST",
+        ("HYPGEOMDIST", 5) => "HYPGEOM.DIST",
+        ("FDIST", _) => "F.DIST",
+        ("FINV", _) => "F.INV",
+        ("CHISQDIST", _) => "CHISQ.DIST",
+        ("CHISQINV", _) => "CHISQ.INV",
+        ("SKEWP", _) => "SKEW.P",
+        ("FORMULA", _) => "FORMULATEXT",
+        ("B", 3 | 4) => "BINOM.DIST.RANGE",
+        // OpenFormula rounds a negative number towards zero unless its third argument says otherwise.
+        ("CEILING", _) => "CEILING.MATH",
+        ("FLOOR", _) => "FLOOR.MATH",
+        _ => return Expr::Call(name, args),
+    };
+    Expr::Call(excel.to_string(), args)
 }
 
 /// A literal, as an inline array holds it.
@@ -183,11 +229,10 @@ impl<'a> Parser<'a> {
     fn name(&mut self, name: String) -> Result<Expr, Refused> {
         if self.eat(&Tok::Open) {
             let args = self.args()?;
-            let call = function_name(&name);
-            return Ok(match call.as_str() {
-                "TRUE" if args.is_empty() => Expr::Bool(true),
-                "FALSE" if args.is_empty() => Expr::Bool(false),
-                _ => Expr::Call(call, args),
+            return Ok(match call(&name, args) {
+                Expr::Call(name, args) if args.is_empty() && name == "TRUE" => Expr::Bool(true),
+                Expr::Call(name, args) if args.is_empty() && name == "FALSE" => Expr::Bool(false),
+                call => call,
             });
         }
         Ok(match name.to_ascii_uppercase().as_str() {

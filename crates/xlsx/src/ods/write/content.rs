@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use craft_xml::esc_attr;
-use gridcraft_core::{CellRef, DateSystem, MAX_ROWS, Value};
+use gridcraft_core::{CellRef, DateSystem, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
 
@@ -18,6 +18,7 @@ use super::sparkline;
 use super::text::{esc_attr_counted, esc_counted, paragraphs, styled_paragraphs};
 use super::validation;
 use super::{Ctx, Losses};
+use crate::array_formula::{self, Export};
 use crate::ods::protection;
 
 /// Positions a sheet's merged ranges may cover in one file; a merge past the budget is not written.
@@ -82,7 +83,8 @@ pub(super) fn table(ctx: &mut Ctx, index: usize, sheet: &Sheet) -> String {
     ctx.z_order = Arc::new(objects::ZOrder::of(sheet));
     ctx.anchored = objects::anchors(sheet);
     ctx.sheet = index;
-    let rows = placed_rows(ctx, sheet);
+    let spilled = spilled_cells(sheet);
+    let rows = placed_rows(ctx, sheet, &spilled);
     let last_col = last_column(sheet, &rows);
     out.push_str(&columns(ctx, sheet, last_col));
     out.push_str(&row_groups(ctx, sheet, &rows));
@@ -146,18 +148,27 @@ pub(super) fn named_expressions(ctx: &mut Ctx, wb: &Workbook, keep: impl Fn(&gri
     if out.is_empty() { String::new() } else { format!("<table:named-expressions>{out}</table:named-expressions>") }
 }
 
-/// Every position a sheet places content at, by row and column: its cells, the anchors of its
-/// merged ranges and their covered positions, and a matrix formula's anchor with its size.
-fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet) -> BTreeMap<u32, BTreeMap<u32, Slot<'a>>> {
-    let mut rows: BTreeMap<u32, BTreeMap<u32, Slot<'a>>> = BTreeMap::new();
-    for (addr, cell) in sheet.cells.iter() {
-        rows.entry(addr.row).or_default().insert(addr.col, Slot::Cell { cell: Some(cell), rows: 1, cols: 1 });
-    }
-    for (addr, cell) in sheet.cells.iter() {
-        if let Some(range) = cell.formula.as_ref().and_then(|f| f.array) {
-            let (r, c) = (range.end.row - range.start.row + 1, range.end.col - range.start.col + 1);
-            rows.entry(addr.row).or_default().insert(addr.col, Slot::Cell { cell: Some(cell), rows: r, cols: c });
+/// The cells a formula's further results stand in, with the values they show and the formats of their own:
+/// a file of matrix formulas holds each as a cell with its value.
+fn spilled_cells(sheet: &Sheet) -> BTreeMap<CellRef, Cell> {
+    let mut out = BTreeMap::new();
+    for (anchor, range) in sheet.spill_ranges.iter().filter(|(_, range)| !range.is_single()) {
+        for (at, value) in sheet.spill.range(range.start..=range.end) {
+            let own = sheet.cells.get(*at);
+            if at != anchor && range.contains(*at) && own.is_none_or(|c| c.formula.is_none() && c.value.is_empty()) {
+                out.insert(*at, Cell { value: value.clone(), ..own.cloned().unwrap_or_default() });
+            }
         }
+    }
+    out
+}
+
+/// Every position a sheet places content at, by row and column: its cells and the ones formulas spill
+/// into, and the anchors of its merged ranges and their covered positions.
+fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet, spilled: &'a BTreeMap<CellRef, Cell>) -> BTreeMap<u32, BTreeMap<u32, Slot<'a>>> {
+    let mut rows: BTreeMap<u32, BTreeMap<u32, Slot<'a>>> = BTreeMap::new();
+    for (addr, cell) in sheet.cells.iter().chain(spilled.iter().map(|(at, cell)| (*at, cell))) {
+        rows.entry(addr.row).or_default().insert(addr.col, Slot::Cell { cell: Some(cell), rows: 1, cols: 1 });
     }
     // A note or a link on a cell that holds nothing still needs the cell's element.
     for addr in sheet.comments.keys().chain(sheet.hyperlinks.keys()) {
@@ -335,10 +346,15 @@ fn split_at_title(from: u32, to: u32, title: Option<(u32, u32)>) -> Vec<(u32, u3
 }
 
 /// Adds `count` rows of one shape to `items`, joined to the last item when it is the same row, so
-/// a sheet of a million equal rows is one element.
+/// a sheet of a million equal rows is one element. Rows with the same formula stay apart: in a repeated
+/// row its relative references move down with each copy.
 fn push_item(items: &mut Vec<Item>, level: u8, hidden: bool, xml: String, count: u32, header: bool) {
     match items.last_mut() {
-        Some(last) if last.level == level && last.hidden == hidden && last.header == header && last.xml == xml => last.repeat += count,
+        Some(last)
+            if last.level == level && last.hidden == hidden && last.header == header && last.xml == xml && !xml.contains(" table:formula=\"") =>
+        {
+            last.repeat += count;
+        }
         _ => items.push(Item { level, hidden, header, xml, repeat: count }),
     }
 }
@@ -468,7 +484,7 @@ fn slot_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, row_def
     }
 }
 
-/// A cell's element. `span` is the size of a merge or a matrix anchor, and `None` for a cell a merge covers; `col_default`
+/// A cell's element. `span` is the size of a merge at its anchor, and `None` for a cell a merge covers; `col_default`
 /// says the column states a default style, so a cell with the default style must name it.
 fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, span: Option<(u32, u32)>, col_default: bool) -> (String, bool) {
     let wb = ctx.wb;
@@ -476,8 +492,6 @@ fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, sp
     let span = span.unwrap_or((1, 1));
     let mut attrs = String::new();
     let mut plain = span == (1, 1);
-    // A matrix anchor states its size in the formula attributes; a merge states its span.
-    let matrix = cell.and_then(|c| c.formula.as_deref()).is_some_and(|f| f.array.is_some());
     if let Some(cell) = cell {
         let style = match cell.style {
             StyleId::DEFAULT if col_default => Some("Default".to_string()),
@@ -490,7 +504,7 @@ fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, sp
         if cell.formula.is_some() {
             plain = false;
         }
-        attrs.push_str(&formula_attrs(ctx, cell.formula.as_deref(), addr, span));
+        attrs.push_str(&formula_attrs(ctx, sheet, cell.formula.as_deref(), addr));
         attrs.push_str(&value_attrs(ctx, wb, cell, cell.formula.is_some()));
     }
     let note = sheet.comments.get(&addr).filter(|_| !covered);
@@ -501,7 +515,7 @@ fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, sp
     if let Some(name) = ctx.cell_validation.get(&addr).filter(|_| !covered) {
         attrs.push_str(&format!(" table:content-validation-name=\"{}\"", esc_attr(name)));
     }
-    if span != (1, 1) && !matrix {
+    if span != (1, 1) {
         attrs.push_str(&format!(" table:number-columns-spanned=\"{}\" table:number-rows-spanned=\"{}\"", span.1, span.0));
     }
     let mut inner = String::new();
@@ -544,9 +558,10 @@ fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, sp
     (xml, plain)
 }
 
-/// `table:formula` (and the matrix size of an array formula) for the formula of the cell at `at`. A
-/// formula with no OpenFormula spelling is left out: the cell keeps its value, and the save reports it.
-fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, at: CellRef, span: (u32, u32)) -> String {
+/// `table:formula` for the formula of the cell at `at`, and the size of the matrix it stands in when it is an
+/// array formula, fills more cells than its own or takes arrays where a formula outside a matrix takes one
+/// value. A formula with no OpenFormula spelling is left out: the cell keeps its value, and the save reports it.
+fn formula_attrs(ctx: &mut Ctx, sheet: &Sheet, formula: Option<&Formula>, at: CellRef) -> String {
     let Some(f) = formula else { return String::new() };
     let parsed;
     let expr: &Expr = match &f.expr {
@@ -563,12 +578,27 @@ fn formula_attrs(ctx: &mut Ctx, formula: Option<&Formula>, at: CellRef, span: (u
             }
         },
     };
+    let mut matrix = f.array.or_else(|| sheet.spill_ranges.get(&at).copied().filter(|r| !r.is_single()));
+    let single;
+    let expr = match f.array.is_none().then(|| array_formula::export(ctx.wb, ctx.sheet, at, f, ctx.functions, &mut ctx.names)) {
+        None | Some(Export::Unchanged) => expr,
+        Some(Export::Dynamic) => {
+            matrix = matrix.or(Some(RangeRef::cell(at)));
+            expr
+        }
+        // Without the `@` that a formula outside a matrix implies.
+        Some(Export::Legacy(e)) => {
+            single = e;
+            &single
+        }
+    };
     match formula::formula_text(ctx.wb, Some((ctx.sheet, at)), expr, &mut ctx.losses) {
         Ok(text) => {
             formula::unknown_functions(expr, &mut ctx.losses.unknown_functions);
             let mut attrs = format!(" table:formula=\"{}\"", esc_attr_counted(&text, &mut ctx.losses.text));
-            if f.array.is_some() {
-                attrs.push_str(&format!(" table:number-matrix-columns-spanned=\"{}\" table:number-matrix-rows-spanned=\"{}\"", span.1, span.0));
+            if let Some(range) = matrix {
+                let (cols, rows) = (range.width(), range.height());
+                attrs.push_str(&format!(" table:number-matrix-columns-spanned=\"{cols}\" table:number-matrix-rows-spanned=\"{rows}\""));
             }
             attrs
         }

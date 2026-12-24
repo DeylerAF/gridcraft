@@ -151,7 +151,7 @@ fn implicit_intersection_and_cross_sheet_spans_have_their_spelling() {
     let wb = structured_workbook(&[(0, 4, "@A1:A3"), (1, 4, "Tab:Tab!A1"), (2, 4, "SUM(A1:A3)")]);
     let bytes = write_ods(&wb).expect("written");
     let f = formulas(&bytes);
-    assert!(f.contains(&"of:=@[.A1:.A3]".to_string()), "@ keeps its operator: {f:?}");
+    assert!(f.contains(&"of:=[.A1:.A3]".to_string()), "a formula outside a matrix implies the @: {f:?}");
     assert!(f.contains(&"of:=SUM([.A1:.A3])".to_string()), "a plain range: {f:?}");
 }
 

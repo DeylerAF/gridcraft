@@ -38,7 +38,50 @@ fn arithmetic_functions_and_literals_translate() {
 fn library_function_names_lose_their_prefixes() {
     assert_eq!(engine("of:=COM.MICROSOFT.CONCAT(\"a\";\"b\")").unwrap(), "CONCAT(\"a\",\"b\")");
     assert_eq!(engine("of:=_xlfn.CONCAT(\"a\";\"b\")").unwrap(), "CONCAT(\"a\",\"b\")");
-    assert_eq!(engine("of:=ORG.OPENOFFICE.SUM(1;2)").unwrap(), "SUM(1,2)");
+    assert_eq!(engine("of:=com.sun.star.sheet.addin.Analysis.getEdate([.A1];1)").unwrap(), "EDATE(A1,1)");
+    // A function of LibreOffice alone keeps the whole name, the only one LibreOffice knows it by.
+    assert_eq!(engine("of:=ORG.LIBREOFFICE.REGEX([.A1];\"b\")").unwrap(), "ORG.LIBREOFFICE.REGEX(A1,\"b\")");
+    assert_eq!(engine("of:=ORG.OPENOFFICE.WEEKS(1;100;0)").unwrap(), "ORG.OPENOFFICE.WEEKS(1,100,0)");
+}
+
+/// OpenFormula gives some of Excel's names to other functions, and Excel's functions other names.
+#[test]
+fn a_function_is_read_as_the_one_of_excel_with_its_meaning() {
+    for (open, excel) in [
+        // The right tail is LEGACY.FDIST, and the plain name the left one, cumulative unless told otherwise.
+        ("LEGACY.FDIST(2.5;5;7)", "FDIST(2.5,5,7)"),
+        ("FDIST(2.5;5;7)", "F.DIST(2.5,5,7,TRUE)"),
+        ("FDIST(2.5;5;7;FALSE())", "F.DIST(2.5,5,7,FALSE)"),
+        ("LEGACY.FINV(0.3;5;7)", "FINV(0.3,5,7)"),
+        ("FINV(0.3;5;7)", "F.INV(0.3,5,7)"),
+        ("LEGACY.CHIDIST(1;5)", "CHIDIST(1,5)"),
+        ("CHISQDIST(1;5)", "CHISQ.DIST(1,5,TRUE)"),
+        ("CHISQINV(0.3;5)", "CHISQ.INV(0.3,5)"),
+        ("LEGACY.NORMSDIST(1)", "NORMSDIST(1)"),
+        ("SKEWP([.A1:.A6])", "SKEW.P(A1:A6)"),
+        ("FORMULA([.A1])", "FORMULATEXT(A1)"),
+        ("B(10;0.4;3)", "BINOM.DIST.RANGE(10,0.4,3)"),
+        // Excel's CEILING has a prefix; the plain one rounds a negative number towards zero.
+        ("COM.MICROSOFT.CEILING(-2.5;-2)", "CEILING(-2.5,-2)"),
+        ("CEILING(-2.5;-2)", "CEILING.MATH(-2.5,-2)"),
+        ("CEILING(2.5)", "CEILING.MATH(2.5)"),
+        ("FLOOR(-2.5;-2;1)", "FLOOR.MATH(-2.5,-2,1)"),
+        // Arguments OpenFormula lets a formula leave out and Excel asks for.
+        ("ROUND(2.5)", "ROUND(2.5,0)"),
+        ("ROUND(2.5;1)", "ROUND(2.5,1)"),
+        ("IF([.A1]>1)", "IF(A1>1,TRUE)"),
+        ("NORMDIST(1;0;1)", "NORMDIST(1,0,1,TRUE)"),
+        ("POISSON(1;2)", "POISSON(1,2,TRUE)"),
+        ("LOGINV(0.5)", "LOGINV(0.5,0,1)"),
+        ("LOGNORMDIST(2;1)", "LOGNORMDIST(2,1,1)"),
+        ("LOGNORMDIST(2;1;1;FALSE())", "LOGNORM.DIST(2,1,1,FALSE)"),
+        ("HYPGEOMDIST(2;5;6;20;TRUE())", "HYPGEOM.DIST(2,5,6,20,TRUE)"),
+        ("BETADIST(2;2;3;1;4;TRUE())", "BETA.DIST(2,2,3,TRUE,1,4)"),
+        ("BETADIST(2;2;3;1;4)", "BETADIST(2,2,3,1,4)"),
+        ("DCOUNT([.A1:.C6];[.E1:.E2])", "DCOUNT(A1:C6,,E1:E2)"),
+    ] {
+        assert_eq!(engine(&format!("of:={open}")).unwrap(), excel, "{open}");
+    }
 }
 
 #[test]

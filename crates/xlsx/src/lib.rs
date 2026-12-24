@@ -60,7 +60,7 @@ pub use csv::{
     write_csv_with_min_columns, write_tsv,
 };
 pub use fmla::GOOGLE_SHEETS_ADVISORY_PREFIX;
-pub use ods::{decrypt_ods, is_encrypted_ods, read_ods, write_ods, write_ods_report};
+pub use ods::{decrypt_ods, is_encrypted_ods, read_ods, read_ods_with, write_ods, write_ods_report, write_ods_report_with};
 pub use package::MAX_PART;
 pub use passthrough::{native_chart_sheet_omissions, native_workbook, rebase_links};
 pub use pivot_model::{
@@ -161,13 +161,17 @@ pub struct FunctionInfo {
     /// Whether parameter `i` of the built-in function `name` takes a single value, as opposed to
     /// a reference or array taken as a whole.
     pub is_scalar_arg: fn(&str, usize) -> bool,
+    /// Whether the formulas are those of an OpenDocument file. Outside a matrix they show one value,
+    /// as legacy Excel formulas do, but more parameters take arrays (`MATCH`'s second), and array
+    /// evaluation goes on into `IF`'s condition.
+    pub open_document: bool,
 }
 
 impl Default for FunctionInfo {
     /// Without the function library: every name counts as built in, and this crate's table of
     /// reference- and array-taking parameters alone decides parameter types.
     fn default() -> Self {
-        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true }
+        FunctionInfo { is_builtin: |_| true, is_scalar_arg: |_, _| true, open_document: false }
     }
 }
 

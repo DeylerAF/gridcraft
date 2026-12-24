@@ -698,7 +698,8 @@ impl<'a> Legacy<'a> {
                     Ctx::Array
                 }
             };
-            let arg_ctx = if ctx == Ctx::Array && (param != Param::Single || self.discarded) { Ctx::Array } else { arg_ctx };
+            let throughout = self.discarded || self.functions.open_document;
+            let arg_ctx = if ctx == Ctx::Array && (param != Param::Single || throughout) { Ctx::Array } else { arg_ctx };
             // A union argument, under the file's parentheses and any `@` the reader put on it.
             let mut operand = &arg;
             while let Expr::Paren(x) | Expr::Unary(UnOp::At, x) = operand {
@@ -946,7 +947,25 @@ fn user_function(name: &str, functions: FunctionInfo) -> bool {
     !host_function(name) && !(functions.is_builtin)(name)
 }
 
+/// The parameters LibreOffice evaluates as arrays in a formula that is not a matrix one, beyond those of
+/// legacy Excel. Probed with LibreOffice 26.8 for every parameter of every function both know: an operation
+/// on a range in one of these gives the same value in a matrix formula and outside it.
+fn open_document_array(name: &str, i: usize) -> bool {
+    match name {
+        "CORREL" | "COVAR" | "COVARIANCE.P" | "COVARIANCE.S" | "PEARSON" | "RSQ" | "SLOPE" | "INTERCEPT" | "STEYX" | "FTEST" | "TTEST" | "PROB"
+        | "SUMX2MY2" | "SUMX2PY2" | "SUMXMY2" | "MODE" | "MODE.SNGL" => true,
+        "FORECAST" | "XNPV" | "XLOOKUP" => i == 1 || i == 2,
+        "MATCH" | "XMATCH" | "HLOOKUP" | "FILTER" => i == 1,
+        "XIRR" => i < 2,
+        "AGGREGATE" => i >= 2,
+        _ => false,
+    }
+}
+
 fn param(name: &str, i: usize, functions: FunctionInfo) -> Param {
+    if functions.open_document && open_document_array(name, i) {
+        return Param::Array;
+    }
     match name {
         "IF" if i == 0 => Param::Single,
         "IFERROR" | "IFNA" => Param::Single,

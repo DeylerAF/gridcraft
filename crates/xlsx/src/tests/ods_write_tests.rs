@@ -373,6 +373,25 @@ fn a_run_of_equal_rows_reads_back_row_by_row() {
     assert_eq!(back.sheets[0].cells.get(at(6, 0)).map(|c| c.value.clone()), Some(Value::Number(1.0)));
 }
 
+/// Two rows with the same formula text are not one repeated row: the copies of a repeated row move its
+/// relative references.
+#[test]
+fn equal_formulas_in_two_rows_keep_their_references() {
+    let mut s = Sheet::new("Sheet1");
+    for row in 0..3 {
+        put(&mut s, row, 0, Value::Number(f64::from(row + 1)), StyleId::DEFAULT);
+    }
+    formula(&mut s, 4, 0, "=SUM(A1:A3)", Value::Number(6.0));
+    formula(&mut s, 5, 0, "=SUM(A1:A3)", Value::Number(6.0));
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (back, _) = read_ods(&write_ods(&wb).expect("written")).expect("reads back");
+    for row in [4, 5] {
+        assert_eq!(formula_text(back.sheets[0].cells.get(at(row, 0))).as_deref(), Some("SUM(A1:A3)"), "row {row}");
+    }
+}
+
 /// Constructs whose spelling differs between programs: a function newer than the OpenFormula
 /// list, a matrix formula, and a name that belongs to one sheet.
 fn dialect_fixture() -> Workbook {
@@ -500,18 +519,18 @@ fn excel_2010_functions_are_written_with_the_prefix_libreoffice_reads() {
 #[test]
 fn a_function_libreoffice_does_not_know_is_named_once_by_the_save() {
     let names = [
-        "CHIDIST",
+        "CUBESET",
         "CUBEVALUE",
-        "SKEW.P",
+        "PERCENTOF",
         "REGEXTEST",
-        "DBCS",
+        "REGEXEXTRACT",
         "GROUPBY",
         "PIVOTBY",
         "USDOLLAR",
         "VALUETOTEXT",
         "ARRAYTOTEXT",
         "PHONETIC",
-        "NORMSINV",
+        "REGEXREPLACE",
     ];
     let mut s = Sheet::new("Sheet1");
     for (row, name) in names.iter().enumerate() {
@@ -525,14 +544,104 @@ fn a_function_libreoffice_does_not_know_is_named_once_by_the_save() {
     let named: Vec<&String> = warnings.iter().filter(|w| w.contains("does not know")).collect();
     assert_eq!(
         named,
-        [&"formulas call functions that LibreOffice does not know, and it shows #NAME? for them: ARRAYTOTEXT, CHIDIST, CUBEVALUE, DBCS, GROUPBY, NORMSINV, PHONETIC, PIVOTBY, REGEXTEST, SKEW.P and 2 more".to_string()],
+        [&"formulas call functions that LibreOffice does not know, and it shows #NAME? for them: ARRAYTOTEXT, CUBESET, CUBEVALUE, GROUPBY, PERCENTOF, PHONETIC, PIVOTBY, REGEXEXTRACT, REGEXREPLACE, REGEXTEST and 2 more".to_string()],
         "{warnings:?}"
     );
     let content = String::from_utf8(
         craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package").read("content.xml").expect("read").expect("content.xml"),
     )
     .expect("UTF-8");
-    assert!(content.contains("of:=CHIDIST(1)"), "the formula is written as it is");
+    assert!(content.contains("of:=PERCENTOF(1)"), "the formula is written as it is");
+}
+
+/// The text of `content.xml` of the workbook's file, and the workbook the file reads back as.
+fn written_and_read(wb: &Workbook) -> (String, Workbook) {
+    let bytes = write_ods(wb).expect("written");
+    let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
+    let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
+    (content, read_ods(&bytes).expect("reads back").0)
+}
+
+/// Excel's functions that go by another name in an OpenDocument file, or whose name means another function
+/// there, are written under the name LibreOffice gives them, and read back as they were.
+#[test]
+fn functions_with_another_name_in_an_opendocument_file_keep_their_meaning() {
+    let names = [
+        ("CEILING(A1,2)", "COM.MICROSOFT.CEILING([.A1];2)"),
+        ("FLOOR(A1,2)", "COM.MICROSOFT.FLOOR([.A1];2)"),
+        ("CHIDIST(A1,5)", "LEGACY.CHIDIST([.A1];5)"),
+        ("CHIINV(A1,5)", "LEGACY.CHIINV([.A1];5)"),
+        ("CHITEST(A1:A2,B1:B2)", "LEGACY.CHITEST([.A1:.A2];[.B1:.B2])"),
+        ("FDIST(A1,5,7)", "LEGACY.FDIST([.A1];5;7)"),
+        ("FINV(A1,5,7)", "LEGACY.FINV([.A1];5;7)"),
+        ("F.DIST(A1,5,7,TRUE)", "COM.MICROSOFT.F.DIST([.A1];5;7;TRUE())"),
+        ("NORMSDIST(A1)", "LEGACY.NORMSDIST([.A1])"),
+        ("NORMSINV(A1)", "LEGACY.NORMSINV([.A1])"),
+        ("TDIST(A1,5,2)", "LEGACY.TDIST([.A1];5;2)"),
+        ("SKEW.P(A1:A2)", "SKEWP([.A1:.A2])"),
+        ("FORMULATEXT(A1)", "FORMULA([.A1])"),
+        ("ORG.LIBREOFFICE.REGEX(A1,\"b\")", "ORG.LIBREOFFICE.REGEX([.A1];&quot;b&quot;)"),
+    ];
+    let mut s = Sheet::new("Sheet1");
+    for (row, (excel, _)) in names.iter().enumerate() {
+        formula(&mut s, row as u32, 4, &format!("={excel}"), Value::Number(0.0));
+    }
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (content, back) = written_and_read(&wb);
+    for (row, (excel, open)) in names.iter().enumerate() {
+        assert!(content.contains(&format!("\"of:={open}\"")), "{open} is in {content}");
+        assert_eq!(formula_text(back.sheets[0].cells.get(at(row as u32, 4))).as_deref(), Some(*excel));
+    }
+}
+
+/// A formula that fills several cells stands in a matrix of its size, with the values of the other cells beside
+/// it; one that takes an array and gives one value stands in a matrix of one cell; the `@` a formula outside a
+/// matrix implies is left out, and comes back when the file is read.
+#[test]
+fn arrays_stand_in_matrices_and_single_values_outside() {
+    let mut s = Sheet::new("Sheet1");
+    for row in 0..3 {
+        put(&mut s, row, 0, Value::Number(f64::from(row + 1)), StyleId::DEFAULT);
+    }
+    formula(&mut s, 0, 2, "=A1:A3*2", Value::Number(2.0));
+    s.spill_ranges.insert(at(0, 2), RangeRef::new(at(0, 2), at(2, 2)));
+    s.spill.insert(at(1, 2), Value::Number(4.0));
+    s.spill.insert(at(2, 2), Value::Number(6.0));
+    formula(&mut s, 0, 4, "=SUM(A1:A3*2)", Value::Number(12.0));
+    formula(&mut s, 1, 4, "=@A1:A3*2", Value::Number(4.0));
+    formula(&mut s, 2, 4, "=SUMPRODUCT(IF(A1:A3>1,1,0))", Value::Number(2.0));
+    formula(&mut s, 0, 5, "=MATCH(1,(A1:A3=2)*1,0)", Value::Number(2.0));
+    formula(&mut s, 1, 5, "=SUM(C1#)", Value::Number(12.0));
+    formula(&mut s, 2, 5, "=SUM(@A1:A3*A1:A3)", Value::Number(18.0));
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (content, back) = written_and_read(&wb);
+    let matrix = |cols: u32, rows: u32| format!(" table:number-matrix-columns-spanned=\"{cols}\" table:number-matrix-rows-spanned=\"{rows}\"");
+    for (text, size) in [
+        ("[.A1:.A3]*2", matrix(1, 3)),
+        ("SUM([.A1:.A3]*2)", matrix(1, 1)),
+        // LibreOffice takes the arrays of these two outside a matrix as well.
+        ("SUMPRODUCT(IF([.A1:.A3]&gt;1;1;0))", String::new()),
+        ("MATCH(1;([.A1:.A3]=2)*1;0)", String::new()),
+        ("SUM([.C1:.C3])", String::new()),
+        ("SUM([.A3]*[.A1:.A3])", matrix(1, 1)),
+    ] {
+        assert!(content.contains(&format!("table:formula=\"of:={text}\"{size} office:value-type")), "{text}{size} is in {content}");
+    }
+    // The formula with an `@` is the first one's text outside a matrix.
+    assert!(content.contains("table:formula=\"of:=[.A1:.A3]*2\" office:value-type=\"float\" office:value=\"4\""), "{content}");
+    // The other cells of the first formula hold their values in the file, and give way to it when it is read.
+    assert_eq!(content.matches("office:value-type=\"float\" office:value=\"6\"").count(), 1, "{content}");
+    let read = &back.sheets[0].cells;
+    let anchor = read.get(at(0, 2)).and_then(|c| c.formula.as_deref()).expect("the matrix");
+    assert_eq!(anchor.array, Some(RangeRef::new(at(0, 2), at(2, 2))));
+    assert!(read.get(at(1, 2)).is_none() && read.get(at(2, 2)).is_none(), "nothing stands in the matrix's way");
+    assert_eq!(formula_text(read.get(at(1, 4))).as_deref(), Some("@A1:A3*2"));
+    assert_eq!(formula_text(read.get(at(2, 4))).as_deref(), Some("SUMPRODUCT(IF(A1:A3>1,1,0))"));
+    assert_eq!(formula_text(read.get(at(0, 5))).as_deref(), Some("MATCH(1,(A1:A3=2)*1,0)"));
 }
 
 /// LibreOffice recalculates the Excel 2010+ functions the writer wrote: its XLSX export spells each with

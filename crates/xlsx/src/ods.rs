@@ -22,15 +22,17 @@ mod write;
 mod xml;
 
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 
 use craft_xml::{Canonical, Doctype, El, Options as XmlOptions};
-use gridcraft_model::Workbook;
+use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_model::{Cell, Sheet, Workbook};
 
 use crate::package::MAX_ENTRIES;
-use crate::{IoError, ReadReport};
+use crate::{FunctionInfo, IoError, ReadReport};
 
 pub use encrypted::{decrypt_ods, is_encrypted_ods};
-pub use write::{write_ods, write_ods_report};
+pub use write::{write_ods, write_ods_report, write_ods_report_with};
 
 /// The media type of a spreadsheet, and of a spreadsheet template (`.ots`), which reads the same.
 const MIMES: [&[u8]; 2] = [b"application/vnd.oasis.opendocument.spreadsheet", b"application/vnd.oasis.opendocument.spreadsheet-template"];
@@ -89,6 +91,12 @@ impl SheetMap {
 /// warning per kind, what was left out. A template (`.ots`) reads the same as a spreadsheet. The
 /// writer is [`write_ods`], whose file reads back the same workbook.
 pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+    read_ods_with(bytes, FunctionInfo::default())
+}
+
+/// [`read_ods`] with what the function library knows about the functions, which decides where a formula
+/// outside a matrix takes one value of a range (written with `@`, as Excel shows it).
+pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook, ReadReport), IoError> {
     // The exact mimetype, as `sniff` requires: craft-odf alone accepts some near misses.
     if !has_mimetype(bytes) {
         return Err(IoError::Format("missing or invalid ODS mimetype".into()));
@@ -138,7 +146,46 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     if renamed {
         report.warn("Some ODS sheet names were shortened or renamed to valid, unique XLSX sheet names.");
     }
+    let mut outside = Vec::with_capacity(wb.sheets.len());
+    let mut room = MAX_MATRIX_CELLS;
+    for (index, sheet) in wb.sheets.iter_mut().enumerate() {
+        let formulas = sheet.cells.iter().filter_map(|(at, cell)| Some((at, cell.formula.as_ref()?.array)));
+        let (matrices, single): (Vec<_>, Vec<_>) = formulas.partition(|(_, array)| array.is_some());
+        outside.push((index, single.into_iter().map(|(at, _)| at).collect()));
+        let ranges: Vec<RangeRef> = matrices.into_iter().filter_map(|(_, array)| array).filter(|r| !r.is_single()).collect();
+        if !ranges.is_empty() {
+            clear_matrices(Arc::make_mut(sheet), &ranges, &mut room);
+        }
+    }
+    crate::array_formula::apply_legacy(&mut wb, outside, FunctionInfo { open_document: true, ..functions });
     Ok((wb, report))
+}
+
+/// Cells of matrix formulas whose saved values are looked at in one file. Past them the values stay.
+const MAX_MATRIX_CELLS: usize = 2_000_000;
+
+/// Takes the saved values out of the cells the matrix formulas of a sheet fill. The file holds each as a cell
+/// with a value; the formula gives them again, and a value left there would be in its way.
+fn clear_matrices(sheet: &mut Sheet, ranges: &[RangeRef], room: &mut usize) {
+    for range in ranges {
+        let mut looked = 0;
+        let under: Vec<CellRef> = sheet
+            .cells
+            .iter_range(*range)
+            .take(*room)
+            .inspect(|_| looked += 1)
+            .filter(|(at, cell)| *at != range.start && cell.formula.is_none() && !cell.value.is_empty())
+            .map(|(at, _)| at)
+            .collect();
+        *room -= looked;
+        for at in under {
+            let Some(cell) = sheet.cells.get_mut(at) else { continue };
+            (cell.value, cell.rich) = (Value::Empty, None);
+            if *cell == Cell::default() {
+                sheet.cells.remove(at);
+            }
+        }
+    }
 }
 
 /// `styles.xml` as a tree.

@@ -16,10 +16,11 @@ use super::Losses;
 /// What a structured reference becomes in the file: the cells it names, which do not follow the table.
 const STRUCTURED_AS_CELLS: &str = "structured references written as cell ranges";
 
-/// The Excel 2010+ functions LibreOffice reads only under the `COM.MICROSOFT.` prefix, which is how it
-/// writes them. A call with no arguments is `#NAME?` without the prefix and known with it (probed with
+/// The Excel functions LibreOffice reads only under the `COM.MICROSOFT.` prefix, which is how it writes
+/// them. A call with no arguments is `#NAME?` without the prefix and known with it (probed with
 /// LibreOffice 26.8 for every name of the XLSX future-function list). The other names of that list,
-/// such as `IFNA`, `BITAND` or `DAYS`, are known plain, and the prefix would break them.
+/// such as `IFNA`, `BITAND` or `DAYS`, are known plain, and the prefix would break them. Without it
+/// `CEILING` and `FLOOR` are OpenFormula's own functions, which round negative numbers another way.
 const MICROSOFT_FUNCTIONS: &[&str] = &[
     "AGGREGATE",
     "BAHTTEXT",
@@ -27,6 +28,7 @@ const MICROSOFT_FUNCTIONS: &[&str] = &[
     "BETA.INV",
     "BINOM.DIST",
     "BINOM.INV",
+    "CEILING",
     "CEILING.MATH",
     "CEILING.PRECISE",
     "CHISQ.DIST",
@@ -54,6 +56,7 @@ const MICROSOFT_FUNCTIONS: &[&str] = &[
     "F.TEST",
     "FILTER",
     "FILTERXML",
+    "FLOOR",
     "FLOOR.MATH",
     "FLOOR.PRECISE",
     "FORECAST.ETS",
@@ -124,14 +127,27 @@ const MICROSOFT_FUNCTIONS: &[&str] = &[
     "Z.TEST",
 ];
 
+/// The Excel functions that go by another name in an OpenDocument file, as LibreOffice writes them. Some of
+/// Excel's names mean another function there: `FDIST` is the left tail, and Excel's the right one.
+const OTHER_NAMES: &[(&str, &str)] = &[
+    ("CHIDIST", "LEGACY.CHIDIST"),
+    ("CHIINV", "LEGACY.CHIINV"),
+    ("CHITEST", "LEGACY.CHITEST"),
+    ("DBCS", "JIS"),
+    ("FDIST", "LEGACY.FDIST"),
+    ("FINV", "LEGACY.FINV"),
+    ("FORMULATEXT", "FORMULA"),
+    ("NORMSDIST", "LEGACY.NORMSDIST"),
+    ("NORMSINV", "LEGACY.NORMSINV"),
+    ("SKEW.P", "SKEWP"),
+    ("TDIST", "LEGACY.TDIST"),
+];
+
 /// The functions of the engine's registry that LibreOffice does not know under any spelling, with or
 /// without the prefix (probed with LibreOffice 26.8 for every name of the registry). A formula that
 /// calls one is written as it is, and LibreOffice shows `#NAME?` for it, so the save warns.
 const UNKNOWN_TO_LIBREOFFICE: &[&str] = &[
     "ARRAYTOTEXT",
-    "CHIDIST",
-    "CHIINV",
-    "CHITEST",
     "CUBEKPIMEMBER",
     "CUBEMEMBER",
     "CUBEMEMBERPROPERTY",
@@ -139,18 +155,14 @@ const UNKNOWN_TO_LIBREOFFICE: &[&str] = &[
     "CUBESET",
     "CUBESETCOUNT",
     "CUBEVALUE",
-    "DBCS",
     "ECMA.CEILING",
     "GROUPBY",
-    "NORMSDIST",
-    "NORMSINV",
     "PERCENTOF",
     "PHONETIC",
     "PIVOTBY",
     "REGEXEXTRACT",
     "REGEXREPLACE",
     "REGEXTEST",
-    "SKEW.P",
     "USDOLLAR",
     "VALUETOTEXT",
 ];
@@ -225,6 +237,8 @@ impl Dialect for OpenFormula {
     fn function<'a>(&self, name: &'a str) -> Cow<'a, str> {
         if MICROSOFT_FUNCTIONS.iter().any(|f| f.eq_ignore_ascii_case(name)) {
             Cow::Owned(format!("COM.MICROSOFT.{}", name.to_ascii_uppercase()))
+        } else if let Some((_, other)) = OTHER_NAMES.iter().find(|(excel, _)| excel.eq_ignore_ascii_case(name)) {
+            Cow::Borrowed(*other)
         } else {
             Cow::Borrowed(name)
         }
@@ -254,12 +268,20 @@ impl Dialect for OpenFormula {
 /// (`None`), so its structured references must name a table. A structured reference that is written
 /// as cells is named in `losses`.
 pub(super) fn formula_text(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &Expr, losses: &mut Losses) -> Result<String, &'static str> {
-    let resolved = resolve_structs(wb, place, expr);
+    let resolved = resolved(wb, place, expr);
     if let Some(why) = refusal(&resolved) {
         return Err(why);
     }
-    // Only a resolved expression is owned, and a structured reference left in one was refused above.
-    if matches!(resolved, Cow::Owned(_)) {
+    // An `@` still there stands inside an array formula: outside one it is implied, and left out by the caller.
+    let mut picks = false;
+    resolved.walk(&mut |e| picks |= matches!(e, Expr::Unary(UnOp::At, _)));
+    if place.is_some() && picks {
+        return Err("one value picked of several inside an array formula");
+    }
+    // A structured reference left as it is was refused above.
+    let mut structured = false;
+    expr.walk(&mut |e| structured |= matches!(e, Expr::Struct(_)));
+    if structured {
         losses.features.insert(STRUCTURED_AS_CELLS);
     }
     Ok(format!("of:={}", gridcraft_formula::print_with(&resolved, &OpenFormula)))
@@ -275,21 +297,55 @@ pub(super) fn formula_text_unplaced(expr: &Expr) -> Result<String, &'static str>
     Ok(format!("of:={}", gridcraft_formula::print_with(expr, &OpenFormula)))
 }
 
-/// `expr` with each structured reference replaced by the reference of the cells it names. One that
-/// names nothing stays as it is, and [`refusal`] names it.
-fn resolve_structs<'a>(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &'a Expr) -> Cow<'a, Expr> {
+/// `expr` with each part OpenFormula has no word for replaced by the reference of the cells it names: a
+/// structured reference, the cells a formula fills (`A1#`), and the cell `@` picks of a range. One that names
+/// nothing stays as it is, and [`refusal`] names it.
+fn resolved<'a>(wb: &Workbook, place: Option<(usize, CellRef)>, expr: &'a Expr) -> Cow<'a, Expr> {
     let mut found = false;
-    expr.walk(&mut |e| found |= matches!(e, Expr::Struct(_)));
+    expr.walk(&mut |e| found |= matches!(e, Expr::Struct(_) | Expr::Unary(UnOp::Spill | UnOp::At, _)));
     if !found {
         return Cow::Borrowed(expr);
     }
     Cow::Owned(expr.clone().map(&mut |e| {
         let resolved = match &e {
             Expr::Struct(s) => resolved_struct(wb, place, s),
+            Expr::Unary(UnOp::Spill, x) => filled(wb, place, x),
+            Expr::Unary(UnOp::At, x) => place.and_then(|(_, at)| picked(at, x)),
             _ => None,
         };
         resolved.unwrap_or(e)
     }))
+}
+
+/// The cells the formula at the cell `x` fills, as a matrix of the file holds them.
+fn filled(wb: &Workbook, place: Option<(usize, CellRef)>, x: &Expr) -> Option<Expr> {
+    let Expr::Ref(Reference { sheet, kind: RefKind::Cell(a) }) = x else { return None };
+    let own = match sheet {
+        SheetSel::Current => wb.sheet(place?.0)?,
+        SheetSel::Named(name) => wb.sheets.iter().find(|s| s.name.eq_ignore_ascii_case(name))?,
+        SheetSel::Span(..) => return None,
+    };
+    let end = own.spill_ranges.get(&CellRef::new(a.row, a.col))?.end;
+    let end = Anchor { row: end.row, col: end.col, ..*a };
+    Some(Expr::Ref(Reference { sheet: sheet.clone(), kind: RefKind::Range(*a, end) }))
+}
+
+/// The one cell of the range `x` in the row or the column of `at`, which `@` takes.
+fn picked(at: CellRef, x: &Expr) -> Option<Expr> {
+    let r = match x {
+        Expr::Ref(r) => r,
+        Expr::Paren(x) => return picked(at, x),
+        _ => return None,
+    };
+    let cell = match &r.kind {
+        RefKind::Cell(a) => *a,
+        RefKind::Range(a, b) if a.col == b.col && (a.row..=b.row).contains(&at.row) => Anchor { row: at.row, row_abs: false, ..*a },
+        RefKind::Range(a, b) if a.row == b.row && (a.col..=b.col).contains(&at.col) => Anchor { col: at.col, col_abs: false, ..*a },
+        RefKind::Cols(col, col_abs, last, _) if col == last => Anchor { row: at.row, col: *col, row_abs: false, col_abs: *col_abs },
+        RefKind::Rows(row, row_abs, last, _) if row == last => Anchor { row: *row, col: at.col, row_abs: *row_abs, col_abs: false },
+        _ => return None,
+    };
+    Some(Expr::Ref(Reference { sheet: r.sheet.clone(), kind: RefKind::Cell(cell) }))
 }
 
 /// The reference a structured reference names, or `None` when it names nothing. An unqualified
