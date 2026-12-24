@@ -37,6 +37,9 @@ pub use sparkline::{SparklineData, SparklineScales, draw_sparkline, render_spark
 /// Straight (non-premultiplied) RGBA colour.
 pub type Rgba = [u8; 4];
 
+/// The colour of a point that is not drawn, as the lower half of a ring that shows a gauge is.
+pub const NO_FILL: Rgba = [0; 4];
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HAlign {
     #[default]
@@ -170,6 +173,9 @@ pub struct SeriesData {
     pub smooth: bool,
     /// Trendlines to fit and draw over this series.
     pub trendlines: Vec<TrendlineData>,
+    /// The points with a colour of their own, by their place, in order.
+    #[serde(default)]
+    pub points: Vec<(usize, Rgba)>,
     /// Number format code of the source values ("General" by default).
     pub number_format: String,
 }
@@ -179,6 +185,14 @@ pub struct SeriesData {
 pub struct TrendlineData {
     pub spec: Trendline,
     pub color: Rgba,
+}
+
+impl SeriesData {
+    /// The colour of its own of point `j`.
+    pub fn point(&self, j: usize) -> Option<Rgba> {
+        let at = self.points.binary_search_by_key(&j, |(at, _)| *at).ok()?;
+        self.points.get(at).map(|(_, color)| *color)
+    }
 }
 
 impl Default for SeriesData {
@@ -193,6 +207,7 @@ impl Default for SeriesData {
             secondary: false,
             smooth: false,
             trendlines: vec![],
+            points: vec![],
             number_format: "General".into(),
         }
     }

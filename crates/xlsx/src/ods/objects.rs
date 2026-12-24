@@ -11,12 +11,15 @@ mod chart;
 mod picture;
 mod shape;
 
+pub(super) use chart::{DASHES, addresses, sheet_of};
+
 pub(super) use picture::source_kind;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_xml::El;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Image, LineIndex, Shape, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, Chart, Image, LineIndex, PreservedChart, Shape, Workbook};
 
 use super::SheetMap;
 use super::styles::CellStyles;
@@ -145,6 +148,16 @@ pub(super) fn attach(
     let mut unread = read.unread;
     let mut kept = 0usize;
     let mut pictures = picture::Pictures::default();
+    let mut originals: Option<chart::Originals> = None;
+    let theme = wb.theme.clone();
+    // The chart of a PivotTable names it alone, and the names are unique in the file.
+    let pivots: HashMap<String, String> = wb
+        .sheets
+        .iter()
+        .flat_map(|sheet| {
+            sheet.pivots.iter().map(|pivot| (pivot.name.clone(), format!("{}!{}", gridcraft_core::quote_sheet(&sheet.name), pivot.name)))
+        })
+        .collect();
     for (index, objects) in read.sheets {
         let Some(slot) = wb.sheets.get_mut(index) else { continue };
         let sheet = Arc::make_mut(slot);
@@ -154,6 +167,7 @@ pub(super) fn attach(
         let mut next_id = 1u32;
         // (z-index, id) of each object kept: an object with none sorts above all the others.
         let mut order: Vec<(u32, u32)> = Vec::new();
+        let mut charts: Vec<PreservedChart> = Vec::new();
         for object in objects {
             if kept >= MAX_OBJECTS {
                 unread += 1;
@@ -207,17 +221,23 @@ pub(super) fn attach(
                     });
                     order.push((z, id));
                 }
-                Body::Chart { href } => match chart::load(package, &href, map) {
-                    Some(mut chart) => {
+                Body::Chart { href } => match chart::load(package, &href, map, &theme) {
+                    Some(loaded) => {
                         kept += 1;
-                        chart.id = id;
-                        chart.anchor = anchor;
-                        sheet.charts.push(chart);
+                        let pivot = loaded.pivot.as_ref().and_then(|name| pivots.get(name)).cloned();
+                        if let Some(parts) = originals.get_or_insert_with(|| chart::Originals::of(package)).keep(package, &loaded) {
+                            let chart = Chart { id: 0, anchor, pivot: pivot.clone(), ..loaded.chart.clone() };
+                            charts.push(PreservedChart { id, chart, part: format!("{}/content.xml", loaded.folder), parts });
+                        }
+                        sheet.charts.push(Chart { id, anchor, pivot, ..loaded.chart });
                         order.push((z, id));
                     }
                     None => unread += 1,
                 },
             }
+        }
+        if !charts.is_empty() {
+            Arc::make_mut(sheet.preserved.get_or_insert_default()).charts = charts;
         }
         // The file's order, back to front by `draw:z-index`; without one, the order the objects were read in.
         if order.iter().any(|(z, _)| *z != u32::MAX) {

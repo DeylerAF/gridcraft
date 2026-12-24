@@ -286,6 +286,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
     warn_row_state(cx, name, &st);
 
     apply_craft_sheet_part(cx, &sheet_part, &rels, name, too_many_merges, &mut sheet)?;
+    keep_plain_cells(cx, &rows, &mut sheet);
     let root = from_craft_el(&sheet_part.root);
     let read_controls = read_form_controls(cx, &root, &rels, &mut sheet);
     read_sheet_notes_and_tables(cx, &sheet_part, &rels, &mut sheet)?;
@@ -295,6 +296,30 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
         cx.google_sheets_fallbacks.record_sheet(&sheet, known);
     }
     Ok((sheet, read_controls))
+}
+
+/// Empty cells that a row or a column with a format holds in the default one: a sheet keeps no empty cell in the default
+/// style, so these get one that looks like it, or they would show the format of their line.
+fn keep_plain_cells(cx: &mut Ctx<'_>, rows: &[CraftRow], sheet: &mut Sheet) {
+    let styled = |line: &LineInfo| line.style.is_some_and(|style| style != gridcraft_model::StyleId::DEFAULT);
+    let columns = sheet.cols.values().any(styled);
+    let mut plain = None;
+    for row in rows {
+        if !columns && !sheet.rows.get(&row.index).is_some_and(styled) {
+            continue;
+        }
+        for cell in &row.cells {
+            let at = CellRef::new(cell.at.row, cell.at.col);
+            if matches!(cell.value, CraftValue::Empty)
+                && cx.style(Some(cell.style)) == gridcraft_model::StyleId::DEFAULT
+                && sheet.inherited_style_id(at) != gridcraft_model::StyleId::DEFAULT
+                && sheet.cells.get(at).is_none()
+            {
+                let style = *plain.get_or_insert_with(|| cx.styles.plain());
+                sheet.set_style(at, style);
+            }
+        }
+    }
 }
 
 fn apply_craft_sheet_part(

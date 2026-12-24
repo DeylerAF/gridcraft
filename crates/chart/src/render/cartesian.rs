@@ -2,8 +2,8 @@ use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::lines::{decimate_area, draw_markers, draw_runs, joined};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
-    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, Prim, Region, Rgba,
-    Scale, SeriesData, SparklineEmpty, TEXT, VAlign, WHITE, clean, nice_scale,
+    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, NO_FILL, Prim, Region,
+    Rgba, Scale, SeriesData, SparklineEmpty, TEXT, VAlign, WHITE, clean, nice_scale,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -144,16 +144,19 @@ impl BarSink {
             (idx / self.nslots, 1.0 / self.nslots)
         })
     }
-    /// Draws the bar at category center `c` spanning `lo..lo + len` on the value axis, or, when
-    /// `merge` is set, adds it to the current run.
-    fn bar(&mut self, ctx: &mut Ctx, merge: bool, c: f32, lo: f32, len: f32) {
+    /// Draws the bar at category center `c` spanning `lo..lo + len` on the value axis in `color`, or, when
+    /// `merge` is set, adds it to the current run, which has the colour of the series.
+    fn bar(&mut self, ctx: &mut Ctx, merge: bool, c: f32, (lo, len): (f32, f32), color: Rgba) {
         let pos = self.pos(c);
         let band = self.band();
+        if color == NO_FILL {
+            return;
+        }
         if !merge {
             let (x, y, w, h) = if self.horizontal { (lo, pos, len, self.bw) } else { (pos, lo, self.bw, len) };
             // Omit the outline when a bar is no wider/taller than the stroke, so the inner fill never disappears.
             let stroke = self.stroke.filter(|(_, sw)| w > *sw && h > *sw);
-            ctx.rect(x, y, w, h, self.color, stroke);
+            ctx.rect(x, y, w, h, color, stroke);
             return;
         }
         match &mut self.run {
@@ -366,7 +369,9 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
 
     // Areas first, then columns, then lines on top.
     for pass in 0..3 {
-        for (i, s) in data.series.iter().enumerate() {
+        // The last one is in front, or the first one.
+        let back_to_front = |at: usize| if pass == 0 && chart.plotted.first_in_front { data.series.len() - 1 - at } else { at };
+        for (i, s) in (0..data.series.len()).map(back_to_front).filter_map(|i| Some((i, data.series.get(i)?))) {
             let fam = fams.get(i).copied().unwrap_or(Fam::Col);
             let want = match pass {
                 0 => matches!(fam, Fam::Area | Fam::AreaStack | Fam::Area100),
@@ -423,7 +428,8 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                         let c = center(j);
                         let lo = pb.min(pt);
                         let len = (pb - pt).abs();
-                        sink.bar(ctx, cull, c, lo, len);
+                        let color = s.point(j).unwrap_or(s.color);
+                        sink.bar(ctx, cull, c, (lo, len), color);
                         if labels_on && let Some(v) = s.values.get(j).copied().flatten() {
                             let t = fmt.format(v, None);
                             let stacked = fam != Fam::Col;
@@ -431,7 +437,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                             if horizontal {
                                 let y = c + nslots * bw / 2.0 - (k + 0.5) * bw;
                                 if stacked {
-                                    ctx.text(mid, y, &t, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+                                    ctx.text(mid, y, &t, LABEL_SIZE, on(color), (HAlign::Center, VAlign::Middle));
                                 } else if v >= 0.0 {
                                     ctx.text(pb.max(pt) + 3.0, y, &t, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));
                                 } else {
@@ -440,7 +446,7 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                             } else {
                                 let x = c - nslots * bw / 2.0 + (k + 0.5) * bw;
                                 if stacked {
-                                    ctx.text(x, mid, &t, LABEL_SIZE, on(s.color), (HAlign::Center, VAlign::Middle));
+                                    ctx.text(x, mid, &t, LABEL_SIZE, on(color), (HAlign::Center, VAlign::Middle));
                                 } else if v >= 0.0 {
                                     ctx.text(x, lo - 2.0, &t, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
                                 } else {
@@ -458,6 +464,9 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                     let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
                     if has_markers(k) && cw >= 3.0 {
                         draw_markers(ctx, pts.iter().flatten().copied(), 3.5, s.color);
+                        for (j, color) in &s.points {
+                            draw_markers(ctx, pts.get(*j).copied().flatten().into_iter(), 3.5, *color);
+                        }
                     }
                     if labels_on {
                         for (j, p) in pts.iter().enumerate() {
@@ -540,13 +549,13 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         if bubble {
             let sizes = s.sizes.as_deref().unwrap_or(&[]);
             let smax = sizes.iter().flatten().fold(0.0f64, |a, b| a.max(*b));
-            let mut bubbles: Vec<([f32; 2], f64)> = px
+            let mut bubbles: Vec<([f32; 2], f64, Rgba)> = px
                 .iter()
                 .enumerate()
                 .filter_map(|(j, p)| {
                     let sz = if sizes.is_empty() { Some(1.0) } else { sizes.get(j).copied().flatten() };
                     match (p, sz) {
-                        (Some(p), Some(sz)) if sz > 0.0 => Some((*p, sz)),
+                        (Some(p), Some(sz)) if sz > 0.0 => Some((*p, sz, s.point(j).unwrap_or(s.color))),
                         _ => None,
                     }
                 })
@@ -554,8 +563,8 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                 .collect();
             bubbles.sort_by(|a, b| b.1.total_cmp(&a.1));
             let smax = if sizes.is_empty() { 1.0 } else { smax };
-            let fill = [s.color[0], s.color[1], s.color[2], 0xC0];
-            for (p, sz) in bubbles {
+            for (p, sz, [red, green, blue, _]) in bubbles {
+                let fill = [red, green, blue, 0xC0];
                 let r = ((sz / smax).sqrt() as f32 * rmax).max(1.0);
                 ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(fill), stroke: Some((WHITE, 0.75)) });
             }
@@ -566,6 +575,9 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
             }
             if !lines || px.len() <= 500 {
                 draw_markers(ctx, px.iter().flatten().copied(), 3.5, s.color);
+                for (j, color) in &s.points {
+                    draw_markers(ctx, px.get(*j).copied().flatten().into_iter(), 3.5, *color);
+                }
             }
         }
         if chart.data_labels && pts.len() <= MAX_LABELS {

@@ -6,11 +6,18 @@ use std::sync::Arc;
 
 use craft_xml::esc_attr;
 use gridcraft_model::style::{GradientFill, GradientStop, Theme};
-use gridcraft_model::{Alignment, BorderLine, BorderStyle, Color, Font, HAlign, PatternType, Style, StyleId, Underline, VAlign, VertAlign, Workbook};
+use gridcraft_model::{
+    Alignment, BorderLine, BorderStyle, Borders, Color, Font, HAlign, PatternType, Style, StyleId, Underline, VAlign, VertAlign, Workbook,
+};
 
 use super::numfmt::{self, DataStyle, Piece, ValueKind};
 use super::{Ctx, Losses};
-use crate::ods::styles::{MAX_INDENT, MAX_NAMED_STYLES};
+use crate::ods::styles::{MAX_INDENT, MAX_NAMED_STYLES, STACKED};
+
+/// The room LibreOffice leaves between the text of a cell and its sides, in hundredths of a point (0.35 mm).
+const OWN_PADDING: u16 = 99;
+/// The data style of a number that is shown as it is.
+const GENERAL: &str = "<number:number-style style:name=\"N0\"><number:number number:min-integer-digits=\"1\"/></number:number-style>";
 
 /// The automatic styles written into `content.xml`, and what they refer to.
 #[derive(Default)]
@@ -60,9 +67,12 @@ impl Autos {
 
     /// The name of the automatic text style of a run of rich text in `font`: its face, size, emphasis, colour
     /// and position, as a span of a cell's text states them.
-    pub(super) fn run(&mut self, font: &Font, theme: &Theme) -> String {
-        let color = font.color.resolve(theme).map_or(font.color, |[r, g, b]| Color::rgb(r, g, b));
-        let body = text_props(&Font { color, ..font.clone() }, &mut self.fonts);
+    pub(super) fn run(&mut self, font: &Font, cell: &Font, theme: &Theme) -> String {
+        let [font, cell] = [font, cell].map(|font| {
+            let color = font.color.resolve(theme).map_or(font.color, |[r, g, b]| Color::rgb(r, g, b));
+            Font { color, ..font.clone() }
+        });
+        let body = text_props(&font, &cell, &mut self.fonts);
         self.style("text", "", "", &body)
     }
 
@@ -73,9 +83,11 @@ impl Autos {
             return name.clone();
         }
         let style = with_rgb(wb.styles.get(id), &wb.theme);
+        let base = with_rgb(wb.styles.get(StyleId::DEFAULT), &wb.theme);
         let data = self.data_style(style.num_fmt.as_str(), losses).map(|(name, _)| name);
+        let data = data.or_else(|| (!base.num_fmt.is_general()).then(|| self.general()));
         let attrs = data.map_or(String::new(), |name| format!(" style:data-style-name=\"{name}\""));
-        let body = cell_body(&style, &mut self.fonts, losses);
+        let body = cell_body(&style, &base, &mut self.fonts, losses);
         let name = self.style("table-cell", "Default", &attrs, &body);
         self.cells.insert(id, name.clone());
         name
@@ -96,6 +108,14 @@ impl Autos {
         }
         self.data.insert(code.to_string(), found.clone());
         found
+    }
+
+    /// The data style that shows a number as it is, for a cell without a format where the file's own style has one.
+    fn general(&mut self) -> String {
+        if !self.list.first().is_some_and(|first| first == GENERAL) {
+            self.list.insert(0, GENERAL.into());
+        }
+        "N0".into()
     }
 
     /// Writes the main style, which maps each condition to its volatile clause, and the clauses.
@@ -174,6 +194,7 @@ fn data_style_xml(name: &str, piece: &Piece, extra: &str, maps: &str) -> String 
 /// written, and an empty key or a repeat of an earlier one is left out and named in the losses.
 pub(super) fn named_cell_styles(ctx: &mut Ctx) -> String {
     let wb = ctx.wb;
+    let base = with_rgb(wb.styles.get(StyleId::DEFAULT), &wb.theme);
     let mut styles = String::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let mut count = 0usize;
@@ -191,7 +212,7 @@ pub(super) fn named_cell_styles(ctx: &mut Ctx) -> String {
         }
         count += 1;
         let attrs = ctx.numbers.attr(style.num_fmt.as_str(), &mut ctx.losses);
-        let body = cell_body(&with_rgb(style, &wb.theme), &mut ctx.autos.fonts, &mut ctx.losses);
+        let body = cell_body(&with_rgb(style, &wb.theme), &base, &mut ctx.autos.fonts, &mut ctx.losses);
         styles.push_str(&format!(
             "<style:style style:name=\"CellStyle_5f_{count}\" style:display-name=\"{display}\" style:family=\"table-cell\" style:parent-style-name=\"Default\"{attrs}>{body}</style:style>",
             display = esc_attr(key),
@@ -219,27 +240,93 @@ pub(super) fn with_rgb(style: &Style, theme: &Theme) -> Style {
     out
 }
 
-/// The inner XML of an automatic cell style: its text, paragraph and cell properties.
-fn cell_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -> String {
-    let text = text_props(&style.font, fonts);
+/// The style every cell starts from, which the file names «Default»: what it has beyond a plain cell. Its font and the
+/// size of it are the ones of the whole file (see `styles_xml`), and what it does not have it does not state, since a
+/// conditional format takes from here whatever is stated.
+pub(super) fn default_style(ctx: &mut Ctx) -> String {
+    let plain = Style::default();
+    let style = with_rgb(ctx.wb.styles.get(StyleId::DEFAULT), &ctx.wb.theme);
+    let (font, align) = (&style.font, &style.align);
+    let attrs = ctx.numbers.attr(style.num_fmt.as_str(), &mut ctx.losses);
+    let mut cell = String::new();
+    if style.fill != plain.fill {
+        cell.push_str(&fill_props(&style, &mut ctx.losses));
+    }
+    for (name, side) in sides(&style.borders).into_iter().filter(|(_, side)| side.style != BorderStyle::None) {
+        cell.push_str(&border(name, side));
+    }
+    if (align.v, align.wrap, align.shrink, align.rotation) != (plain.align.v, false, false, 0) {
+        cell.push_str(&alignment(align, &style.borders));
+    }
+    cell.push_str(align_source(align.h, plain.align.h));
+    cell.push_str(&padding(align, &plain.align));
+    cell.push_str(&protect(&style, &plain));
+    let mut para = align_h(align.h).map_or(String::new(), |h| format!(" fo:text-align=\"{h}\""));
+    if align.indent > 0 {
+        para.push_str(&indent_margin(align.indent));
+    }
+    let own = Font { name: String::new(), size: 0.0, ..font.clone() };
+    let text = if own == (Font { name: String::new(), size: 0.0, ..plain.font }) {
+        String::new()
+    } else {
+        text_props(&own, &Font::default(), &mut ctx.autos.fonts)
+    };
+    let mut body = String::new();
+    for (tag, props) in [("style:table-cell-properties", cell), ("style:paragraph-properties", para)] {
+        if !props.is_empty() {
+            body.push_str(&format!("<{tag}{props}/>"));
+        }
+    }
+    format!("<style:style style:name=\"Default\" style:family=\"table-cell\"{attrs}>{body}{text}</style:style>")
+}
+
+/// Where the alignment of a cell comes from, which a cell states when it is not what the text and the numbers have.
+fn align_source(h: HAlign, base: HAlign) -> &'static str {
+    match h {
+        HAlign::Fill => " style:text-align-source=\"fix\" style:repeat-content=\"true\"",
+        HAlign::General if base != HAlign::General => " style:text-align-source=\"value-type\" style:repeat-content=\"false\"",
+        HAlign::General => "",
+        _ => " style:text-align-source=\"fix\" style:repeat-content=\"false\"",
+    }
+}
+
+/// The protection of a cell, when it is not what the file's own style has or a cell has by itself.
+fn protect(style: &Style, base: &Style) -> String {
+    let p = match (style.protection.locked, style.protection.hidden) {
+        (true, false) if base.protection == style.protection => return String::new(),
+        (true, false) => "protected",
+        (false, false) => "none",
+        (false, true) => "formula-hidden",
+        (true, true) => "hidden-and-protected",
+    };
+    format!(" style:cell-protect=\"{p}\"")
+}
+
+/// The inner XML of an automatic cell style: its text, paragraph and cell properties. `base` is the style of the file it
+/// starts from, so that what `base` has and `style` does not is taken back.
+fn cell_body(style: &Style, base: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) -> String {
+    let text = text_props(&style.font, &base.font, fonts);
     let mut para = String::new();
     if let Some(h) = align_h(style.align.h) {
         para.push_str(&format!(" fo:text-align=\"{h}\""));
     }
-    if style.align.indent > 0 {
+    if style.align.indent > 0 || base.align.indent > 0 {
         para.push_str(&indent_margin(style.align.indent));
     }
     let mut cell = fill_props(style, losses);
     cell.push_str(&borders(&style.borders));
-    cell.push_str(&alignment(&style.align));
-    if !style.protection.locked || style.protection.hidden {
-        let p = match (style.protection.locked, style.protection.hidden) {
-            (false, false) => "none",
-            (false, true) => "formula-hidden",
-            (true, _) => "hidden-and-protected",
-        };
-        cell.push_str(&format!(" style:cell-protect=\"{p}\""));
+    cell.push_str(&alignment(&style.align, &style.borders));
+    if style.align.rotation != STACKED && base.align.rotation == STACKED {
+        cell.push_str(" style:direction=\"ltr\"");
+    } else if style.align.rotation == 0 && base.align.rotation != 0 {
+        cell.push_str(" style:rotation-angle=\"0\"");
     }
+    if !style.align.shrink && base.align.shrink {
+        cell.push_str(" style:shrink-to-fit=\"false\"");
+    }
+    cell.push_str(align_source(style.align.h, base.align.h));
+    cell.push_str(&padding(&style.align, &base.align));
+    cell.push_str(&protect(style, base));
     let mut body = format!("<style:table-cell-properties{cell}/>{text}");
     if !para.is_empty() {
         body.push_str(&format!("<style:paragraph-properties{para}/>"));
@@ -254,84 +341,113 @@ pub(super) fn indent_margin(indent: u8) -> String {
     format!(" fo:margin-left=\"{:.4}in\"", level * 0.10417)
 }
 
-/// `style:text-properties` for a font, and the font's name for the document's font declarations.
-fn text_props(font: &Font, fonts: &mut BTreeSet<String>) -> String {
+/// `style:text-properties` for a font, and the font's name for the document's font declarations. What `base`, the font
+/// it is written over, has and `font` does not is taken back.
+fn text_props(font: &Font, base: &Font, fonts: &mut BTreeSet<String>) -> String {
     let mut a = String::new();
     if !font.name.is_empty() {
         fonts.insert(font.name.clone());
         a.push_str(&format!(" style:font-name=\"{0}\" fo:font-family=\"'{0}'\"", esc_attr(&font.name)));
     }
-    a.push_str(&format!(" fo:font-size=\"{}pt\"", font.size));
+    if font.size > 0.0 {
+        a.push_str(&format!(" fo:font-size=\"{}pt\"", font.size));
+    }
     a.push_str(if font.bold { " fo:font-weight=\"bold\"" } else { " fo:font-weight=\"normal\"" });
     a.push_str(if font.italic { " fo:font-style=\"italic\"" } else { " fo:font-style=\"normal\"" });
-    let underline = match font.underline {
-        Underline::None => "none",
-        Underline::Double | Underline::DoubleAccounting => "double",
-        Underline::Single | Underline::SingleAccounting => "solid",
-    };
-    a.push_str(&format!(" style:text-underline-style=\"{underline}\""));
+    a.push_str(underline(font.underline));
     a.push_str(if font.strike { " style:text-line-through-style=\"solid\"" } else { " style:text-line-through-style=\"none\"" });
-    if let Color::Rgb(c) = font.color {
-        a.push_str(&format!(" fo:color=\"#{c:06x}\""));
+    match font.color {
+        Color::Rgb(c) => a.push_str(&format!(" fo:color=\"#{c:06x}\"")),
+        _ if matches!(base.color, Color::Rgb(_)) => a.push_str(" style:use-window-font-color=\"true\""),
+        _ => {}
     }
     match font.vert {
         VertAlign::Superscript => a.push_str(" style:text-position=\"super 58%\""),
         VertAlign::Subscript => a.push_str(" style:text-position=\"sub 58%\""),
+        VertAlign::Baseline if base.vert != VertAlign::Baseline => a.push_str(" style:text-position=\"0% 100%\""),
         VertAlign::Baseline => {}
     }
-    if font.outline {
-        a.push_str(" style:text-outline=\"true\"");
+    match font.outline {
+        true => a.push_str(" style:text-outline=\"true\""),
+        false if base.outline => a.push_str(" style:text-outline=\"false\""),
+        false => {}
     }
-    if font.shadow {
-        a.push_str(" fo:text-shadow=\"1pt 1pt\"");
+    match font.shadow {
+        true => a.push_str(" fo:text-shadow=\"1pt 1pt\""),
+        false if base.shadow => a.push_str(" fo:text-shadow=\"none\""),
+        false => {}
     }
     format!("<style:text-properties{a}/>")
 }
 
-/// The background of a cell. Only solid fills are written; a pattern is written as its colour.
+/// The background of a cell, whose colours are plain ones already ([`with_rgb`]). Only solid fills are written: a pattern
+/// and a gradient are written as the colour they mix to.
 pub(super) fn fill_props(style: &Style, losses: &mut Losses) -> String {
     let fill = &style.fill;
     if fill.pattern != PatternType::None && fill.pattern != PatternType::Solid {
         losses.fills += 1;
     }
-    // A gradient is written as its first colour, a solid background; the gradient itself is not written.
-    let gradient = fill.gradient.as_deref().filter(|g| g.stops.len() >= 2);
-    if gradient.is_some() {
+    if fill.gradient.as_deref().is_some_and(|g| g.stops.len() >= 2) {
         losses.features.insert("gradient fills");
     }
-    let colour = gradient.filter(|_| fill.pattern == PatternType::Solid).map_or(fill.fg, |g| g.first_color());
-    match (fill.pattern, colour) {
-        (PatternType::None, _) => " fo:background-color=\"transparent\"".into(),
-        (_, Color::Rgb(c)) => format!(" fo:background-color=\"#{c:06x}\""),
-        _ => " fo:background-color=\"transparent\"".into(),
+    match fill.mixed(&Theme::default()) {
+        Some([r, g, b]) => format!(" fo:background-color=\"#{r:02x}{g:02x}{b:02x}\""),
+        None => " fo:background-color=\"transparent\"".into(),
+    }
+}
+
+/// The underline of a text. ODF tells how many lines there are apart from how they look.
+pub(super) fn underline(line: Underline) -> &'static str {
+    match line {
+        Underline::None => " style:text-underline-style=\"none\"",
+        Underline::Double | Underline::DoubleAccounting => " style:text-underline-style=\"solid\" style:text-underline-type=\"double\"",
+        Underline::Single | Underline::SingleAccounting => " style:text-underline-style=\"solid\" style:text-underline-type=\"single\"",
     }
 }
 
 /// The four sides and the two diagonals, each as `none` or a width, a style and a colour.
-pub(super) fn borders(b: &gridcraft_model::Borders) -> String {
-    format!(
-        " fo:border-left=\"{}\" fo:border-right=\"{}\" fo:border-top=\"{}\" fo:border-bottom=\"{}\" style:diagonal-tl-br=\"{}\" style:diagonal-bl-tr=\"{}\"",
-        line(&b.left),
-        line(&b.right),
-        line(&b.top),
-        line(&b.bottom),
-        line(&b.diag_down),
-        line(&b.diag_up)
-    )
+pub(super) fn borders(b: &Borders) -> String {
+    sides(b).into_iter().map(|(name, side)| border(name, side)).collect()
 }
 
-/// One border as the file states it (`0.75pt solid #000000`), or `none`.
+/// The sides and the diagonals of a cell, by the names the file has for them.
+fn sides(b: &Borders) -> [(&'static str, &BorderLine); 6] {
+    [
+        ("fo:border-left", &b.left),
+        ("fo:border-right", &b.right),
+        ("fo:border-top", &b.top),
+        ("fo:border-bottom", &b.bottom),
+        ("style:diagonal-tl-br", &b.diag_down),
+        ("style:diagonal-bl-tr", &b.diag_up),
+    ]
+}
+
+/// The border `name` of a cell: its line, and how thick each of the two of a double one is, and the gap between them.
+fn border(name: &str, side: &BorderLine) -> String {
+    let widths = match name.strip_prefix("fo:border") {
+        Some(side_name) if side.style == BorderStyle::Double => format!(" style:border-line-width{side_name}=\"0.0071in 0.0102in 0.0071in\""),
+        _ => String::new(),
+    };
+    format!(" {name}=\"{}\"{widths}", line(side))
+}
+
+/// One border as the file states it (`0.74pt solid #000000`), or `none`: the widths LibreOffice gives the lines of an
+/// Excel file.
 pub(super) fn line(b: &BorderLine) -> String {
     let (width, style) = match b.style {
         BorderStyle::None => return "none".into(),
-        BorderStyle::Thin => (0.75, "solid"),
-        BorderStyle::Medium => (1.5, "solid"),
-        BorderStyle::Thick => (2.5, "solid"),
-        BorderStyle::Hair | BorderStyle::Dotted => (0.75, "dotted"),
-        BorderStyle::Dashed | BorderStyle::MediumDashed => (0.75, "dashed"),
-        BorderStyle::Double => (0.75, "double"),
-        BorderStyle::DashDot | BorderStyle::MediumDashDot | BorderStyle::SlantDashDot => (0.75, "dash-dot"),
-        BorderStyle::DashDotDot | BorderStyle::MediumDashDotDot => (0.75, "dash-dot-dot"),
+        BorderStyle::Hair => (0.06, "solid"),
+        BorderStyle::Thin => (0.74, "solid"),
+        BorderStyle::Medium => (1.76, "solid"),
+        BorderStyle::Thick => (2.49, "solid"),
+        BorderStyle::Dotted => (0.74, "dotted"),
+        BorderStyle::Dashed => (0.74, "fine-dashed"),
+        BorderStyle::MediumDashed => (1.76, "dashed"),
+        BorderStyle::Double => (1.76, "double"),
+        BorderStyle::DashDot => (0.74, "dash-dot"),
+        BorderStyle::MediumDashDot | BorderStyle::SlantDashDot => (1.76, "dash-dot"),
+        BorderStyle::DashDotDot => (0.74, "dash-dot-dot"),
+        BorderStyle::MediumDashDotDot => (1.76, "dash-dot-dot"),
     };
     let colour = match b.color {
         Color::Rgb(c) => format!("#{c:06x}"),
@@ -340,20 +456,42 @@ pub(super) fn line(b: &BorderLine) -> String {
     format!("{width}pt {style} {colour}")
 }
 
-pub(super) fn alignment(a: &Alignment) -> String {
-    let v = match a.v {
-        VAlign::Top => "top",
-        VAlign::Center => "middle",
-        VAlign::Bottom | VAlign::Justify | VAlign::Distributed => "bottom",
+/// The place of a text in its cell but its side. The borders and the fill of a cell that has both `borders` and a turned
+/// text lean with it, as Excel's do, unless the cell says that it stays upright.
+pub(super) fn alignment(a: &Alignment, borders: &Borders) -> String {
+    let (v, wrap) = match a.v {
+        VAlign::Top => ("top", a.wrap),
+        VAlign::Center => ("middle", a.wrap),
+        VAlign::Bottom => ("bottom", a.wrap),
+        // These break their lines by themselves; ODF has no word for them, and LibreOffice has these.
+        VAlign::Justify => ("justify", true),
+        VAlign::Distributed => ("justify\" loext:vertical-justify=\"distribute", true),
     };
-    let mut out = format!(" style:vertical-align=\"{v}\" fo:wrap-option=\"{}\"", if a.wrap { "wrap" } else { "no-wrap" });
+    let mut out = format!(" style:vertical-align=\"{v}\" fo:wrap-option=\"{}\"", if wrap { "wrap" } else { "no-wrap" });
     if a.shrink {
         out.push_str(" style:shrink-to-fit=\"true\"");
     }
-    if a.rotation != 0 {
-        out.push_str(&format!(" style:rotation-angle=\"{}\"", a.rotation));
+    match a.rotation {
+        0 => {}
+        STACKED => out.push_str(" style:direction=\"ttb\""),
+        turn => {
+            let bare = Borders { diag_down: BorderLine::default(), diag_up: BorderLine::default(), ..*borders } == Borders::default();
+            let align = if a.upright || bare { "none" } else { "bottom" };
+            // The angles go from 0 to 359, as LibreOffice counts them.
+            out.push_str(&format!(" style:rotation-angle=\"{}\" style:rotation-align=\"{align}\"", turn.rem_euclid(360)));
+        }
     }
     out
+}
+
+/// The room between the text of a cell and its sides, where it states another than `base`. One that has none where `base`
+/// has takes the one of LibreOffice's own cells.
+fn padding(a: &Alignment, base: &Alignment) -> String {
+    let sides = ["left", "right", "top", "bottom"].into_iter().zip(a.padding.into_iter().zip(base.padding));
+    let stated = |(side, (own, base)): (&str, (Option<u16>, Option<u16>))| {
+        (own != base).then(|| format!(" fo:padding-{side}=\"{}pt\"", f64::from(own.unwrap_or(OWN_PADDING)) / 100.0))
+    };
+    sides.filter_map(stated).collect()
 }
 
 /// The `fo:text-align` of a horizontal alignment; `General` states none.
@@ -363,6 +501,8 @@ pub(super) fn align_h(h: HAlign) -> Option<&'static str> {
         HAlign::Left => "start",
         HAlign::Center | HAlign::CenterAcross => "center",
         HAlign::Right => "end",
-        HAlign::Justify | HAlign::Fill | HAlign::Distributed => "justify",
+        HAlign::Fill => "start",
+        HAlign::Justify => "justify\" css3t:text-justify=\"auto",
+        HAlign::Distributed => "justify\" css3t:text-justify=\"distribute",
     })
 }

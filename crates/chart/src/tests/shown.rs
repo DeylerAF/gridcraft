@@ -127,7 +127,7 @@ fn empty_cells_are_gaps_zeros_or_gone_over() {
     wb.sheet_mut(0).unwrap().set_value(at("C3"), Value::Empty);
     let with = |blanks, kind| Chart {
         series: vec![Series { values: "C1:C5".into(), ..Default::default() }],
-        plotted: Plotted { hidden: false, blanks },
+        plotted: Plotted { hidden: false, blanks, ..Plotted::default() },
         title: None,
         data_labels: false,
         x_title: None,

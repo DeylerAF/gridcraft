@@ -6,15 +6,16 @@ use std::sync::Arc;
 
 use craft_xml::{Canonical, Doctype, El, Event, Node, Options as XmlOptions};
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, CondFormat, Sheet, StyleId, Workbook};
+use gridcraft_model::{Cell, CondFormat, Sheet, StyleId, StyleTable, Workbook};
 
 use super::MAX_LINES;
 use super::calc;
 use super::cell::extra_text;
-use super::cell::{Budget, Counts, Piece, RowCx, row_pieces, shift_cell};
+use super::cell::{Budget, Counts, Empty, Piece, RowCx, row_pieces, shift_cell};
 use super::conditional;
 use super::database;
 use super::formula;
+use super::lines;
 use super::objects;
 use super::pivot;
 use super::print;
@@ -74,6 +75,11 @@ struct SheetState {
     validated: BTreeMap<String, Vec<CellRef>>,
     /// The default cell style of each column, by its start: its end and the style.
     col_defaults: BTreeMap<u32, (u32, String)>,
+    /// What the empty cells take from their columns.
+    col_styles: lines::Columns,
+    /// The sizes of the columns and of the rows.
+    col_sizes: lines::Sizes,
+    row_sizes: lines::Sizes,
     /// The objects of the sheet, read from its rows and its `table:shapes`.
     objects: Vec<objects::Pending>,
     /// The conditional formats of the sheet, in the order the file states them.
@@ -130,6 +136,7 @@ impl<'a> Reader<'a> {
     pub(super) fn new(finals: &'a [String], sheets: &'a super::SheetMap, styles: CellStyles, views: Views) -> Reader<'a> {
         let mut wb = Workbook::new();
         wb.sheets.clear();
+        wb.styles = StyleTable::with_default(styles.default());
         Reader {
             finals,
             sheets,
@@ -204,7 +211,8 @@ impl<'a> Reader<'a> {
         let attr_of = |key: &str| attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         let mut sheet = Sheet::new(name);
         let master = print::master_name(self.styles.styles(), attr_of("table:style-name"));
-        print::page_setup(self.styles.page_styles(), &master, &mut sheet.print, &mut self.report);
+        let usual = self.wb.styles.get(StyleId::DEFAULT).font.size;
+        print::page_setup(self.styles.page_styles(), &master, usual, &mut sheet.print, &mut self.report);
         sheet.print.excluded = attr_of("table:print") == Some("false");
         let props = self.styles.sheet_props(attr_of("table:style-name"));
         sheet.tab_color = props.tab_color.map(Color::Rgb);
@@ -228,6 +236,9 @@ impl<'a> Reader<'a> {
             row: 0,
             col: 0,
             col_defaults: BTreeMap::new(),
+            col_styles: lines::Columns::default(),
+            col_sizes: lines::Sizes::cols(),
+            row_sizes: lines::Sizes::rows(),
             validated: BTreeMap::new(),
             objects: Vec::new(),
             conditional: Vec::new(),
@@ -283,6 +294,9 @@ impl<'a> Reader<'a> {
                 self.conditional.push((index, conditional));
             }
             let mut sheet = state.sheet;
+            sheet.default_col_width = state.col_sizes.finish(&mut sheet.cols, &mut self.budget, &mut self.counts);
+            sheet.default_row_height = state.row_sizes.finish(&mut sheet.rows, &mut self.budget, &mut self.counts);
+            state.col_styles.finish(&mut sheet, state.row, &mut self.wb.styles, &mut self.budget, &mut self.counts);
             self.print_of(&mut sheet, state.print_ranges, state.title_rows, state.title_cols, state.breaks_dropped);
             self.wb.sheets.push(Arc::new(sheet));
         }
@@ -418,6 +432,7 @@ impl<'a> Reader<'a> {
         let hidden = attr(el, "table:visibility")? == Some("collapse") || self.col_groups.iter().any(|shown| !shown);
         let outline = self.col_groups.len().min(7) as u8;
         let default_style = attr(el, "table:default-cell-style-name")?.map(str::to_string);
+        let style = self.styles.id(default_style.as_deref(), &mut self.wb.styles);
         let breaks = self.styles.breaks_before("table-column", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.col;
@@ -433,9 +448,9 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        if let Some(info) = line_info(size, size.is_some(), hidden, outline, None) {
-            store_lines(&mut state.sheet.cols, first..end, &info, &mut self.budget, &mut self.counts);
-        }
+        let info = LineInfo { size, hidden, outline, custom: size.is_some(), ..LineInfo::default() };
+        state.col_sizes.add(&mut state.sheet.cols, first..end, info, &mut self.budget, &mut self.counts);
+        state.col_styles.add(first..end, style);
         if let Some(name) = default_style {
             state.col_defaults.insert(first, (end, name));
         }
@@ -453,8 +468,7 @@ impl<'a> Reader<'a> {
         let outline = self.row_groups.len().min(7) as u8;
         // A row that states a default cell style (`table:default-cell-style-name`) keeps it.
         let row_default = attr(el, "table:default-cell-style-name")?;
-        let row_style = row_default.map(|name| self.styles.id(Some(name), &mut self.wb.styles)).filter(|id| *id != StyleId::DEFAULT);
-        let info = line_info(size, custom, hidden, outline, row_style);
+        let mut style = row_default.map(|name| self.styles.id(Some(name), &mut self.wb.styles)).filter(|id| *id != StyleId::DEFAULT);
         let breaks = self.styles.breaks_before("table-row", attr(el, "table:style-name")?);
         let Some(state) = self.sheet.as_mut() else { return Ok(()) };
         let first = state.row;
@@ -473,7 +487,7 @@ impl<'a> Reader<'a> {
         }
         objects::row_objects(el, first, &mut state.objects, &mut self.objects.unread, &self.styles)?;
         let counts_from = if self.wb.date_system == DateSystem::D1904 { super::calc::DAYS_TO_1904 } else { 0.0 };
-        let pieces = {
+        let (mut pieces, empty) = {
             let mut cx = RowCx {
                 map: self.sheets,
                 wb: &mut self.wb.styles,
@@ -486,9 +500,29 @@ impl<'a> Reader<'a> {
             };
             row_pieces(el, &mut cx)?
         };
-        let last = end.min(MAX_ROWS);
-        if let Some(info) = info {
-            store_lines(&mut state.sheet.rows, first..last, &info, &mut self.budget, &mut self.counts);
+        // Empty cells of one style up to the last column are the style of the row.
+        let described = if state.col < 256 { MAX_COLS } else { state.col.min(MAX_COLS) };
+        let whole = |run: &Piece| run.col.saturating_add(run.copies) >= described && run.copies > described / 2 && run.validation.is_none();
+        let from_run = row_default.is_none() && pieces.last().is_some_and(|run| whole(run) && run.cell.as_ref().is_some_and(is_blank));
+        if from_run {
+            style = pieces.pop().and_then(|run| run.cell).map(|cell| cell.style);
+        }
+        let info = LineInfo { size, hidden, outline, custom, style, ..LineInfo::default() };
+        state.row_sizes.add(&mut state.sheet.rows, first..last, info, &mut self.budget, &mut self.counts);
+        for Empty { cols, plain } in empty {
+            match style {
+                None => state.col_styles.empty(&(first..last), &cols, plain || row_default.is_some(), &mut self.budget),
+                // The row has a style that these cells do not have.
+                Some(_) if plain || from_run => {
+                    let own = if plain { Vec::new() } else { state.col_styles.parts(&cols) };
+                    for (part, style) in own {
+                        lines::fill(&mut state.sheet, &(first..last), &part, style, &mut self.budget);
+                    }
+                    let plain = self.wb.styles.plain();
+                    lines::fill(&mut state.sheet, &(first..last), &cols, plain, &mut self.budget);
+                }
+                Some(_) => {}
+            }
         }
         if pieces.is_empty() {
             state.row = last;
@@ -511,33 +545,6 @@ impl<'a> Reader<'a> {
         }
         state.row = end;
         Ok(())
-    }
-}
-
-/// The line of a row or column, when it differs from the default: a size, a hidden line, or an
-/// outline level. `None` for the default line, which is not stored.
-fn line_info(size: Option<f32>, custom: bool, hidden: bool, outline: u8, style: Option<StyleId>) -> Option<LineInfo> {
-    (size.is_some() || hidden || outline > 0 || style.is_some()).then_some(LineInfo {
-        size,
-        xlsx_width: None,
-        hidden,
-        outline,
-        collapsed: false,
-        style,
-        custom,
-    })
-}
-
-/// Stores `info` for each line of `range`, within the read's line limit. Past the limit the
-/// lines are left out, and the report says so.
-fn store_lines(lines: &mut BTreeMap<u32, LineInfo>, range: std::ops::Range<u32>, info: &LineInfo, budget: &mut Budget, counts: &mut Counts) {
-    for n in range {
-        if budget.lines >= MAX_LINES {
-            counts.lines_left_out = true;
-            return;
-        }
-        budget.lines += 1;
-        lines.insert(n, *info);
     }
 }
 

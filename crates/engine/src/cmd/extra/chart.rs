@@ -145,23 +145,30 @@ pub(super) fn quick_layout(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// How many slices of a pie a palette gives a colour.
+const MAX_SLICES: usize = 64;
+
 pub(super) fn change_colors(s: &mut Session, p: &Json) -> Result<Json> {
     let explicit: Option<Vec<Color>> =
         p.get("colors").and_then(Json::as_array).map(|a| a.iter().filter_map(|c| c.as_str().and_then(Color::from_hex)).collect());
     let palette = str_param(p, "palette").unwrap_or("colorful").to_string();
+    let color = |i: usize| match &explicit {
+        Some(cols) if !cols.is_empty() => cols.get(i % cols.len()).copied(),
+        _ => match palette.as_str() {
+            "monochrome" => Some(Color::Theme(4, (-400 + (i as i16 * 200)).clamp(-800, 800))),
+            p if p.starts_with("accent") => {
+                let k: u8 = p.trim_start_matches("accent").parse().unwrap_or(1);
+                Some(Color::Theme(3 + k.clamp(1, 6), (-500 + i as i16 * 250).clamp(-800, 800)))
+            }
+            _ => None,
+        },
+    };
     with_chart(s, p, |c| {
+        // The colours of a pie are those of its slices.
+        let round = matches!(c.kind, gridcraft_model::ChartKind::Pie | gridcraft_model::ChartKind::Doughnut);
         for (i, se) in c.series.iter_mut().enumerate() {
-            se.color = match &explicit {
-                Some(cols) if !cols.is_empty() => cols.get(i % cols.len()).copied(),
-                _ => match palette.as_str() {
-                    "monochrome" => Some(Color::Theme(4, (-400 + (i as i16 * 200)).clamp(-800, 800))),
-                    p if p.starts_with("accent") => {
-                        let k: u8 = p.trim_start_matches("accent").parse().unwrap_or(1);
-                        Some(Color::Theme(3 + k.clamp(1, 6), (-500 + i as i16 * 250).clamp(-800, 800)))
-                    }
-                    _ => None,
-                },
-            };
+            se.color = color(if round { 0 } else { i });
+            se.points = if round { (0..MAX_SLICES).filter_map(|at| Some((at as u32, color(at)?))).collect() } else { Vec::new() };
         }
         Ok(())
     })
@@ -339,6 +346,7 @@ pub(super) fn format_series(s: &mut Session, p: &Json) -> Result<Json> {
     with_chart(s, p, |c| {
         if let Some(se) = c.series.get_mut(idx) {
             se.color = color;
+            se.points.clear();
         }
         Ok(())
     })

@@ -17,7 +17,7 @@ use gridcraft_model::{
 
 use super::Ctx;
 use super::Losses;
-use super::styles::{align_h, alignment, borders, fill_props, indent_margin, with_rgb};
+use super::styles::{align_h, alignment, borders, fill_props, indent_margin, underline, with_rgb};
 use super::validation::{body, sheet_ref};
 use crate::ods::conditional::MAX_RANGES;
 
@@ -198,14 +198,8 @@ fn dxf_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) ->
     if font.italic || stated.italic {
         text.push_str(if font.italic { " fo:font-style=\"italic\"" } else { " fo:font-style=\"normal\"" });
     }
-    let underline = match font.underline {
-        Underline::None if stated.underline => Some("none"),
-        Underline::None => None,
-        Underline::Double | Underline::DoubleAccounting => Some("double"),
-        Underline::Single | Underline::SingleAccounting => Some("solid"),
-    };
-    if let Some(u) = underline {
-        text.push_str(&format!(" style:text-underline-style=\"{u}\""));
+    if font.underline != Underline::None || stated.underline {
+        text.push_str(underline(font.underline));
     }
     if font.strike || stated.strike {
         text.push_str(if font.strike { " style:text-line-through-style=\"solid\"" } else { " style:text-line-through-style=\"none\"" });
@@ -239,7 +233,7 @@ fn dxf_body(style: &Style, fonts: &mut BTreeSet<String>, losses: &mut Losses) ->
     }
     let mut para = String::new();
     if style.align != Alignment::default() {
-        cell.push_str(&alignment(&style.align));
+        cell.push_str(&alignment(&style.align, &style.borders));
         if let Some(h) = align_h(style.align.h) {
             para.push_str(&format!(" fo:text-align=\"{h}\""));
         }

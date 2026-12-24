@@ -350,7 +350,7 @@ fn a_million_equal_rows_are_one_element() {
     let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
     let content = package.read("content.xml").expect("read").expect("content.xml");
     let text = String::from_utf8_lossy(&content);
-    assert_eq!(text.matches("<table:table-row").count(), 1, "one row element");
+    assert_eq!(text.matches("<table:table-row").count(), 2, "one row element, and one for the rows below, which are not as tall");
     assert!(text.contains("table:number-rows-repeated=\"1000000\""), "the run is counted");
     assert!(content.len() < 4_096, "{} bytes for a million rows", content.len());
 }
@@ -809,9 +809,9 @@ fn rich_text_is_written_with_spans_and_read_back_with_the_fonts_of_its_parts() {
     assert_eq!(chars_with_fonts(got), chars_with_fonts(&runs));
 }
 
-/// A gradient fill is written as its first colour, the background of the cell, and the save names the gradient once.
+/// A gradient fill is written as the colour it mixes to, the background of the cell, and the save names the gradient once.
 #[test]
-fn a_gradient_fill_is_written_as_its_first_colour_and_named_once() {
+fn a_gradient_fill_is_written_as_the_colour_it_mixes_to_and_named_once() {
     let gradient = GradientFill::new(
         GradientKind::linear(90.0),
         vec![GradientStop::new(1.0, Color::Rgb(0x00ff00)), GradientStop::new(0.0, Color::Rgb(0xabcdef))],
@@ -825,6 +825,6 @@ fn a_gradient_fill_is_written_as_its_first_colour_and_named_once() {
     let (bytes, warnings) = write_ods_report(&wb, &|_, _| String::new()).expect("the workbook is written");
     let mut package = craft_odf::Package::open(&bytes, &craft_odf::Limits::DEFAULT).expect("a package");
     let content = String::from_utf8(package.read("content.xml").expect("read").expect("content.xml")).expect("UTF-8");
-    assert!(content.contains("fo:background-color=\"#abcdef\""), "the first stop, at position 0, is the background: {content}");
+    assert!(content.contains("fo:background-color=\"#56e678\""), "the background is halfway between the two colours: {content}");
     assert_eq!(warnings.iter().filter(|w| w.contains("gradient fills")).count(), 1, "named once: {warnings:?}");
 }

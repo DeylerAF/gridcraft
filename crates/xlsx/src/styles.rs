@@ -289,6 +289,7 @@ fn read_alignment(a: &El) -> Alignment {
             _ => None,
         },
         padding: [None; 4],
+        upright: false,
     };
     if let Some(r) = a.attr_i64("textRotation") {
         al.rotation = match r {
@@ -645,9 +646,9 @@ fn border_xml(b: &Borders) -> String {
 }
 
 fn alignment_xml(a: &Alignment) -> Option<String> {
-    // SpreadsheetML has no cell padding: it is not written, and a style that differs from the
-    // default only by padding writes no `<alignment>`.
-    if (Alignment { padding: [None; 4], ..*a }) == Alignment::default() {
+    // SpreadsheetML has no cell padding, nor a word for a cell that does not lean with its text: neither is
+    // written, and a style that differs from the default only by them writes no `<alignment>`.
+    if (Alignment { padding: [None; 4], upright: false, ..*a }) == Alignment::default() {
         return None;
     }
     let mut s = String::from("<alignment");

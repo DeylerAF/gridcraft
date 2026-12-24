@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use craft_xml::{esc, esc_attr};
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{CalcMode, DEFAULT_FONT, DEFAULT_FONT_SIZE, Sheet, ShowObjects, Workbook};
+use gridcraft_model::{CalcMode, DEFAULT_FONT, Font, Sheet, ShowObjects, StyleId, Workbook};
 
 use super::calc;
 use super::map_odf;
@@ -148,8 +148,10 @@ pub fn write_ods_report_with(
     // The named cell styles come before the content, which declares the fonts they use.
     let named = styles::named_cell_styles(&mut ctx);
     pkg.file("content.xml", "text/xml", content_xml(&ctx, &body).as_bytes());
-    let common = format!("{}{named}{}", ctx.numbers.xml(), ctx.cond_styles.xml());
-    pkg.file("styles.xml", "text/xml", styles_xml(&common, &ctx.autos.fonts, &ctx.pages).as_bytes());
+    let default = styles::default_style(&mut ctx);
+    let common = format!("{}{default}{named}{}", ctx.numbers.xml(), ctx.cond_styles.xml());
+    let font = &wb.styles.get(StyleId::DEFAULT).font;
+    pkg.file("styles.xml", "text/xml", styles_xml(&common, font, &ctx.autos.fonts, &ctx.pages).as_bytes());
     pkg.file("settings.xml", "text/xml", settings_xml(wb).as_bytes());
     pkg.file("meta.xml", "text/xml", meta.as_bytes());
     for (path, (media, data)) in &ctx.parts.pictures {
@@ -160,19 +162,15 @@ pub fn write_ods_report_with(
             pkg.stored(path, media, data.as_slice());
         }
     }
-    for (index, content) in ctx.parts.charts.iter().enumerate() {
+    for (index, files) in ctx.parts.charts.iter().enumerate() {
         let folder = format!("Object {}", index + 1);
         pkg.folder(&format!("{folder}/"), CHART_MIME);
-        pkg.file(&format!("{folder}/content.xml"), "text/xml", content.as_bytes());
-        pkg.file(&format!("{folder}/styles.xml"), "text/xml", chart_styles_xml().as_bytes());
+        for (path, media, data) in files {
+            pkg.file(&format!("{folder}/{path}"), media, data);
+        }
     }
     let bytes = pkg.finish().map_err(map_odf)?;
     Ok((bytes, warnings(&ctx.losses)))
-}
-
-/// `styles.xml` of a chart object: an empty style set, which the object needs to load.
-fn chart_styles_xml() -> String {
-    format!("{XML_DECL}<office:document-styles{ns} office:version=\"1.3\"><office:styles/></office:document-styles>", ns = namespaces())
 }
 
 /// The namespace declarations every part carries, from the reader's table of prefixes.
@@ -199,24 +197,24 @@ fn content_xml(ctx: &Ctx<'_>, body: &str) -> String {
 
 /// `styles.xml`: the default cell style (the one the cells without a style of their own take), the
 /// named cell styles, the page layouts and master pages of the sheets, and the text styles of their
-/// headers and footers. It declares the default font and every font the styles use.
-fn styles_xml(named: &str, fonts: &BTreeSet<String>, pages: &print::Pages) -> String {
+/// headers and footers. It declares the font of the workbook's own style and every font the styles use.
+fn styles_xml(named: &str, font: &Font, fonts: &BTreeSet<String>, pages: &print::Pages) -> String {
     let mut faces: BTreeSet<&str> = fonts.iter().chain(&pages.autos.fonts).map(String::as_str).collect();
-    faces.insert(DEFAULT_FONT);
+    let name = if font.name.is_empty() { DEFAULT_FONT } else { font.name.as_str() };
+    faces.insert(name);
     let face: String = faces.into_iter().map(font_face).collect();
     format!(
         "{XML_DECL}<office:document-styles{ns} office:version=\"1.3\">\
          <office:font-face-decls>{face}</office:font-face-decls>\
          <office:styles>\
          <style:default-style style:family=\"table-cell\"><style:text-properties style:font-name=\"{font}\" fo:font-size=\"{size}pt\"/></style:default-style>\
-         <style:style style:name=\"Default\" style:family=\"table-cell\"/>\
          {named}</office:styles>\
          <office:automatic-styles>{layouts}{autos}</office:automatic-styles>\
          <office:master-styles>{masters}</office:master-styles>\
          </office:document-styles>",
         ns = namespaces(),
-        font = esc_attr(DEFAULT_FONT),
-        size = DEFAULT_FONT_SIZE,
+        font = esc_attr(name),
+        size = font.size,
         layouts = pages.layouts_xml(),
         autos = pages.autos.xml(),
         masters = pages.masters_xml(),

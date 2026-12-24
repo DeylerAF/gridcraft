@@ -148,10 +148,12 @@ fn open_encrypted_ods(name: &str, bytes: &[u8], password: Option<&str>, csv_read
 }
 
 /// Excel auto-fits rows to their tallest font when opening a file: rows without a user-set
-/// height grow to fit their content. Rows the file made taller keep their height — our
-/// line-height estimate can differ from Excel's, and shrinking files that already look
-/// right would be a visible regression. Custom-height rows are left alone entirely.
+/// height grow to fit their content. Rows with a height near our estimate or above it keep the
+/// one of the file: the program that wrote it measured the letters, and an estimate that differs
+/// by a pixel or two would move everything below. Custom-height rows are left alone entirely.
 fn fit_imported_rows(wb: &mut Workbook) {
+    /// How much of the height we estimate is still a height for the same lines.
+    const NEAR: f32 = 0.85;
     // The whole pass shares one budget of merge comparisons: later sheets keep their heights once it is spent.
     let mut left = crate::cmd::MERGE_FIT_WORK;
     for si in 0..wb.sheets.len() {
@@ -166,7 +168,7 @@ fn fit_imported_rows(wb: &mut Workbook) {
             crate::cmd::fit_row_height(wb, si, row, &mut sweep);
             let Some(before) = before else { continue };
             let after = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
-            if after.is_none_or(|a| before > a + 0.5)
+            if after.is_none_or(|a| before > a * NEAR)
                 && let Some(sh) = wb.sheet_mut(si)
             {
                 sh.rows.entry(row).or_default().size = Some(before);

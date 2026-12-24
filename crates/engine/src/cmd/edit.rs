@@ -346,7 +346,7 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
             cx.changed.extend(cells.iter().map(|(c, _)| (sheet, *c)));
             let mut cells = cells;
             if what == "contents" {
-                for (_, cell) in cells.iter_mut() {
+                for (at, cell) in cells.iter_mut() {
                     let checkbox = cx.wb.styles.get(cell.style).num_fmt.as_str() == "checkbox";
                     cell.formula = None;
                     cell.py = None;
@@ -358,6 +358,8 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                         if checkbox {
                             cell.style = cx.wb.styles.derive(cell.style, |st| st.num_fmt = gridcraft_model::NumFmt::new("General"));
                         }
+                        // It stays as it looks in a row or a column with a format.
+                        cell.style = cx.own_style(sheet, *at, cell.style);
                     }
                 }
             }
@@ -390,6 +392,10 @@ fn clear(s: &mut Session, p: &Json, what: &str) -> Result<Json> {
                     _ => {}
                 }
             }
+            if matches!(what, "all" | "formats") {
+                super::format::lines::clear_line_formats(cx, sheet, whole, &skip)?;
+            }
+            let sh = cx.sheet_mut(sheet)?;
             if what == "all" {
                 sh.sparklines.retain(|sp| !cleared(sp.cell));
             }
@@ -508,6 +514,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                     for c in cells {
                         let st = src_sheet.style_id(at(if rows { c.col } else { c.row }));
                         let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                        let st = cx.own_style(dest_sheet, c, st);
                         let sh = cx.sheet_mut(dest_sheet)?;
                         sh.set_style(c, st);
                         crate::rich::drop_runs(sh, c);
@@ -521,6 +528,7 @@ fn format_painter(s: &mut Session, p: &Json) -> Result<Json> {
                 let sc = CellRef::new(src.start.row + (c.row - dest.start.row) % h, src.start.col + (c.col - dest.start.col) % w);
                 let st = src_sheet.style_id(sc);
                 let st = if same { st } else { cx.wb.styles.intern(wb.styles.get(st).clone()) };
+                let st = cx.own_style(dest_sheet, c, st);
                 let sh = cx.sheet_mut(dest_sheet)?;
                 sh.set_style(c, st);
                 crate::rich::drop_runs(sh, c);

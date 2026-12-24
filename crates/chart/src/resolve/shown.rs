@@ -30,6 +30,40 @@ impl Hidden {
     }
 }
 
+/// Where the cells of a series are among its shown ones: the points that have a colour of their own keep it when a filter
+/// hides others.
+pub(super) struct Places(Vec<(RangeRef, Option<Hidden>)>);
+
+impl Places {
+    /// `None` when all the cells are shown, and for a formula that is no reference.
+    pub(super) fn of(wb: &Workbook, sheet: usize, formula: &str) -> Option<Places> {
+        let areas = wb.reference_areas(sheet, formula.trim())?;
+        let places: Vec<_> = areas.into_iter().map(|(at, range)| (range, wb.sheet(at).and_then(|sheet| Hidden::of(sheet, range)))).collect();
+        places.iter().any(|(_, hidden)| hidden.is_some()).then_some(Places(places))
+    }
+
+    /// The place of the `index`-th cell among the shown ones, or `None` when it is hidden.
+    pub(super) fn shown(&self, index: u32) -> Option<usize> {
+        let (mut index, mut before) = (u64::from(index), 0u64);
+        for (range, hidden) in &self.0 {
+            let (width, height) = (u64::from(range.width()), u64::from(range.height()));
+            let (rows, cols) = hidden.as_ref().map_or((0, 0), |hidden| (hidden.rows.len() as u64, hidden.cols.len() as u64));
+            if index >= width.saturating_mul(height) {
+                index -= width.saturating_mul(height);
+                before = before.saturating_add(width.saturating_sub(cols).saturating_mul(height.saturating_sub(rows)));
+                continue;
+            }
+            let (down, across) = (index / width, index % width);
+            let Some(hidden) = hidden else { return usize::try_from(before + index).ok() };
+            let (row, col) = (range.start.row + down as u32, range.start.col + across as u32);
+            let above = hidden.rows.binary_search(&row).err()? as u64;
+            let left = hidden.cols.binary_search(&col).err()? as u64;
+            return usize::try_from(before + (down - above) * (width - cols) + across - left).ok();
+        }
+        None
+    }
+}
+
 /// The first `limit` values of a reference that are in shown cells. `None` when all its cells are
 /// shown, and for a formula that is no reference: both are read as any series formula is.
 fn shown_values(wb: &Workbook, sheet: usize, formula: &str, limit: usize) -> Option<Vec<Value>> {

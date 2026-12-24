@@ -634,6 +634,10 @@ pub struct Series {
     /// Trendlines fitted to this series (Excel allows several per series).
     #[serde(default)]
     pub trendlines: Vec<Trendline>,
+    /// The points with a colour of their own, by their place in the series: a slice of a pie, one column among the others.
+    /// [`Color::Auto`] is one that is not drawn.
+    #[serde(default)]
+    pub points: Vec<(u32, Color)>,
     /// Number format of literal values (an array constant, such as a PivotChart's cached
     /// points). Values that reference cells use the cells' format instead.
     #[serde(default)]
@@ -778,6 +782,11 @@ pub struct Plotted {
     pub hidden: bool,
     /// What an empty cell is.
     pub blanks: SparklineEmpty,
+    /// Whether a pie, a ring or a radar chart goes round against the clock, as LibreOffice makes them. Excel has no such chart.
+    pub counterclockwise: bool,
+    /// Whether the first series of an area chart is in front of the others, and that of a ring chart around them, as in
+    /// LibreOffice. In Excel the last one is.
+    pub first_in_front: bool,
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:

@@ -464,7 +464,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let mut size = full_size;
     let font = b.fonts.font(&st.font.name, st.font.bold, st.font.italic);
     let pad = PAD_PX * b.k;
-    let indent = st.align.indent as f32 * 9.0 * b.k;
+    let indent = (st.align.indent as f32 * 9.0 + st.align.more_room(st.align.h == HAlign::Right, PAD_PX)) * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
     let upright_avail = (h - 2.0 * pad).max(0.0);
     let code = st.num_fmt.as_str();

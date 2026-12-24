@@ -46,6 +46,7 @@ macro_rules! fields_of {
 const TESTS: &str = concat!(
     include_str!("ods_cond_tests.rs"),
     include_str!("ods_filter_tests.rs"),
+    include_str!("ods_format_tests.rs"),
     include_str!("ods_named_style_tests.rs"),
     include_str!("ods_numfmt_tests.rs"),
     include_str!("ods_objects_tests.rs"),
@@ -174,13 +175,14 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Protection", "hidden", Kept("the_cell_protection_states_read_back")),
     // Alignment
     ("Alignment", "h", Open(NOT_YET)),
-    ("Alignment", "v", Open(NOT_YET)),
-    ("Alignment", "wrap", Open(NOT_YET)),
-    ("Alignment", "shrink", Open("known loss: shrink to fit")),
-    ("Alignment", "indent", Open("known loss: indents")),
-    ("Alignment", "rotation", Open("known loss: text rotation")),
+    ("Alignment", "v", Kept("the_place_of_a_text_in_its_cell_reads_back")),
+    ("Alignment", "wrap", Kept("the_place_of_a_text_in_its_cell_reads_back")),
+    ("Alignment", "shrink", Kept("the_place_of_a_text_in_its_cell_reads_back")),
+    ("Alignment", "indent", Kept("the_place_of_a_text_in_its_cell_reads_back")),
+    ("Alignment", "rotation", Kept("the_place_of_a_text_in_its_cell_reads_back")),
     ("Alignment", "reading_order", Open(NOT_YET)),
-    ("Alignment", "padding", Open(NOT_YET)),
+    ("Alignment", "padding", Kept("the_place_of_a_text_in_its_cell_reads_back")),
+    ("Alignment", "upright", Kept("the_place_of_a_text_in_its_cell_reads_back")),
     // Comment
     ("Comment", "uid", Session("the identifier of a threaded comment in the source file")),
     ("Comment", "author", Open(NOT_YET)),
@@ -259,7 +261,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Font", "underline", Open(NOT_YET)),
     ("Font", "strike", Open(NOT_YET)),
     ("Font", "color", Open(NOT_YET)),
-    ("Font", "vert", Open(NOT_YET)),
+    ("Font", "vert", Kept("raised_letters_are_a_part_of_the_text_too")),
     ("Font", "charset", Open(NOT_YET)),
     ("Font", "family", Open("known loss: font family")),
     ("Font", "minor", Open(NOT_YET)),
@@ -404,7 +406,7 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
         fields_of!(Cell { value, formula, style, py, rich }),
         fields_of!(Style { font, fill, borders, align, num_fmt, protection, dxf_stated }),
         fields_of!(Protection { locked, hidden }),
-        fields_of!(Alignment { h, v, wrap, shrink, indent, rotation, reading_order, padding }),
+        fields_of!(Alignment { h, v, wrap, shrink, indent, rotation, reading_order, padding, upright }),
         fields_of!(Comment { uid, author, text, replies, other_threads, threaded, resolved, visible, dates, note_box, preserved_note_text }),
         fields_of!(Hyperlink { target, tooltip, external, auto_pasted }),
         fields_of!(SheetProtection {
@@ -507,7 +509,7 @@ fn the_audit_names_every_field_it_checks() {
 }
 
 /// The number of fields still `Open`. See `the_audit_names_every_field_it_checks`.
-const OPEN_DECISIONS: usize = 105;
+const OPEN_DECISIONS: usize = 98;
 
 /// Sets one field so that the writer must name it: one trigger per `Named` decision.
 type Trigger = fn(&mut Workbook);

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft_xml::esc_attr;
 use gridcraft_core::{CellRef, DateSystem, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::Expr;
-use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, Visibility, Workbook};
+use gridcraft_model::{Cell, Comment, Formula, Hyperlink, LineInfo, PrintSettings, Sheet, StyleId, VertAlign, Visibility, Workbook};
 
 use super::conditional;
 use super::formula;
@@ -19,6 +19,7 @@ use super::text::{esc_attr_counted, esc_counted, paragraphs, styled_paragraphs};
 use super::validation;
 use super::{Ctx, Losses};
 use crate::array_formula::{self, Export};
+use crate::ods::lines::{COL_WIDTH, ROW_HEIGHT, same};
 use crate::ods::protection;
 
 /// Positions a sheet's merged ranges may cover in one file; a merge past the budget is not written.
@@ -156,7 +157,8 @@ fn spilled_cells(sheet: &Sheet) -> BTreeMap<CellRef, Cell> {
         for (at, value) in sheet.spill.range(range.start..=range.end) {
             let own = sheet.cells.get(*at);
             if at != anchor && range.contains(*at) && own.is_none_or(|c| c.formula.is_none() && c.value.is_empty()) {
-                out.insert(*at, Cell { value: value.clone(), ..own.cloned().unwrap_or_default() });
+                let own = own.cloned().unwrap_or_else(|| Cell { style: sheet.inherited_style_id(*at), ..Cell::default() });
+                out.insert(*at, Cell { value: value.clone(), ..own });
             }
         }
     }
@@ -206,8 +208,12 @@ fn placed_rows<'a>(ctx: &mut Ctx, sheet: &'a Sheet, spilled: &'a BTreeMap<CellRe
     rows
 }
 
-/// One past the last column that has a size, content or a merge: where the column list ends.
+/// One past the last column that has a size, content or a merge: where the column list ends. It ends with the sheet
+/// when the columns without a width have another one than LibreOffice gives them.
 fn last_column(sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, Slot<'_>>>) -> u32 {
+    if !same(sheet.default_col_width, COL_WIDTH) {
+        return MAX_COLS;
+    }
     let from_cols = sheet.cols.keys().next_back().copied().unwrap_or(0);
     let from_cells = rows.values().filter_map(|r| r.keys().next_back().copied()).max().unwrap_or(0);
     // A page break before a column with no cells still needs that column in the table.
@@ -253,7 +259,8 @@ fn columns(ctx: &mut Ctx, sheet: &Sheet, end: u32) -> String {
 fn column_xml(ctx: &mut Ctx, sheet: &Sheet, col: u32, repeat: u32, breaks: bool) -> String {
     let mut attrs = String::new();
     let mut props = String::new();
-    if let Some(width) = sheet.cols.get(&col).and_then(|l| l.size).filter(|w| w.is_finite()) {
+    let own = sheet.cols.get(&col).and_then(|l| l.size).or(Some(sheet.default_col_width).filter(|w| !same(*w, COL_WIDTH)));
+    if let Some(width) = own.filter(|w| w.is_finite()) {
         props.push_str(&format!(" style:column-width=\"{}\"", pt(width)));
     }
     if breaks {
@@ -299,10 +306,12 @@ fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, S
     let all: BTreeSet<u32> = rows.keys().chain(sheet.rows.keys()).chain(&breaks).copied().chain(last_title).collect();
     let mut items = Vec::new();
     let mut next = 0u32;
+    let styled = styled_columns(sheet);
+    let blank = row_xml(ctx, sheet, styled, MAX_ROWS, None, None, false);
     for row in all {
         if row > next {
             for (from, to) in split_at_title(next, row, title) {
-                push_item(&mut items, 0, false, "<table:table-row/>".into(), to - from, is_title(from));
+                push_item(&mut items, 0, false, blank.clone(), to - from, is_title(from));
             }
         }
         let line = sheet.rows.get(&row);
@@ -311,9 +320,13 @@ fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, S
         if header && level > 0 {
             ctx.losses.features.insert("repeated rows inside an outline group (written as plain rows)");
         }
-        let xml = row_xml(ctx, sheet, row, rows.get(&row), line, breaks.contains(&row));
+        let xml = row_xml(ctx, sheet, styled, row, rows.get(&row), line, breaks.contains(&row));
         push_item(&mut items, level, line.is_some_and(|l| l.hidden), xml, 1, header);
         next = row + 1;
+    }
+    // The rows below, when the file has something to say of them: their height, or the style of a column.
+    if next < MAX_ROWS && (styled > 0 || !same(sheet.default_row_height, ROW_HEIGHT)) {
+        push_item(&mut items, 0, false, blank, MAX_ROWS - next, false);
     }
     let mut out = String::new();
     grouped(&items, 0, &mut out, &ROWS);
@@ -392,12 +405,37 @@ fn grouped(items: &[Item], depth: u8, out: &mut String, holds: &Holds) {
     }
 }
 
+/// How many columns each row has cells for whether it uses them or not: up to the last column with a style, since a
+/// program gives an empty cell the style of its column only where the row has the cell.
+fn styled_columns(sheet: &Sheet) -> u32 {
+    let styled = |line: &LineInfo| line.style.is_some_and(|style| style != StyleId::DEFAULT);
+    sheet.cols.iter().rev().find(|(_, line)| styled(line)).map_or(0, |(col, _)| (col + 1).min(MAX_COLS))
+}
+
+/// Whether a row of `height` pixels is about as tall as LibreOffice makes one for text of `size` points, so that it can
+/// go on following its text: 118 % of the size and 17 twips, and 256 twips at least.
+fn follows_text(height: f32, size: f32) -> bool {
+    let own = ((size * 23.6 + 17.0) / 15.0).max(ROW_HEIGHT);
+    (height / own - 1.0).abs() <= 0.12
+}
+
 /// One `table:table-row`: its height and visibility, its cells, and the style that starts it on a new
-/// page when `breaks`.
-fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, Slot<'_>>>, line: Option<&LineInfo>, breaks: bool) -> String {
+/// page when `breaks`. It has cells for the first `styled` columns at least.
+fn row_xml(
+    ctx: &mut Ctx,
+    sheet: &Sheet,
+    styled: u32,
+    row: u32,
+    slots: Option<&BTreeMap<u32, Slot<'_>>>,
+    line: Option<&LineInfo>,
+    breaks: bool,
+) -> String {
     let mut attrs = String::new();
     let mut props = String::new();
-    if let Some((height, custom)) = line.and_then(|l| l.size.filter(|h| h.is_finite()).map(|h| (h, l.custom))) {
+    let own = line.and_then(|l| l.size.map(|height| (height, l.custom)));
+    let usual = || (sheet.default_row_height, !follows_text(sheet.default_row_height, ctx.wb.styles.get(StyleId::DEFAULT).font.size));
+    let height = own.or_else(|| (!same(sheet.default_row_height, ROW_HEIGHT)).then(usual));
+    if let Some((height, custom)) = height.filter(|(height, _)| height.is_finite()) {
         props.push_str(&format!(" style:row-height=\"{}\" style:use-optimal-row-height=\"{}\"", pt(height), !custom));
     }
     if breaks {
@@ -407,36 +445,39 @@ fn row_xml(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, 
         let name = ctx.autos.style("table-row", "", "", &format!("<style:table-row-properties{props}/>"));
         attrs.push_str(&format!(" table:style-name=\"{name}\""));
     }
-    if let Some(l) = line {
-        if l.hidden {
-            // A row the sheet's filter hid says so, so the filter can show it again; any other is
-            // collapsed by hand.
-            let visibility = if sheet.is_row_filtered(row) { "filter" } else { "collapse" };
-            attrs.push_str(&format!(" table:visibility=\"{visibility}\""));
-        }
-        if let Some(style) = l.style {
-            let name = ctx.autos.cell(ctx.wb, style, &mut ctx.losses);
-            attrs.push_str(&format!(" table:default-cell-style-name=\"{}\"", esc_attr(&name)));
-        }
+    if line.is_some_and(|l| l.hidden) {
+        // A row the sheet's filter hid says so, so the filter can show it again; any other is
+        // collapsed by hand.
+        let visibility = if sheet.is_row_filtered(row) { "filter" } else { "collapse" };
+        attrs.push_str(&format!(" table:visibility=\"{visibility}\""));
     }
-    // Cells of a row with a default style name their own style even when it is the default, so
-    // they do not take the row's.
-    let row_default = line.is_some_and(|l| l.style.is_some());
-    let cells = match slots {
-        Some(slots) => row_cells(ctx, sheet, row, slots, row_default),
-        None => String::new(),
-    };
-    if cells.is_empty() { format!("<table:table-row{attrs}/>") } else { format!("<table:table-row{attrs}>{cells}</table:table-row>") }
+    // The style of a row is the one of its empty cells, up to the last column: a default cell style of the row is not
+    // what every program reads.
+    let row_style = line.and_then(|l| l.style).map(|style| match style {
+        StyleId::DEFAULT => "Default".to_string(),
+        _ => ctx.autos.cell(ctx.wb, style, &mut ctx.losses),
+    });
+    let end = if row_style.is_some() { MAX_COLS } else { styled.max(1) };
+    let cells = row_cells(ctx, sheet, row, slots, row_style.as_deref(), end);
+    format!("<table:table-row{attrs}>{cells}</table:table-row>")
+}
+
+/// `count` empty cells of a row, in the style of the row when it has one.
+fn empty_cells(count: u32, row_style: Option<&str>) -> String {
+    let style = row_style.map_or(String::new(), |name| format!(" table:style-name=\"{}\"", esc_attr(name)));
+    let repeat = if count > 1 { format!(" table:number-columns-repeated=\"{count}\"") } else { String::new() };
+    format!("<table:table-cell{style}{repeat}/>")
 }
 
 /// The cells of one row in column order: blank gaps, then each position, with a run of identical
-/// plain cells written once with a repeat count.
-fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: &BTreeMap<u32, Slot<'_>>, row_default: bool) -> String {
+/// plain cells written once with a repeat count, and blank ones up to column `end`.
+fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: Option<&BTreeMap<u32, Slot<'_>>>, row_style: Option<&str>, end: u32) -> String {
     // Each position is rendered once, so what it reports to the losses is counted once.
     let rendered: Vec<(u32, String, bool)> = slots
-        .iter()
+        .into_iter()
+        .flatten()
         .map(|(&col, &slot)| {
-            let (xml, plain) = slot_xml(ctx, sheet, CellRef::new(row, col), slot, row_default);
+            let (xml, plain) = slot_xml(ctx, sheet, CellRef::new(row, col), slot, row_style);
             (col, xml, plain)
         })
         .collect();
@@ -446,7 +487,7 @@ fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: &BTreeMap<u32, Slot<
     while i < rendered.len() {
         let (col, xml, plain) = &rendered[i];
         if *col > next {
-            out.push_str(&format!("<table:table-cell table:number-columns-repeated=\"{}\"/>", col - next));
+            out.push_str(&empty_cells(col - next, row_style));
         }
         let mut run = 1usize;
         if *plain {
@@ -465,6 +506,9 @@ fn row_cells(ctx: &mut Ctx, sheet: &Sheet, row: u32, slots: &BTreeMap<u32, Slot<
         next = col + run as u32;
         i += run;
     }
+    if next < end {
+        out.push_str(&empty_cells(end - next, row_style));
+    }
     out
 }
 
@@ -475,26 +519,29 @@ fn with_repeat(xml: &str, repeat: u32) -> String {
 }
 
 /// The XML of one position, and whether it may repeat (a plain cell).
-fn slot_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, row_default: bool) -> (String, bool) {
-    let col_default = row_default || sheet.cols.get(&addr.col).and_then(|l| l.style).is_some();
+fn slot_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, slot: Slot<'_>, row_style: Option<&str>) -> (String, bool) {
     match slot {
         // What a merge covers is not shown, and it is still what the formulas read.
-        Slot::Covered(cell) => cell_xml(ctx, sheet, addr, cell, None, col_default),
-        Slot::Cell { cell, rows, cols } => cell_xml(ctx, sheet, addr, cell, Some((rows, cols)), col_default),
+        Slot::Covered(cell) => cell_xml(ctx, sheet, addr, cell, None, row_style),
+        Slot::Cell { cell, rows, cols } => cell_xml(ctx, sheet, addr, cell, Some((rows, cols)), row_style),
     }
 }
 
-/// A cell's element. `span` is the size of a merge at its anchor, and `None` for a cell a merge covers; `col_default`
-/// says the column states a default style, so a cell with the default style must name it.
-fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, span: Option<(u32, u32)>, col_default: bool) -> (String, bool) {
+/// A cell's element. `span` is the size of a merge at its anchor, and `None` for a cell a merge covers. A cell in the
+/// default style names it when its row (`row_style`) or its column has another.
+fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, span: Option<(u32, u32)>, row_style: Option<&str>) -> (String, bool) {
     let wb = ctx.wb;
     let covered = span.is_none();
     let span = span.unwrap_or((1, 1));
     let mut attrs = String::new();
     let mut plain = span == (1, 1);
+    if let Some(name) = row_style.filter(|_| cell.is_none()) {
+        attrs.push_str(&format!(" table:style-name=\"{}\"", esc_attr(name)));
+    }
     if let Some(cell) = cell {
+        let in_styled = row_style.is_some() || sheet.cols.get(&addr.col).and_then(|l| l.style).is_some();
         let style = match cell.style {
-            StyleId::DEFAULT if col_default => Some("Default".to_string()),
+            StyleId::DEFAULT if in_styled => Some("Default".to_string()),
             StyleId::DEFAULT => None,
             id => Some(ctx.autos.cell(wb, id, &mut ctx.losses)),
         };
@@ -527,12 +574,16 @@ fn cell_xml(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef, cell: Option<&Cell>, sp
         _ => String::new(),
     };
     let href = link.map(href);
-    // The formats of parts of the text, when they join to the text the cell shows: each becomes a span.
+    // The formats of parts of the text, when they join to the text the cell shows: each becomes a span. So does all of a
+    // raised or lowered text: LibreOffice has such letters in the text of a cell and not in its style.
+    let text = cell.filter(|c| matches!(c.value, Value::Text(_)) && c.formula.is_none());
+    let own = &ctx.wb.styles.get(cell.map_or(StyleId::DEFAULT, |c| c.style)).font;
+    let raised = (text.is_some() && own.vert != VertAlign::Baseline).then_some(own);
     let parts: Option<Vec<(Option<String>, String)>> = match cell.and_then(Cell::rich_runs) {
         Some(runs) if runs.iter().flat_map(|r| r.text.chars()).eq(shown.chars()) => {
-            Some(runs.iter().map(|r| (r.font.as_ref().map(|f| ctx.autos.run(f, &ctx.wb.theme)), r.text.clone())).collect())
+            Some(runs.iter().map(|r| (r.font.as_ref().or(raised).map(|f| ctx.autos.run(f, own, &ctx.wb.theme)), r.text.clone())).collect())
         }
-        _ => None,
+        _ => raised.map(|font| vec![(Some(ctx.autos.run(font, own, &ctx.wb.theme)), shown.clone())]),
     };
     match (shown.is_empty(), &href) {
         (true, Some(target)) => {

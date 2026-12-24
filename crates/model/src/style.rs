@@ -147,6 +147,21 @@ pub struct Theme {
     pub format_scheme: String,
 }
 
+impl Theme {
+    /// The tints of the colours beyond the six accents: lighter, darker, lighter still…
+    const SERIES_TINTS: [f64; 6] = [0.0, 0.4, -0.25, 0.6, -0.5, 0.2];
+    /// [`Self::series_color`] repeats after this many colours: six accents × the tints.
+    pub const SERIES_COLORS: usize = 6 * Self::SERIES_TINTS.len();
+
+    /// The colour of the `i`-th series of a chart, or of the `i`-th slice of a pie, that states none: the accents 1 to 6,
+    /// then tinted variations of them.
+    pub fn series_color(&self, i: usize) -> [u8; 3] {
+        let base = self.colors.get(4 + i % 6).copied().unwrap_or(0x156082);
+        let tint = Self::SERIES_TINTS.get((i / 6) % Self::SERIES_TINTS.len()).copied().unwrap_or(0.0);
+        apply_tint([(base >> 16) as u8, (base >> 8) as u8, base as u8], tint)
+    }
+}
+
 impl Default for Theme {
     /// GridCraft's own default theme ("Craft"): original palette. The East Asian and
     /// complex-script typefaces stay empty: the file did not set one.
@@ -282,6 +297,28 @@ pub enum PatternType {
     LightTrellis,
 }
 
+impl PatternType {
+    /// How much of a cell the pattern covers with its own colour; the background has the rest.
+    pub fn share(self) -> f32 {
+        match self {
+            PatternType::None => 0.0,
+            PatternType::Gray0625 => 0.0625,
+            PatternType::Gray125 => 0.125,
+            PatternType::Gray25 | PatternType::LightHorizontal | PatternType::LightVertical | PatternType::LightDown | PatternType::LightUp => 0.25,
+            PatternType::LightTrellis => 0.375,
+            PatternType::LightGrid => 0.4375,
+            PatternType::Gray50
+            | PatternType::DarkHorizontal
+            | PatternType::DarkVertical
+            | PatternType::DarkDown
+            | PatternType::DarkUp
+            | PatternType::DarkGrid => 0.5,
+            PatternType::Gray75 | PatternType::DarkTrellis => 0.75,
+            PatternType::Solid => 1.0,
+        }
+    }
+}
+
 /// Positions of gradient stops and the insets of a path gradient: 1/100 000 of the cell's width or height.
 pub const GRADIENT_FRACTION_SCALE: u32 = 100_000;
 /// Linear gradient directions: 1/1000 of a degree, so a full turn is 360 000.
@@ -394,6 +431,16 @@ impl GradientFill {
     /// The colour of the first stop: the solid colour a program that knows no gradients shows.
     pub fn first_color(&self) -> Color {
         self.stops.first().map_or(Color::Auto, |s| s.color)
+    }
+
+    /// The mean of the colours the gradient has over a cell, taken at the points of a grid.
+    pub fn mean(&self, theme: &Theme) -> Option<[u8; 3]> {
+        const SIDE: u32 = 8;
+        let stops = self.resolved_stops(theme);
+        let at = |i: u32| (f64::from(i) + 0.5) / f64::from(SIDE);
+        let points = (0..SIDE * SIDE).filter_map(|i| self.color_in(&stops, at(i % SIDE), at(i / SIDE), 1.0, 1.0));
+        let (sum, count) = points.fold(([0u32; 3], 0u32), |(sum, count), c| ([0, 1, 2].map(|i| sum[i] + u32::from(c[i])), count + 1));
+        (count > 0).then(|| sum.map(|all| ((all + count / 2) / count) as u8))
     }
 
     /// The stops with their colours resolved to RGB, in order. An automatic colour is the window's
@@ -578,6 +625,21 @@ impl Fill {
     pub fn gradient(g: GradientFill) -> Fill {
         Fill { pattern: PatternType::Solid, fg: g.first_color(), bg: Color::Auto, gradient: Some(Arc::new(g)) }
     }
+
+    /// The one colour that stands for the fill where neither a pattern nor a gradient can be drawn: what the eye mixes
+    /// its colours to. `None` for a cell without a fill, and for a plain one in the automatic colour.
+    pub fn mixed(&self, theme: &Theme) -> Option<[u8; 3]> {
+        match (self.pattern, self.gradient.as_deref().filter(|g| g.stops.len() > 1)) {
+            (PatternType::None, _) => None,
+            (PatternType::Solid, Some(gradient)) => gradient.mean(theme),
+            (PatternType::Solid, None) => self.fg.resolve(theme),
+            (pattern, _) => {
+                let (fg, bg) = (self.fg.resolve(theme).unwrap_or([0; 3]), self.bg.resolve(theme).unwrap_or(AUTOMATIC_WHITE));
+                let share = pattern.share();
+                Some([0, 1, 2].map(|i| (f32::from(fg[i]) * share + f32::from(bg[i]) * (1.0 - share)).round() as u8))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -684,14 +746,25 @@ pub struct Alignment {
     pub reading_order: Option<ReadingOrder>,
     /// Space between the cell's edges and its text, left, right, top, bottom, in hundredths
     /// of a point; `None` where the file stated none (the application's own). An OpenDocument
-    /// cell's padding; Excel has none. Not drawn yet.
+    /// cell's padding; Excel has none. Drawn on the side the text stands at, see [`Alignment::more_room`].
     #[serde(default, skip_serializing_if = "Alignment::no_padding")]
     pub padding: [Option<u16>; 4],
+    /// The cell stays upright while its text is turned (`style:rotation-align="none"`). Elsewhere, as in Excel, its
+    /// borders and its fill lean with the text; neither is drawn that way here, but the file keeps which one it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upright: bool,
 }
 
 impl Alignment {
     fn no_padding(p: &[Option<u16>; 4]) -> bool {
         p.iter().all(Option::is_none)
+    }
+
+    /// The room the file asks for at the left of the text, or at its right, beyond the `own` one a program leaves there
+    /// by itself; both in pixels.
+    pub fn more_room(&self, at_right: bool, own: f32) -> f32 {
+        let stated = self.padding[usize::from(at_right)].map_or(0.0, |p| f32::from(p) / 75.0);
+        (stated - own).max(0.0)
     }
 }
 
@@ -854,6 +927,22 @@ impl StyleTable {
         let mut s = self.get(id).clone();
         f(&mut s);
         self.intern(s)
+    }
+    /// The default style under an id of its own, for an empty cell that is plain in a row or a column with a format:
+    /// the sheet keeps no empty cell in the default style, and such a cell would show the format of its line. The two
+    /// differ in the reading order alone, which follows the text both when it says so and when it says nothing.
+    pub fn plain(&mut self) -> StyleId {
+        self.derive(StyleId::DEFAULT, |s| {
+            s.align.reading_order = match s.align.reading_order {
+                Some(ReadingOrder::Context) => None,
+                _ => Some(ReadingOrder::Context),
+            }
+        })
+    }
+    /// The id a cell takes to look like `id` where its row and column give `inherited`: `id` itself, or
+    /// [`plain`](Self::plain) for the default style, which an empty cell cannot keep.
+    pub fn over(&mut self, id: StyleId, inherited: StyleId) -> StyleId {
+        if id == StyleId::DEFAULT && inherited != StyleId::DEFAULT { self.plain() } else { id }
     }
     pub fn len(&self) -> usize {
         self.styles.len()

@@ -1,11 +1,13 @@
 //! Cell styles of ODS files: the properties the model keeps, inheritance through parent styles
 //! in `styles.xml`, and hostile style chains and values.
 
-use gridcraft_core::CellRef;
-use gridcraft_model::{BorderStyle, Color, HAlign, PatternType, StyleId, Underline, VAlign};
+use gridcraft_core::{CellRef, Value};
+use gridcraft_model::{
+    Alignment, BorderStyle, Cell, Color, Font, HAlign, NumFmt, PatternType, Style, StyleId, StyleTable, Underline, VAlign, Workbook,
+};
 
 use super::make_zip;
-use crate::{IoError, read_ods};
+use crate::{IoError, read_ods, write_ods};
 
 const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const MANIFEST: &[u8] = br##"<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/></manifest:manifest>"##;
@@ -81,7 +83,7 @@ fn a_side_border_overrides_the_shared_border_and_widths_pick_the_line() {
     let style = wb.styles.get(id);
     assert_eq!(style.borders.top.style, BorderStyle::Double, "the side's own line wins over the shared one");
     assert_eq!(style.borders.top.color, Color::Rgb(0x00ff00));
-    assert_eq!(style.borders.right.style, BorderStyle::Dashed, "the shared line applies where no side states one");
+    assert_eq!(style.borders.right.style, BorderStyle::MediumDashed, "the shared line applies where no side states one");
     assert_eq!(style.borders.right.color, Color::Rgb(0x0000ff));
     assert_eq!(style.borders.left.style, BorderStyle::None, "fo:border-left none wins over the shared line");
     assert_eq!(style.borders.bottom.style, BorderStyle::Medium, "a solid line of 1.5pt is medium");
@@ -132,7 +134,7 @@ fn bad_style_values_are_ignored_not_read_as_numbers() {
     assert_eq!(s.value(CellRef::new(0, 0)), gridcraft_core::Value::Number(4.0));
     let first = wb.styles.get(s.cell(CellRef::new(0, 0)).unwrap().style);
     assert_eq!(first.fill.pattern, PatternType::None, "a 2-digit colour is not a colour");
-    assert_eq!(first.font.size, 11.0, "a size that is not a length keeps the default");
+    assert_eq!(first.font.size, 10.0, "a size that is not a length keeps the one of the file, LibreOffice's when it states none");
     assert!(!first.font.bold, "a weight that does not fit a number is not bold");
     assert_eq!(first.align.rotation, 0);
     assert_eq!(wb.styles.get(s.cell(CellRef::new(0, 1)).unwrap().style).align.rotation, 0, "a rotation out of range is ignored");
@@ -238,4 +240,55 @@ fn a_span_inherits_what_its_parent_style_states() {
     let bold = |r: &gridcraft_model::RichRun| r.font.as_ref().is_some_and(|f| f.bold);
     let got: Vec<(&str, bool)> = runs.iter().map(|r| (r.text.as_str(), bold(r))).collect();
     assert_eq!(got, [("plain ", false), ("bold", true), (" not", false)], "{runs:?}");
+}
+
+#[test]
+fn the_default_style_of_a_file_is_the_one_of_its_workbook() {
+    let common = r##"<style:default-style style:family="table-cell"><style:text-properties style:font-name="Liberation Serif" fo:font-size="12pt"/></style:default-style>
+        <style:style style:name="Default" style:family="table-cell"><style:table-cell-properties fo:background-color="#ddebf7" style:rotation-angle="0" fo:wrap-option="wrap"/><style:paragraph-properties fo:text-align="center"/><style:text-properties fo:color="#1f3864" fo:font-weight="bold"/></style:style>"##;
+    let automatic = r##"<style:style style:name="ce1" style:family="table-cell" style:parent-style-name="Default"><style:table-cell-properties fo:background-color="transparent" fo:wrap-option="no-wrap" style:text-align-source="value-type"/><style:text-properties style:use-window-font-color="true" fo:font-weight="normal" fo:font-size="10pt"/></style:style>"##;
+    let cells = r##"<table:table-cell office:value-type="float" office:value="1"/><table:table-cell table:style-name="ce1" office:value-type="float" office:value="2"/>"##;
+    let fonts = r#"<style:font-face style:name="Liberation Serif" svg:font-family="'Liberation Serif'"/>"#;
+    let (mut wb, _) = read_ods(&package(fonts, automatic, &one_row(cells), Some(common))).unwrap();
+    // The same again from the file it is saved as.
+    for _ in 0..2 {
+        let base = wb.styles.get(StyleId::DEFAULT);
+        assert_eq!((base.font.name.as_str(), base.font.size, base.font.bold), ("Liberation Serif", 12.0, true));
+        assert_eq!((base.font.color, base.fill.fg), (Color::Rgb(0x1f3864), Color::Rgb(0xddebf7)));
+        assert_eq!((base.align.h, base.align.wrap), (HAlign::Center, true));
+        let style = |col: u32| wb.sheets[0].cell(CellRef::new(0, col)).unwrap().style;
+        assert_eq!(style(0), StyleId::DEFAULT);
+        let own = wb.styles.get(style(1));
+        assert_eq!((own.font.name.as_str(), own.font.size, own.font.bold), ("Liberation Serif", 10.0, false));
+        assert_eq!((own.font.color, own.fill.pattern), (Color::Auto, PatternType::None), "what a cell takes back of the default style");
+        assert_eq!((own.align.h, own.align.wrap), (HAlign::General, false));
+        wb = read_ods(&write_ods(&wb).unwrap()).unwrap().0;
+    }
+}
+
+#[test]
+fn a_cell_takes_back_all_the_default_style_has() {
+    let full = |style: &mut Style| {
+        style.font = Font { size: 9.0, color: Color::Rgb(0xff0000), outline: true, shadow: true, italic: true, ..style.font.clone() };
+        style.align =
+            Alignment { h: HAlign::Right, v: VAlign::Top, wrap: true, shrink: true, rotation: 45, upright: true, indent: 2, ..Alignment::default() };
+        style.protection = gridcraft_model::style::Protection { locked: false, hidden: true };
+        style.num_fmt = NumFmt::new("0.00");
+    };
+    let mut base = Style::default();
+    full(&mut base);
+    let mut wb = Workbook::new();
+    wb.styles = StyleTable::with_default(base.clone());
+    let plain = wb.styles.intern(Style { font: Font { size: 9.0, ..Font::default() }, ..Style::default() });
+    let fill =
+        wb.styles.intern(Style { align: Alignment { h: HAlign::Fill, rotation: -30, upright: true, ..Alignment::default() }, ..Style::default() });
+    let sheet = wb.sheet_mut(0).unwrap();
+    for (col, style) in [(0, StyleId::DEFAULT), (1, plain), (2, fill)] {
+        sheet.cells.set(CellRef::new(0, col), Cell { value: Value::Number(1.0), style, ..Cell::default() });
+    }
+    let back = read_ods(&write_ods(&wb).unwrap()).unwrap().0;
+    for (col, want) in [(0, StyleId::DEFAULT), (1, plain), (2, fill)] {
+        let got = back.styles.get(back.sheets[0].cell(CellRef::new(0, col)).unwrap().style);
+        assert_eq!(*got, *wb.styles.get(want), "column {col}");
+    }
 }

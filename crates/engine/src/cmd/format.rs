@@ -352,18 +352,43 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
             let full_cols = r.is_full_cols();
             if full_rows || full_cols {
                 // Line formats.
-                let lines: Vec<u32> = if full_rows && !full_cols { (r.start.row..=r.end.row).collect() } else { (r.start.col..=r.end.col).collect() };
-                for line in lines {
+                let by_rows = full_rows && !full_cols;
+                // The empty cells that look otherwise than the rest of their line, and how they look.
+                let crossing: Vec<(CellRef, StyleId)> = match cx.wb.sheet(sheet) {
+                    Some(sh) if !(full_rows && full_cols) => lines::crossings(sh, *r).into_iter().map(|at| (at, sh.inherited_style_id(at))).collect(),
+                    _ => Vec::new(),
+                };
+                let under = if by_rows { cx.wb.sheet(sheet).map(lines::under_rows).unwrap_or_default() } else { StyleId::DEFAULT };
+                let mut lines: Vec<(bool, u32)> = if by_rows {
+                    (r.start.row..=r.end.row).map(|row| (true, row)).collect()
+                } else {
+                    (r.start.col..=r.end.col).map(|col| (false, col)).collect()
+                };
+                if full_rows && full_cols {
+                    // The format of a row outranks those of the columns.
+                    lines.extend(
+                        cx.wb.sheet(sheet).into_iter().flat_map(|sh| sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(row, _)| (true, *row))),
+                    );
+                }
+                for (row, line) in lines {
                     let cur = {
                         let sh = cx.wb.sheet(sheet);
-                        let info = if full_rows && !full_cols { sh.and_then(|s| s.rows.get(&line)) } else { sh.and_then(|s| s.cols.get(&line)) };
-                        info.and_then(|i| i.style).unwrap_or_default()
+                        let info = if row { sh.and_then(|s| s.rows.get(&line)) } else { sh.and_then(|s| s.cols.get(&line)) };
+                        info.and_then(|i| i.style).unwrap_or(under)
                     };
                     let new = *cache.entry(cur).or_insert_with(|| cx.wb.styles.derive(cur, &f));
                     guard_flags!(cur, new);
                     let sh = cx.sheet_mut(sheet)?;
-                    let map = if full_rows && !full_cols { &mut sh.rows } else { &mut sh.cols };
+                    let map = if row { &mut sh.rows } else { &mut sh.cols };
                     map.entry(line).or_default().style = Some(new);
+                }
+                for (at, st) in crossing {
+                    let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
+                    if cx.wb.sheet(sheet).is_some_and(|sh| sh.inherited_style_id(at) != new) {
+                        guard_flags!(st, new);
+                        let new = cx.own_style(sheet, at, new);
+                        cx.sheet_mut(sheet)?.set_style(at, new);
+                    }
                 }
                 // Existing cells in those lines.
                 let cells: Vec<(CellRef, StyleId)> =
@@ -372,6 +397,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                     let new = *cache.entry(*st).or_insert_with(|| cx.wb.styles.derive(*st, &f));
                     guard_flags!(*st, new);
                     restyle_runs(cx, sheet, *c, *st, new, &f);
+                    let new = if new == *st { new } else { cx.own_style(sheet, *c, new) };
                     cx.sheet_mut(sheet)?.set_style(*c, new);
                 }
                 // Formatting touched these cells: re-fit their rows (Excel auto-fits).
@@ -390,6 +416,7 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
                 if new != st {
                     guard_flags!(st, new);
                     restyle_runs(cx, sheet, c, st, new, &f);
+                    let new = cx.own_style(sheet, c, new);
                     cx.sheet_mut(sheet)?.set_style(c, new);
                 }
             }
@@ -693,7 +720,10 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
                         _ => {}
                     }
                 });
-                cx.sheet_mut(sheet)?.set_style(c, new);
+                if new != st {
+                    let new = cx.own_style(sheet, c, new);
+                    cx.sheet_mut(sheet)?.set_style(c, new);
+                }
                 if preset == "none" {
                     // A shared line can be stored on either cell. Selected cells are handled
                     // by this loop; remove only facing edges outside this range.
@@ -713,6 +743,7 @@ fn borders(s: &mut Session, p: &Json) -> Result<Json> {
                             *edge = BorderLine::default();
                         });
                         if new != st {
+                            let new = cx.own_style(sheet, neighbor, new);
                             cx.sheet_mut(sheet)?.set_style(neighbor, new);
                         }
                     }
@@ -1287,6 +1318,7 @@ fn decimals(s: &mut Session, p: &Json, delta: i32) -> Result<Json> {
 pub use gridcraft_model::points_to_chars;
 
 mod cell_styles;
+pub(crate) mod lines;
 mod sizes;
 
 use cell_styles::cell_style;

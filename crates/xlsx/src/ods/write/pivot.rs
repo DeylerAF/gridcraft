@@ -7,10 +7,10 @@
 //! filter on an axis field is the field's hidden items: its members list every item, so a reader
 //! sees which ones are shown. What the file cannot say is named in the losses.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use craft_xml::esc_attr;
-use gridcraft_core::{CellRef, RangeRef};
+use gridcraft_core::{CellRef, RangeRef, Value};
 use gridcraft_model::{
     PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs, PivotSort, PivotTable, PivotValue, Sheet, Workbook,
 };
@@ -90,7 +90,7 @@ fn table(ctx: &mut Ctx, wb: &Workbook, index: usize, sheet: &Sheet, pt: &PivotTa
         ));
     }
     body.push_str(&format!("<table:source-cell-range table:cell-range-address=\"{}\"/>", esc_attr(&source)));
-    let fields = Fields { pt, src, src_range };
+    let fields = Fields { pt, src, src_range, own_names: own_names(sheet, pt) };
     body.push_str(&fields.axis(ctx, &pt.rows, true));
     body.push_str(&fields.axis(ctx, &pt.columns, false));
     for filter in page_filters(pt) {
@@ -117,6 +117,8 @@ struct Fields<'a> {
     pt: &'a PivotTable,
     src: &'a Sheet,
     src_range: RangeRef,
+    /// The names the report shows of values whose file gives them none, by their column.
+    own_names: HashMap<String, String>,
 }
 
 impl Fields<'_> {
@@ -225,7 +227,8 @@ impl Fields<'_> {
             (PivotSort::None, _) => "table:sort-mode=\"manual\"".to_string(),
             (_, Some(by)) => {
                 let value = self.pt.values.iter().find(|v| v.name.eq_ignore_ascii_case(by));
-                format!("table:sort-mode=\"data\" table:data-field=\"{}\"", esc_attr(&value.map_or_else(|| by.clone(), caption)))
+                let name = value.map_or_else(|| by.clone(), |v| self.own_name(v).map_or_else(|| caption(v), str::to_string));
+                format!("table:sort-mode=\"data\" table:data-field=\"{}\"", esc_attr(&name))
             }
             (_, None) => "table:sort-mode=\"name\"".to_string(),
         };
@@ -269,17 +272,48 @@ impl Fields<'_> {
             }
             (None, _) => String::new(),
         };
+        let name = if self.own_name(v).is_some() { String::new() } else { format!(" tableooo:display-name=\"{}\"", esc_attr(&caption(v))) };
         format!(
-            "<table:data-pilot-field table:source-field-name=\"{}\" tableooo:display-name=\"{}\" table:orientation=\"data\" table:used-hierarchy=\"-1\" table:function=\"{func}\"><table:data-pilot-level table:show-empty=\"false\" calcext:repeat-item-labels=\"false\"><table:data-pilot-subtotals><table:data-pilot-subtotal table:function=\"auto\"/></table:data-pilot-subtotals><table:data-pilot-sort-info table:order=\"descending\" table:sort-mode=\"manual\"/><table:data-pilot-layout-info table:add-empty-lines=\"false\" table:layout-mode=\"tabular-layout\"/></table:data-pilot-level>{reference}</table:data-pilot-field>",
-            esc_attr(&v.source_col),
-            esc_attr(&caption(v))
+            "<table:data-pilot-field table:source-field-name=\"{}\"{name} table:orientation=\"data\" table:used-hierarchy=\"-1\" table:function=\"{func}\"><table:data-pilot-level table:show-empty=\"false\" calcext:repeat-item-labels=\"false\"><table:data-pilot-subtotals><table:data-pilot-subtotal table:function=\"auto\"/></table:data-pilot-subtotals><table:data-pilot-sort-info table:order=\"descending\" table:sort-mode=\"manual\"/><table:data-pilot-layout-info table:add-empty-lines=\"false\" table:layout-mode=\"tabular-layout\"/></table:data-pilot-level>{reference}</table:data-pilot-field>",
+            esc_attr(&v.source_col)
         )
+    }
+
+    /// The name the report shows of a value that has none of its own.
+    fn own_name(&self, v: &PivotValue) -> Option<&str> {
+        self.own_names.get(&v.source_col).filter(|_| unnamed(v)).map(String::as_str)
     }
 }
 
 /// The caption of a value: its name, or the one a report gives a value without any.
 fn caption(v: &PivotValue) -> String {
-    if v.name.is_empty() { format!("{} of {}", func_caption(v.func), v.source_col) } else { v.name.clone() }
+    if v.name.is_empty() { plain_name(v) } else { v.name.clone() }
+}
+
+/// The name a report of ours gives a value without any.
+fn plain_name(v: &PivotValue) -> String {
+    format!("{} of {}", func_caption(v.func), v.source_col)
+}
+
+/// Whether a value has no name but the one a report of ours gives it.
+fn unnamed(v: &PivotValue) -> bool {
+    v.name.is_empty() || v.name == plain_name(v)
+}
+
+/// The names LibreOffice itself gave the values of a report («Sum - Sales»), by the column each one is about. The reader
+/// knows such a value by the name our own reports give it («Sum of Sales»), and it is to go back without any, or
+/// LibreOffice shows it under the other name.
+fn own_names(sheet: &Sheet, pt: &PivotTable) -> HashMap<String, String> {
+    let Some(area) = pt.last_range.filter(|_| pt.values.iter().any(unnamed)) else { return HashMap::new() };
+    let columns: HashSet<&str> = pt.values.iter().map(|v| v.source_col.as_str()).collect();
+    let mut found = HashMap::new();
+    for (_, cell) in sheet.cells.iter_range(area) {
+        let Value::Text(text) = &cell.value else { continue };
+        if let Some((_, column)) = text.split_once(" - ").filter(|(_, column)| columns.contains(column)) {
+            found.entry(column.to_string()).or_insert_with(|| text.to_string());
+        }
+    }
+    found
 }
 
 /// The distinct item labels of a source column, in the order they first appear. `None` when the

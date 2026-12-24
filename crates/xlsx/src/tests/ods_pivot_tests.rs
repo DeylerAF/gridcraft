@@ -334,3 +334,25 @@ fn a_value_without_a_name_is_written_with_the_one_a_report_gives_it() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!((back[0].values[0].name.as_str(), back[0].rows[0].sort_by.as_deref()), ("Sum of Sales", Some("Sum of Sales")));
 }
+
+#[test]
+fn a_value_libreoffice_named_goes_back_without_a_name() {
+    let mut wb = sales();
+    let mut pt = pivot("Sorted", "A4");
+    pt.last_range = Some(RangeRef::parse("A4:B8").unwrap());
+    pt.rows = vec![PivotField { sort: PivotSort::Desc, sort_by: Some("Sum of Sales".into()), ..field("Region") }];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Sum of Sales")];
+    add(&mut wb, pt);
+    // A report of ours, or of Excel, says «Sum of Sales», and so does the file.
+    text_cell(Arc::make_mut(&mut wb.sheets[1]), "B4", "Sum of Sales");
+    let named = content_of(&write_ods(&wb).unwrap());
+    assert!(named.contains(r#"tableooo:display-name="Sum of Sales""#) && named.contains(r#"table:data-field="Sum of Sales""#), "{named}");
+    // The one of LibreOffice says «Sum - Sales», which is what it calls a value without a name.
+    text_cell(Arc::make_mut(&mut wb.sheets[1]), "B4", "Sum - Sales");
+    let bytes = write_ods(&wb).unwrap();
+    let unnamed = content_of(&bytes);
+    assert!(!unnamed.contains("tableooo:display-name") && unnamed.contains(r#"table:data-field="Sum - Sales""#), "{unnamed}");
+    let (back, _) = read_ods(&bytes).unwrap();
+    let pt = &back.sheets[1].pivots[0];
+    assert_eq!((pt.values[0].name.as_str(), pt.rows[0].sort_by.as_deref()), ("Sum of Sales", Some("Sum of Sales")));
+}

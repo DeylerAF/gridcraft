@@ -142,7 +142,7 @@ fn chart(plotted: Plotted) -> Chart {
 fn a_chart_keeps_whether_it_plots_hidden_cells_and_how_the_empty_ones() {
     for hidden in [false, true] {
         for blanks in [SparklineEmpty::Gap, SparklineEmpty::Zero, SparklineEmpty::Span] {
-            let plotted = Plotted { hidden, blanks };
+            let plotted = Plotted { hidden, blanks, ..Plotted::default() };
             let mut wb = Workbook::new();
             wb.sheet_mut(0).unwrap().charts.push(chart(plotted));
             let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
@@ -166,8 +166,11 @@ fn a_chart_that_does_not_say_which_cells_it_plots() {
         crate::chart::read_chart(&crate::xml::parse(xml.as_bytes()).unwrap()).unwrap().0.plotted
     };
     assert_eq!(read(""), Plotted::default());
-    let zero = Plotted { hidden: false, blanks: SparklineEmpty::Zero };
+    let zero = Plotted { hidden: false, blanks: SparklineEmpty::Zero, ..Plotted::default() };
     assert_eq!(read("<c:plotVisOnly/><c:dispBlanksAs/>"), zero);
-    assert_eq!(read("<c:plotVisOnly val=\"0\"/><c:dispBlanksAs val=\"span\"/>"), Plotted { hidden: true, blanks: SparklineEmpty::Span });
+    assert_eq!(
+        read("<c:plotVisOnly val=\"0\"/><c:dispBlanksAs val=\"span\"/>"),
+        Plotted { hidden: true, blanks: SparklineEmpty::Span, ..Plotted::default() }
+    );
     assert_eq!(read("<c:dispBlanksAs val=\"what\"/>"), Plotted::default());
 }

@@ -253,11 +253,14 @@ pub(super) fn cell_set(s: &mut Session, p: &Json) -> Result<Json> {
             }
             c
         });
+        let plain = cx.own_style(sheet, at, StyleId::DEFAULT);
         let sh = cx.sheet_mut(sheet)?;
         match cell {
             Some(c) => sh.set_cell(at, c),
             None => {
                 sh.remove_cell(at);
+                // A cell in the default style in a row or a column with a format stays as it looks.
+                sh.set_style(at, plain);
             }
         }
         crate::cmd::data::grow_autofilter(sh, at);

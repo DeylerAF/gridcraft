@@ -9,6 +9,7 @@ use crate::*;
 mod budget;
 mod data_table;
 mod long_series;
+mod points;
 mod shown;
 
 const ALL_KINDS: [ChartKind; 29] = [
@@ -68,6 +69,7 @@ fn chart(kind: ChartKind) -> Chart {
 
 fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesData {
     SeriesData {
+        points: Vec::new(),
         name: name.into(),
         values: values.iter().map(|v| Some(*v)).collect(),
         x: Some(values.iter().enumerate().map(|(i, _)| Some(i as f64 * 1.5 + 2.0)).collect()),
@@ -739,6 +741,7 @@ fn resolve_from_workbook() {
     let mut c = chart(ChartKind::ColumnClustered);
     c.series = vec![
         Series {
+            points: Vec::new(),
             name: Some("Sales!$B$1".into()),
             categories: Some("Sales!$A$2:$A$4".into()),
             values: "Sales!$B$2:$B$4".into(),
@@ -754,6 +757,7 @@ fn resolve_from_workbook() {
             innermost_categories: false,
         },
         Series {
+            points: Vec::new(),
             name: None,
             categories: None,
             values: "=Sales!$C$2:$C$4".into(),
@@ -768,6 +772,7 @@ fn resolve_from_workbook() {
             innermost_categories: false,
         },
         Series {
+            points: Vec::new(),
             name: Some("Literal".into()),
             categories: None,
             values: "{1,2,3,4}".into(),
@@ -810,6 +815,7 @@ fn resolve_from_workbook() {
     let mut c = chart(ChartKind::Combo);
     c.series = vec![
         Series {
+            points: Vec::new(),
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
@@ -824,6 +830,7 @@ fn resolve_from_workbook() {
             innermost_categories: false,
         },
         Series {
+            points: Vec::new(),
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
@@ -843,6 +850,7 @@ fn resolve_from_workbook() {
     assert_eq!(d.series[1].kind, ChartKind::Line);
     let mut c = chart(ChartKind::Bubble);
     c.series = vec![Series {
+        points: Vec::new(),
         name: None,
         categories: Some("Sales!B2:B4".into()),
         values: "Sales!B2:B4".into(),
@@ -863,6 +871,7 @@ fn resolve_from_workbook() {
     // Bad formulas never panic.
     let mut c = chart(ChartKind::Line);
     c.series = vec![Series {
+        points: Vec::new(),
         name: Some("=Nope!A1".into()),
         categories: Some("((".into()),
         values: "Missing!A1:A3".into(),
@@ -1158,6 +1167,7 @@ fn fuzz_random_data_and_sizes() {
         };
         let series: Vec<SeriesData> = (0..nser)
             .map(|i| SeriesData {
+                points: Vec::new(),
                 name: format!("S{i}"),
                 values: (0..npts).map(|_| val(&mut r)).collect(),
                 x: if r.next().is_multiple_of(2) { Some((0..npts).map(|_| val(&mut r)).collect()) } else { None },
@@ -1798,6 +1808,7 @@ fn pie_points_follow_workbook_theme() {
     wb.theme.colors[5] = 0x8AA1B8;
     let mut c = chart(ChartKind::Pie);
     c.series = vec![Series {
+        points: Vec::new(),
         name: None,
         categories: None,
         values: "{5,3}".into(),
@@ -2283,6 +2294,7 @@ fn volatile_series_formulas_are_detected() {
     let with = |values: &str, name: Option<&str>| {
         let mut c = chart(ChartKind::Line);
         c.series.push(Series {
+            points: Vec::new(),
             name: name.map(Into::into),
             categories: None,
             values: values.into(),
@@ -2315,6 +2327,7 @@ fn volatile_defined_names_are_followed() {
     let with = |values: &str| {
         let mut c = chart(ChartKind::Line);
         c.series.push(Series {
+            points: Vec::new(),
             name: None,
             categories: None,
             values: values.into(),

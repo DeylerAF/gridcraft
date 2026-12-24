@@ -79,7 +79,7 @@ fn an_indent_round_trips_through_the_writer() {
 }
 
 #[test]
-fn a_row_default_style_covers_its_cells_and_a_blank_cell_keeps_only_its_own_style() {
+fn a_row_default_style_covers_its_cells_and_a_blank_cell_that_states_another_masks_it() {
     let automatic = r##"<style:style style:name="ce1" style:family="table-cell"><style:table-cell-properties fo:background-color="#ffff00"/></style:style>
         <style:style style:name="ce2" style:family="table-cell"><style:table-cell-properties fo:background-color="#00ff00"/></style:style>"##;
     let row = format!(
@@ -96,7 +96,9 @@ fn a_row_default_style_covers_its_cells_and_a_blank_cell_keeps_only_its_own_styl
     assert!(explicit.is_some_and(|id| id != StyleId::DEFAULT), "the explicit style has a colour");
     assert_eq!(style_at(&wb, 0, 0), explicit, "A1 takes the row default, the style the second row states for its own cell");
     assert_eq!(style_at(&wb, 0, 1), style_at(&wb, 0, 4), "B1 and E1 state the same style");
-    assert!(s.cell(CellRef::new(0, 2)).is_none(), "C1 states the default: the store keeps no blank default cell, so it is dropped");
+    let plain = style_at(&wb, 0, 2).expect("C1 states the default, so the row does not show there");
+    assert_ne!(plain, StyleId::DEFAULT, "the store keeps no blank cell with the id of the default");
+    assert_eq!(wb.styles.get(plain).fill, Default::default(), "C1 is plain");
     assert!(s.cell(CellRef::new(0, 3)).is_none(), "D1 is blank with no style of its own and is not kept");
 }
 
@@ -116,7 +118,7 @@ fn a_row_default_style_is_written_and_read_back_with_the_cells_that_mask_it() {
     assert_eq!(wb_indent(&back, row_style), 4);
     assert_eq!(indent_at(&back, 1, 1), Some(4), "a cell with the style of its own keeps it");
     assert_eq!(style_at(&back, 1, 0), Some(StyleId::DEFAULT), "a cell stated as the default keeps the default style");
-    assert!(style_at(&back, 1, 2).is_none(), "a blank cell stated as the default is dropped (the store keeps none)");
+    assert!(style_at(&back, 1, 2).is_none(), "a sheet holds no blank cell with the id of the default, so none was written");
 }
 
 fn wb_indent(wb: &Workbook, id: StyleId) -> u8 {

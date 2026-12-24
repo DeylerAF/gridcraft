@@ -107,6 +107,31 @@ fn from_craft_el(e: &craft_xml::El) -> El {
     El { name, attrs, children, text, ..El::default() }
 }
 
+/// How much lighter (up to 1000) or darker (down to -1000) the changes a drawing states for a theme colour make it, as the
+/// tint of a cell's colour counts it. `lumMod` and `lumOff`, which the colour picker of Excel writes, come out the same;
+/// `shade` and `tint`, which the palettes of its charts have, work on linear light, and get the nearest tint.
+pub(crate) fn theme_tint<'a>(changes: impl Iterator<Item = (&'a str, i32)>) -> i16 {
+    // The lightness is multiplied by `factor` and then raised by `offset`.
+    let (mut factor, mut offset) = (1.0, 0.0);
+    for (name, value) in changes {
+        let value = f64::from(value) / 100_000.0;
+        let (by, plus) = match name {
+            "lumMod" => (value.max(0.0), 0.0),
+            "lumOff" => (1.0, value),
+            "shade" => (value.clamp(0.0, 1.0).powf(1.0 / 2.2), 0.0),
+            "tint" => {
+                let white = (1.0 - value.clamp(0.0, 1.0)).powf(0.7);
+                (1.0 - white, white)
+            }
+            _ => (1.0, 0.0),
+        };
+        factor *= by;
+        offset = offset * by + plus;
+    }
+    let tint = if offset > 0.0 { offset } else { (factor - 1.0 + offset).min(0.0) };
+    (tint.clamp(-1.0, 1.0) * 1000.0).round() as i16
+}
+
 /// Colour of a DrawingML colour choice inside `e` (e.g. a `solidFill`).
 pub fn dml_color(e: &El) -> Option<Color> {
     if let Some(c) = e.child("srgbClr").and_then(|c| c.attr("val")) {
@@ -115,7 +140,7 @@ pub fn dml_color(e: &El) -> Option<Color> {
     if let Some(c) = e.child("sysClr").and_then(|c| c.attr("lastClr")) {
         return Color::from_hex(c);
     }
-    if let Some(c) = e.child("schemeClr").and_then(|c| c.attr("val")) {
+    if let Some((clr, c)) = e.child("schemeClr").and_then(|c| Some((c, c.attr("val")?))) {
         let i = match c {
             "bg1" | "lt1" => 0,
             "tx1" | "dk1" => 1,
@@ -131,7 +156,8 @@ pub fn dml_color(e: &El) -> Option<Color> {
             "folHlink" => 11,
             _ => return None,
         };
-        return Some(Color::Theme(i, 0));
+        let changes = clr.children.iter().filter_map(|change| Some((change.name.as_str(), change.attr("val")?.parse().ok()?)));
+        return Some(Color::Theme(i, theme_tint(changes)));
     }
     None
 }

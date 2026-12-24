@@ -9,12 +9,12 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 use gridcraft_core::RangeRef;
-use gridcraft_model::{NotePrintMode, Orientation, PageOrder, PrintSettings, Workbook, paper};
+use gridcraft_model::{NotePrintMode, Orientation, PageOrder, PrintSettings, StyleId, Underline, Workbook, paper};
 
 use super::Losses;
-use super::styles::Autos;
+use super::styles::{Autos, underline};
 use super::text::inline_text;
-use crate::ods::print::{Para, TEXT_PT, counted_part, part_height_in};
+use crate::ods::print::{Para, part_height_in, parts_height, parts_in_use};
 
 /// The master page of the default page settings.
 pub(super) const DEFAULT_MASTER: &str = "Default";
@@ -48,15 +48,17 @@ impl Pages {
     /// The master pages of `wb`: the default one first, then one per other set of page settings.
     pub(super) fn of(wb: &Workbook, losses: &mut Losses) -> Pages {
         let mut pages = Pages { masters: Vec::new(), index: BTreeMap::new(), autos: Autos::default() };
-        pages.add(&PrintSettings::default(), losses);
+        let usual = wb.styles.get(StyleId::DEFAULT).font.size;
+        pages.add(&PrintSettings::default(), usual, losses);
         for sheet in &wb.sheets {
-            pages.add(&sheet.print, losses);
+            pages.add(&sheet.print, usual, losses);
         }
         pages
     }
 
-    /// The index of the master for `print`, adding one when its settings are new.
-    fn add(&mut self, print: &PrintSettings, losses: &mut Losses) -> usize {
+    /// The index of the master for `print`, adding one when its settings are new. `usual` is the font size of the
+    /// workbook, in points.
+    fn add(&mut self, print: &PrintSettings, usual: f32, losses: &mut Losses) -> usize {
         let k = key(print);
         if let Some(index) = self.index.get(&k) {
             return *index;
@@ -64,7 +66,7 @@ impl Pages {
         let n = self.masters.len();
         let (name, layout) =
             if n == 0 { (DEFAULT_MASTER.to_string(), DEFAULT_LAYOUT.to_string()) } else { (format!("Print{n}"), format!("pm{}", n + 1)) };
-        let layout_xml = layout_xml(&layout, print, losses);
+        let layout_xml = layout_xml(&layout, print, usual, losses);
         let master_xml = master_xml(&name, &layout, print, &mut self.autos, losses);
         self.masters.push(Master { name, layout_xml, master_xml });
         self.index.insert(k, n);
@@ -115,9 +117,9 @@ fn inch(v: f32) -> String {
 }
 
 /// `style:page-layout`: the paper and its orientation, the margins (the page's top and bottom
-/// are the header and footer distances; the body starts after the header and footer areas), the
+/// are the header and footer distances where it has them; the body starts after their areas), the
 /// scale or fit, the centring, the print options and the page order.
-fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
+fn layout_xml(name: &str, p: &PrintSettings, usual: f32, losses: &mut Losses) -> String {
     let (pw, ph) = paper::size_pt(&p.paper).or_else(|| paper::size_pt("Letter")).unwrap_or((612.0, 792.0));
     let landscape = p.orientation == Orientation::Landscape;
     let (w, h) = if landscape { (ph, pw) } else { (pw, ph) };
@@ -165,23 +167,9 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     };
     let first = p.first_page_number.map_or_else(|| "continue".to_string(), |n| n.to_string());
     let orientation = if landscape { "landscape" } else { "portrait" };
-    // The header's and footer's minimum heights are their areas: the top margin less the header
-    // distance, and the bottom margin less the footer distance. LibreOffice places the body after the
-    // distance, the gap written with the part and the height of the part's text (see `counted_part`
-    // and `part_height_in`). So the gap is the area less that height.
-    let header_text = text_height_in(counted_part(&p.header, &p.first_header, &p.even_header, p.different_first, p.different_odd_even));
-    let footer_text = text_height_in(counted_part(&p.footer, &p.first_footer, &p.even_footer, p.different_first, p.different_odd_even));
-    // The body cannot start before the header does. Without text there is nothing to place.
-    if m[4] > m[2] && header_text > 0.0 {
-        losses.gaps.insert(HEADER_DISTANCE);
-    }
-    if m[5] > m[3] && footer_text > 0.0 {
-        losses.gaps.insert(FOOTER_DISTANCE);
-    }
-    let (header_at, footer_at) = (m[4].min(m[2]), m[5].min(m[3]));
-    let (header_min, footer_min) = (m[2] - header_at, m[3] - footer_at);
-    let header_gap = gap(header_min, header_text, HEADER_LINE, losses);
-    let footer_gap = gap(footer_min, footer_text, FOOTER_LINE, losses);
+    let (header, footer) = (header_parts(p), footer_parts(p));
+    let (header_at, header_min, header_gap) = part_place(&header, m[2], m[4], usual, [HEADER_DISTANCE, HEADER_LINE], losses);
+    let (footer_at, footer_min, footer_gap) = part_place(&footer, m[3], m[5], usual, [FOOTER_DISTANCE, FOOTER_LINE], losses);
     format!(
         "<style:page-layout style:name=\"{name}\"><style:page-layout-properties fo:page-width=\"{w}\" fo:page-height=\"{h}\" \
          style:print-orientation=\"{orientation}\" fo:margin-top=\"{top}\" fo:margin-bottom=\"{bottom}\" fo:margin-left=\"{left}\" \
@@ -202,37 +190,59 @@ fn layout_xml(name: &str, p: &PrintSettings, losses: &mut Losses) -> String {
     )
 }
 
-/// The gap written with a header or footer of `area` inches whose text is `text_in` inches tall: the
-/// area less that height. An area shorter than the text keeps the text, so the margin grows; that is named.
-fn gap(area: f32, text_in: f32, note: &'static str, losses: &mut Losses) -> f32 {
-    if text_in <= 0.0 {
-        return area;
-    }
-    if area + 1e-4 < text_in {
-        losses.gaps.insert(note);
-    }
-    (area - text_in).max(0.0)
+/// The parts of the header in use, and the ones of the footer.
+fn header_parts(p: &PrintSettings) -> Vec<&str> {
+    parts_in_use(p, &p.header, &p.first_header, &p.even_header)
 }
 
-/// The height in inches that the Excel codes of a header or footer part take in LibreOffice: the
-/// tallest region with text (see `part_height_in`), computed from the same paragraphs the file holds.
-pub(in crate::ods) fn text_height_in(text: &str) -> f32 {
-    let (_, layout) = parse(text, &mut Autos::default(), &mut Losses::default());
-    part_height_in(&layout)
+fn footer_parts(p: &PrintSettings) -> Vec<&str> {
+    parts_in_use(p, &p.footer, &p.first_footer, &p.even_footer)
+}
+
+/// Whether a header or footer has something to show. One without is left out of the page: LibreOffice would give it a
+/// line all the same, and the body less room.
+fn shows(parts: &[&str]) -> bool {
+    parts.iter().any(|text| !text.is_empty())
+}
+
+/// Where a header (or footer) goes: its distance from the edge of the page, the height it has at least and the space
+/// between it and the body, in inches, for a body `margin` from the edge and a header that asks to be `distance` from it.
+/// The height is all there is between the two, and the space leaves room for the text in any font, so that the body
+/// starts where it has to. A header that does not fit moves the body, and is named by `notes`.
+fn part_place(parts: &[&str], margin: f32, distance: f32, usual: f32, notes: [&'static str; 2], losses: &mut Losses) -> (f32, f32, f32) {
+    if !shows(parts) {
+        // The body starts at the margin of the page. The height is for the header the person may turn on.
+        return (margin, (margin - distance).max(0.0), 0.0984);
+    }
+    if distance > margin {
+        losses.gaps.insert(notes[0]);
+    }
+    let at = distance.min(margin);
+    let (area, text) = (margin - at, parts_height(parts, usual));
+    if area + 1e-4 < text {
+        losses.gaps.insert(notes[1]);
+    }
+    (at, area, (area - text * 1.12).max(0.0))
+}
+
+/// The height in inches that the Excel codes of a header or footer part take in LibreOffice (see `part_height_in`),
+/// computed from the same paragraphs the file holds. Text without a size is `usual` points tall.
+pub(in crate::ods) fn text_height_in(text: &str, usual: f32) -> f32 {
+    let (_, layout) = parse(text, usual, &mut Autos::default(), &mut Losses::default());
+    part_height_in(&layout, usual)
 }
 
 /// `style:master-page`: the header and the footer, each with its first-page and even-page
-/// variants, which are hidden unless the settings use them. A header or footer that is empty is
-/// still written, so the distance it keeps survives the file.
+/// variants, which are hidden unless the settings use them. A header or footer with nothing in it is turned off.
 fn master_xml(name: &str, layout: &str, p: &PrintSettings, autos: &mut Autos, losses: &mut Losses) -> String {
     let part = |tag: &str, shown: bool, text: &str, autos: &mut Autos, losses: &mut Losses| {
         if shown { format!("<{tag}>{}</{tag}>", body(text, autos, losses)) } else { format!("<{tag} style:display=\"false\"/>") }
     };
     let mut out = format!("<style:master-page style:name=\"{name}\" style:page-layout-name=\"{layout}\">");
-    out.push_str(&part("style:header", true, &p.header, autos, losses));
+    out.push_str(&part("style:header", shows(&header_parts(p)), &p.header, autos, losses));
     out.push_str(&part("style:header-left", p.different_odd_even, &p.even_header, autos, losses));
     out.push_str(&part("style:header-first", p.different_first, &p.first_header, autos, losses));
-    out.push_str(&part("style:footer", true, &p.footer, autos, losses));
+    out.push_str(&part("style:footer", shows(&footer_parts(p)), &p.footer, autos, losses));
     out.push_str(&part("style:footer-left", p.different_odd_even, &p.even_footer, autos, losses));
     out.push_str(&part("style:footer-first", p.different_first, &p.first_footer, autos, losses));
     out.push_str("</style:master-page>");
@@ -242,7 +252,7 @@ fn master_xml(name: &str, layout: &str, p: &PrintSettings, autos: &mut Autos, lo
 /// The content of a header or footer: its left, centre and right regions, or an empty paragraph.
 fn body(text: &str, autos: &mut Autos, losses: &mut Losses) -> String {
     const REGIONS: [&str; 3] = ["style:region-left", "style:region-center", "style:region-right"];
-    let (sections, _) = parse(text, autos, losses);
+    let (sections, _) = parse(text, 0.0, autos, losses);
     let mut out = String::new();
     for (tag, paras) in REGIONS.iter().zip(sections) {
         if !paras.is_empty() {
@@ -267,18 +277,19 @@ struct Run {
 
 /// Reads Excel's header and footer codes into the paragraphs of each section: left, centre (where
 /// text with no section code goes) and right. Each paragraph is also described by its height (see
-/// [`Para`]), so the margin the part takes is computed from the same paragraphs the file holds.
+/// [`Para`]), so the margin the part takes is computed from the same paragraphs the file holds. Text
+/// without a size is `usual` points tall.
 /// One paragraph is written for each line feed plus one: a text ending in a line feed ends in an
 /// empty paragraph, as a reader joins them.
-fn parse(text: &str, autos: &mut Autos, losses: &mut Losses) -> ([Vec<String>; 3], [Vec<Para>; 3]) {
+fn parse(text: &str, usual: f32, autos: &mut Autos, losses: &mut Losses) -> ([Vec<String>; 3], [Vec<Para>; 3]) {
     let mut p = Parser {
         section: 1,
         sections: Default::default(),
         layout: Default::default(),
         para: String::new(),
-        para_text: false,
-        para_largest: 0.0,
-        para_last: 0.0,
+        para_largest: None,
+        fed: false,
+        usual,
         text: String::new(),
         run: Run::default(),
         autos,
@@ -290,13 +301,14 @@ fn parse(text: &str, autos: &mut Autos, losses: &mut Losses) -> ([Vec<String>; 3
             '\n' => {
                 p.flush();
                 p.end_paragraph(true);
+                p.fed = true;
             }
             '&' => p.code(&mut chars),
             _ => p.text.push(c),
         }
     }
     p.flush();
-    p.end_paragraph(text.ends_with('\n'));
+    p.end_paragraph(p.fed);
     (p.sections, p.layout)
 }
 
@@ -308,10 +320,12 @@ struct Parser<'a> {
     layout: [Vec<Para>; 3],
     /// The XML of the paragraph being filled.
     para: String,
-    /// Whether the paragraph being filled has text or a field, and the sizes of its text in points.
-    para_text: bool,
-    para_largest: f32,
-    para_last: f32,
+    /// The largest size of the text and the fields of the paragraph being filled, in points.
+    para_largest: Option<f32>,
+    /// Whether the section being filled ends in a line feed so far, so that an empty paragraph follows it.
+    fed: bool,
+    /// The size of text that has none of its own.
+    usual: f32,
     /// Literal text not yet written, in the current run.
     text: String,
     run: Run,
@@ -327,15 +341,14 @@ impl Parser<'_> {
             self.text.clear();
             let styled = self.span(&xml);
             self.para.push_str(&styled);
-            self.note_text(self.run.size.unwrap_or(TEXT_PT));
+            self.note_text();
         }
     }
 
-    /// Records that the paragraph being filled has text of `pt` points.
-    fn note_text(&mut self, pt: f32) {
-        self.para_text = true;
-        self.para_largest = self.para_largest.max(pt);
-        self.para_last = pt;
+    /// Records that the paragraph being filled has text in the current run.
+    fn note_text(&mut self) {
+        let pt = self.run.size.unwrap_or(self.usual);
+        self.para_largest = Some(self.para_largest.map_or(pt, |most| most.max(pt)));
     }
 
     /// The XML of `inner` in the current run: a text span whose style says what the codes said and
@@ -358,7 +371,7 @@ impl Parser<'_> {
             props.push_str(" fo:font-style=\"italic\"");
         }
         if run.double || run.underline {
-            props.push_str(&format!(" style:text-underline-style=\"{}\"", if run.double { "double" } else { "solid" }));
+            props.push_str(underline(if run.double { Underline::Double } else { Underline::Single }));
         }
         if let Some(color) = run.color {
             props.push_str(&format!(" fo:color=\"#{color:06x}\""));
@@ -375,10 +388,10 @@ impl Parser<'_> {
         if force || !self.para.is_empty() {
             let para = std::mem::take(&mut self.para);
             self.sections[self.section].push(format!("<text:p>{para}</text:p>"));
-            let layout = Para { text: self.para_text, largest: self.para_largest, last: self.para_last };
+            let layout = Para { largest: self.para_largest };
             self.layout[self.section].push(layout);
         }
-        (self.para_text, self.para_largest, self.para_last) = (false, 0.0, 0.0);
+        (self.para_largest, self.fed) = (None, false);
     }
 
     /// The code after an `&`: a section, a field, a format or a literal `&`.
@@ -392,7 +405,7 @@ impl Parser<'_> {
         match c {
             '&' => self.text.push('&'),
             'L' | 'C' | 'R' => {
-                self.end_paragraph(false);
+                self.end_paragraph(self.fed);
                 self.section = match c {
                     'L' => 0,
                     'C' => 1,
@@ -414,7 +427,7 @@ impl Parser<'_> {
                 };
                 let styled = self.span(&field);
                 self.para.push_str(&styled);
-                self.note_text(self.run.size.unwrap_or(TEXT_PT));
+                self.note_text();
             }
             'B' => self.run.bold = !self.run.bold,
             'I' => self.run.italic = !self.run.italic,

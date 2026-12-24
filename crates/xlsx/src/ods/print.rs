@@ -7,13 +7,15 @@ use craft_odf::style::{PageLayout, Styles};
 use craft_odf::units;
 use craft_xml::{El, Node};
 use gridcraft_core::{CellRef, RangeRef};
-use gridcraft_model::{DEFAULT_FONT_SIZE, NotePrintMode, Orientation, PageOrder, PrintSettings, paper};
+use gridcraft_model::{NotePrintMode, Orientation, PageOrder, PrintSettings, paper};
 
 use crate::ReadReport;
 
 /// The distance of a header or footer from the page edge when the page has none: 1.3 cm, the
 /// value LibreOffice's own export gives such a page, or the margin when that is smaller.
 const DEFAULT_DISTANCE_IN: f32 = 1.3 / 2.54;
+/// A margin the page does not state: 2 cm, which LibreOffice leaves out of the files it writes.
+const MARGIN_IN: f32 = 2.0 / 2.54;
 /// The longest a page side or margin may be, in inches; a larger length from a file is capped.
 const MAX_INCHES: f32 = 200.0;
 /// The most characters one header or footer part keeps. A cell's text is held to the same length
@@ -21,61 +23,29 @@ const MAX_INCHES: f32 = 200.0;
 const MAX_HF_CHARS: usize = 32_767;
 /// The page layout name of the default master page.
 pub(super) const DEFAULT_MASTER: &str = "Default";
-/// The font size, in points, of header and footer text that states none, and the least height of
-/// a line: LibreOffice lays out every line at least this tall (measured: 8 pt text takes a 10 pt line).
-pub(super) const TEXT_PT: f32 = 10.0;
+/// The height of a line of text for each point of its size, as the fonts LibreOffice takes by itself have it.
+const LINE: f32 = 1.117;
 
 /// One paragraph of a header or footer region, as far as its height depends on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Para {
-    /// Whether the paragraph has text or a field. An empty paragraph has neither.
-    pub(super) text: bool,
-    /// The largest font size of its text, in points.
-    pub(super) largest: f32,
-    /// The font size of its last text, in points: an empty paragraph after it is as tall as this.
-    pub(super) last: f32,
+    /// The largest font size of its text, in points: none for a paragraph without text or a field.
+    pub(super) largest: Option<f32>,
 }
 
-/// The height in points of one region: each paragraph is one line, as tall as its largest text, or,
-/// when it is empty, as tall as the text before it in the region. No line is shorter than [`TEXT_PT`].
-/// An empty paragraph with no text before it in the region takes the document's default font size,
-/// which the files this crate writes carry as their default cell style (measured with LibreOffice:
-/// a leading empty paragraph before 10 pt text makes a header 21 pt tall). Measured on this build:
-/// `[10 pt, empty, 20 pt]` is 40 pt, and an empty paragraph after 20 pt text is 20 pt.
-pub(super) fn region_pt(paras: &[Para]) -> f32 {
-    let mut before = DEFAULT_FONT_SIZE;
-    let mut total = 0.0;
-    for p in paras {
-        if p.text {
-            before = p.last;
-            total += p.largest.max(TEXT_PT);
-        } else {
-            total += before.max(TEXT_PT);
-        }
-    }
-    total
+/// The height in inches LibreOffice gives the text of a header or footer when it prints, from its regions: a line for
+/// each paragraph, as tall as its largest text. An empty paragraph, and a region with none, is as tall as a line of the
+/// document's own size (`usual`, in points), which is the least a header or footer has.
+pub(super) fn part_height_in(regions: &[Vec<Para>], usual: f32) -> f32 {
+    let lines = |paras: &Vec<Para>| paras.iter().map(|p| p.largest.unwrap_or(usual)).sum::<f32>();
+    regions.iter().map(lines).fold(usual, f32::max) * LINE / 72.0
 }
 
-/// The height in inches that a header or footer part adds to its margin, from its regions: the
-/// tallest region that has text. A region with no text has no height, so a part with no text adds
-/// nothing (both measured with LibreOffice's XLSX export).
-pub(super) fn part_height_in(regions: &[Vec<Para>]) -> f32 {
-    let tallest = regions.iter().filter(|r| r.iter().any(|p| p.text)).map(|r| region_pt(r)).fold(0.0_f32, f32::max);
-    tallest / 72.0
-}
-
-/// The part of a header or footer that LibreOffice lays out in the margin: the first-page part when
-/// the first page differs, else the even-page part when the pages differ by side, else the default
-/// part. The other parts do not move the body (measured: with the pages differing by side, an empty
-/// even-page part adds nothing even when the default part has text).
-pub(super) fn counted_part<'a>(default: &'a str, first: &'a str, even: &'a str, different_first: bool, different_odd_even: bool) -> &'a str {
-    if different_first {
-        first
-    } else if different_odd_even {
-        even
-    } else {
-        default
-    }
+/// The parts of a header or footer that are in use, of the usual one, the one of the first page and the one of the even
+/// pages. LibreOffice gives all the pages the header of the tallest one.
+pub(super) fn parts_in_use<'a>(print: &PrintSettings, usual: &'a str, first: &'a str, even: &'a str) -> Vec<&'a str> {
+    let others = [(print.different_first, first), (print.different_odd_even, even)];
+    std::iter::once(usual).chain(others.into_iter().filter(|(on, _)| *on).map(|(_, part)| part)).collect()
 }
 
 /// The name of the master page a table names, or the default master page when it names none.
@@ -101,8 +71,9 @@ fn percent(value: Option<&str>) -> Option<u16> {
 }
 
 /// Reads the page setup of master page `master` into `print`. A master page or layout that is
-/// missing leaves the settings as they are.
-pub(super) fn page_setup(styles: &Styles, master: &str, print: &mut PrintSettings, report: &mut ReadReport) {
+/// missing leaves the settings as LibreOffice has them. `usual` is the font size of the document, in points.
+pub(super) fn page_setup(styles: &Styles, master: &str, usual: f32, print: &mut PrintSettings, report: &mut ReadReport) {
+    print.margins = [MARGIN_IN, MARGIN_IN, MARGIN_IN, MARGIN_IN, DEFAULT_DISTANCE_IN, DEFAULT_DISTANCE_IN];
     let Some(el) = styles.master_page(master) else { return };
     let Some(layout) = el.attr("style:page-layout-name").and_then(|n| styles.page_layout(n)) else { return };
     let props = layout.page.as_ref();
@@ -121,8 +92,8 @@ pub(super) fn page_setup(styles: &Styles, master: &str, print: &mut PrintSetting
         }
     }
     // The header and footer come first: whether they have text decides the margins.
-    read_header_footer(el, styles, print, report);
-    read_margins(layout, el, print);
+    read_header_footer(el, styles, usual, print, report);
+    read_margins(layout, el, usual, print);
     read_scale(attr("style:scale-to"), attr("style:scale-to-X"), attr("style:scale-to-Y"), print, report);
     if attr("style:scale-to-pages").is_some() {
         report.warn("A fit to a total number of pages is not read; the sheet prints at its own scale.");
@@ -154,46 +125,51 @@ fn nearest_paper(w: f32, h: f32) -> &'static str {
 }
 
 /// The margins: the left and right ones as they are; the top and bottom ones as LibreOffice places
-/// the body: the header (footer) distance, then the spacing below the header (above the footer), then
-/// one line of text when the part counts one (see [`line_counts`]). The minimum height of a header
-/// or footer does not move the body (measured on this build: a larger minimum changes nothing).
-fn read_margins(layout: &PageLayout, master: &El, print: &mut PrintSettings) {
+/// the body when it prints: below the header and above the footer (see [`part_area`]).
+fn read_margins(layout: &PageLayout, master: &El, usual: f32, print: &mut PrintSettings) {
     let page = layout.page.as_ref();
-    let attr = |name: &str| page.and_then(|p| p.attr(name));
-    if let Some(v) = inches(attr("fo:margin-left")) {
-        print.margins[0] = v;
-    }
-    if let Some(v) = inches(attr("fo:margin-right")) {
-        print.margins[1] = v;
-    }
-    let spacing = |part: &Option<El>, name: &str| part.as_ref().and_then(|p| inches(p.attr(name))).unwrap_or(0.0);
+    let margin = |name: &str| page.and_then(|p| inches(p.attr(name)).or_else(|| inches(p.attr("fo:margin")))).unwrap_or(MARGIN_IN);
+    print.margins[0] = margin("fo:margin-left");
+    print.margins[1] = margin("fo:margin-right");
     let header_on = shown(master, "style:header").is_some();
     let footer_on = shown(master, "style:footer").is_some();
-    let top = inches(attr("fo:margin-top")).unwrap_or(0.0);
-    let bottom = inches(attr("fo:margin-bottom")).unwrap_or(0.0);
+    let (top, bottom) = (margin("fo:margin-top"), margin("fo:margin-bottom"));
     if header_on {
-        let height = part_height(&print.header, &print.first_header, &print.even_header, print);
+        let text = parts_height(&parts_in_use(print, &print.header, &print.first_header, &print.even_header), usual);
         print.margins[4] = top;
-        print.margins[2] = (top + spacing(&layout.header, "fo:margin-bottom") + height).min(MAX_INCHES);
+        print.margins[2] = (top + part_area(&layout.header, "fo:margin-bottom", text)).min(MAX_INCHES);
     } else {
-        print.margins[4] = DEFAULT_DISTANCE_IN.min(top);
+        print.margins[4] = distance_of_none(&layout.header, top);
         print.margins[2] = top;
     }
     if footer_on {
-        let height = part_height(&print.footer, &print.first_footer, &print.even_footer, print);
+        let text = parts_height(&parts_in_use(print, &print.footer, &print.first_footer, &print.even_footer), usual);
         print.margins[5] = bottom;
-        print.margins[3] = (bottom + spacing(&layout.footer, "fo:margin-top") + height).min(MAX_INCHES);
+        print.margins[3] = (bottom + part_area(&layout.footer, "fo:margin-top", text)).min(MAX_INCHES);
     } else {
-        print.margins[5] = DEFAULT_DISTANCE_IN.min(bottom);
+        print.margins[5] = distance_of_none(&layout.footer, bottom);
         print.margins[3] = bottom;
     }
 }
 
-/// The height in inches the counted part of a header or footer adds to its margin (see
-/// [`counted_part`] and [`part_height_in`]). The writer computes the same height for the same text.
-fn part_height(default: &str, first: &str, even: &str, print: &PrintSettings) -> f32 {
-    let text = counted_part(default, first, even, print.different_first, print.different_odd_even);
-    super::write::print::text_height_in(text)
+/// Where a header (or footer) that is turned off would be, in inches from the edge of the page: its height fits in the
+/// margin of the body, which starts `margin` from the edge.
+fn distance_of_none(part: &Option<El>, margin: f32) -> f32 {
+    let least = part.as_ref().and_then(|p| inches(p.attr("svg:height").or(p.attr("fo:min-height"))));
+    least.map_or(DEFAULT_DISTANCE_IN.min(margin), |height| (margin - height).max(0.0))
+}
+
+/// The height in inches a header or footer takes from the body: its text (`text` inches tall) and the space between the
+/// two, or the height it has at least; the one it always has, when it states one.
+fn part_area(part: &Option<El>, spacing: &str, text: f32) -> f32 {
+    let stated = |name: &str| part.as_ref().and_then(|p| inches(p.attr(name)));
+    let least = stated("fo:min-height").unwrap_or(0.0);
+    stated("svg:height").unwrap_or_else(|| least.max(text + stated(spacing).unwrap_or(0.0)))
+}
+
+/// The height in inches of the tallest of the parts of a header or footer.
+pub(super) fn parts_height(parts: &[&str], usual: f32) -> f32 {
+    parts.iter().map(|text| super::write::print::text_height_in(text, usual)).fold(0.0, f32::max)
 }
 
 /// The scale: a percentage, or the pages wide and tall a fit asks for (an absent side is automatic).
@@ -222,7 +198,7 @@ fn shown<'a>(master: &'a El, name: &str) -> Option<&'a El> {
 
 /// The header and footer of the master page: the odd pages' (and every page's, unless the others
 /// are shown), the even pages' and the first page's.
-fn read_header_footer(master: &El, styles: &Styles, print: &mut PrintSettings, report: &mut ReadReport) {
+fn read_header_footer(master: &El, styles: &Styles, usual: f32, print: &mut PrintSettings, report: &mut ReadReport) {
     let mut lost = Lost::default();
     let parts = [
         ("style:header", &mut print.header),
@@ -233,7 +209,7 @@ fn read_header_footer(master: &El, styles: &Styles, print: &mut PrintSettings, r
         ("style:footer-first", &mut print.first_footer),
     ];
     for (name, slot) in parts {
-        *slot = shown(master, name).map(|el| part_code(el, styles, &mut lost)).unwrap_or_default();
+        *slot = shown(master, name).map(|el| part_code(el, styles, usual, &mut lost)).unwrap_or_default();
     }
     print.different_first = shown(master, "style:header-first").is_some() || shown(master, "style:footer-first").is_some();
     print.different_odd_even = shown(master, "style:header-left").is_some() || shown(master, "style:footer-left").is_some();
@@ -262,13 +238,13 @@ struct Lost {
 
 /// The Excel code of a header or footer part: its left, centre and right regions in that order,
 /// or, without regions, its paragraphs in the centre.
-fn part_code(el: &El, styles: &Styles, lost: &mut Lost) -> String {
+fn part_code(el: &El, styles: &Styles, usual: f32, lost: &mut Lost) -> String {
     const REGIONS: [(&str, &str); 3] = [("style:region-left", "&L"), ("style:region-center", "&C"), ("style:region-right", "&R")];
     let mut out = String::new();
     if el.elements().any(|c| REGIONS.iter().any(|(tag, _)| c.name == *tag)) {
         for (tag, section) in REGIONS {
             if let Some(region) = el.child(tag) {
-                let body = paragraphs(region, styles, lost);
+                let body = paragraphs(region, styles, usual, lost);
                 if !body.is_empty() {
                     out.push_str(section);
                     out.push_str(&body);
@@ -276,7 +252,7 @@ fn part_code(el: &El, styles: &Styles, lost: &mut Lost) -> String {
             }
         }
     } else {
-        let body = paragraphs(el, styles, lost);
+        let body = paragraphs(el, styles, usual, lost);
         if !body.is_empty() {
             out.push_str("&C");
             out.push_str(&body);
@@ -290,9 +266,9 @@ fn part_code(el: &El, styles: &Styles, lost: &mut Lost) -> String {
 
 /// The paragraphs of a region joined with line feeds. An empty paragraph keeps its line: the joined
 /// text has one line feed between each two paragraphs, even when the first is empty.
-fn paragraphs(region: &El, styles: &Styles, lost: &mut Lost) -> String {
+fn paragraphs(region: &El, styles: &Styles, usual: f32, lost: &mut Lost) -> String {
     let mut out = String::new();
-    let mut fmt = Format::default();
+    let mut fmt = Format { usual: usual.round() as u32, ..Format::default() };
     for (index, p) in region.elements().filter(|e| e.name == "text:p" || e.name == "text:h").enumerate() {
         if index > 0 {
             out.push('\n');
@@ -313,6 +289,8 @@ struct Format {
     /// Double underline (`&E`), which Excel's codes keep apart from the single one.
     double: bool,
     color: Option<String>,
+    /// The size of text that states none.
+    usual: u32,
 }
 
 impl Format {
@@ -328,10 +306,9 @@ impl Format {
         }
         // A size the run states is written when it differs from the state. A run that states none
         // is the default size, so a size code before it is reset to the default.
-        let default = TEXT_PT as u32;
         let size = match want.size {
             Some(pt) if self.size != Some(pt) => Some(pt),
-            None if self.size.is_some_and(|pt| pt != default) => Some(default),
+            None if self.size.is_some_and(|pt| pt != self.usual) => Some(self.usual),
             _ => None,
         };
         if let Some(pt) = size {
@@ -438,6 +415,7 @@ fn run_format(styles: &Styles, style: &str) -> Format {
         underline: !double && style_underline.is_some_and(|u| u != "none" && u != "double"),
         double,
         color: get("fo:color").map(|c| c.trim_start_matches('#').to_uppercase()).filter(|c| c.len() == 6 && c.chars().all(|x| x.is_ascii_hexdigit())),
+        usual: 0,
     }
 }
 

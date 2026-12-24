@@ -18,6 +18,9 @@ use gridcraft_model::{
 const CELL: &str = "table-cell";
 /// The name of the default cell style, which is no named cell style.
 const DEFAULT: &str = "Default";
+/// The font of a cell where the file states none, as LibreOffice has it.
+const FONT: &str = "Liberation Sans";
+const FONT_SIZE: f32 = 10.0;
 /// The most named cell styles a file keeps (`Workbook.cell_styles`).
 pub(super) const MAX_NAMED_STYLES: usize = 10_000;
 /// The family of the character styles that a `text:span` names.
@@ -127,18 +130,23 @@ impl CellStyles {
         if let Some(style) = get("fo:font-style") {
             font.italic = matches!(style, "italic" | "oblique");
         }
-        if let Some(underline) = get("style:text-underline-style") {
-            font.underline = match underline {
-                "solid" => Underline::Single,
-                "double" => Underline::Double,
-                _ => Underline::None,
-            };
+        if let Some(line) = get("style:text-underline-style") {
+            font.underline = underline(Some(line), get("style:text-underline-type"));
         }
         if let Some(strike) = get("style:text-line-through-style") {
             font.strike = strike != "none";
         }
-        if let Some(c) = get("fo:color").and_then(units::rgb) {
-            font.color = Color::Rgb(c);
+        let automatic = |s: &OdfStyle| s.properties.get(TEXT, "style:use-window-font-color") == Some("true");
+        match chain.iter().copied().find(|s| automatic(s) || s.properties.get(TEXT, "fo:color").is_some()) {
+            Some(style) if automatic(style) => font.color = Color::Auto,
+            Some(style) => font.color = style.properties.get(TEXT, "fo:color").and_then(units::rgb).map_or(font.color, Color::Rgb),
+            None => {}
+        }
+        if let Some(outline) = get("style:text-outline") {
+            font.outline = outline == "true";
+        }
+        if let Some(shadow) = get("fo:text-shadow") {
+            font.shadow = shadow != "none";
         }
         if let Some(position) = get("style:text-position") {
             font.vert = if position.starts_with("super") {
@@ -154,10 +162,12 @@ impl CellStyles {
 
     /// The font of a cell with the cell style `name` (no name is the default style), the base of its runs.
     pub(super) fn cell_font(&self, name: Option<&str>) -> Font {
-        match name {
-            Some(name) => self.map(name).font,
-            None => Font::default(),
-        }
+        self.map(name.unwrap_or(DEFAULT)).font
+    }
+
+    /// The style of the cells that state none, which is the default one of the workbook.
+    pub(super) fn default(&self) -> Style {
+        self.map(DEFAULT)
     }
 
     /// The differential style a conditional format applies with the cell style `name`: what the style
@@ -208,11 +218,33 @@ impl CellStyles {
 
     fn map(&self, name: &str) -> Style {
         let props = self.styles.resolve(CELL, Some(name));
-        let mut style = Style::default();
+        // LibreOffice leaves out what its own default cell has, and every file it writes counts on it.
+        let mut style = Style { font: Font { name: FONT.into(), size: FONT_SIZE, ..Font::default() }, ..Style::default() };
         self.font(&props, &mut style.font);
         fill(&props, &mut style.fill);
-        style.borders = borders(&props);
         style.align = alignment(&props);
+        let all = Chain(self.styles.chain(CELL, name).into_iter().chain(self.styles.default_style(CELL)).collect());
+        style.borders = borders(&all);
+        style.align.padding = padding(&all);
+        // A style that goes back to the automatic colour, or to the alignment a value has by itself, says it in other
+        // words than the parent that left them: the nearest one that says either is the one that counts.
+        let chain = self.styles.chain(CELL, name);
+        // LibreOffice takes the letters from the defaults of the family, and writes a wrap there that no cell has.
+        style.align.wrap = chain.iter().find_map(|s| s.properties.get(CELL_PROPS, "fo:wrap-option")) == Some("wrap");
+        let nearest = |group: &str, back: (&str, &str), own: &str| {
+            let styles = chain.iter().copied().chain(self.styles.default_style(CELL)).map(|s| &s.properties);
+            styles.into_iter().find_map(|p| if p.get(group, back.0) == Some(back.1) { Some(true) } else { p.get(group, own).map(|_| false) })
+        };
+        if nearest(TEXT, ("style:use-window-font-color", "true"), "fo:color") == Some(true) {
+            style.font.color = Color::Auto;
+        }
+        let by_value = chain.iter().find_map(|s| match s.properties.get(CELL_PROPS, "style:text-align-source") {
+            Some(source) => Some(source == "value-type"),
+            None => s.properties.get(PARA, "fo:text-align").map(|_| false),
+        });
+        if by_value == Some(true) {
+            style.align.h = HAlign::General;
+        }
         style.protection = protection(&props, style.protection);
         if let Some(code) = self.data_format(name) {
             style.num_fmt = NumFmt::new(&code);
@@ -234,11 +266,7 @@ impl CellStyles {
         }
         font.bold = props.get(TEXT, "fo:font-weight").is_some_and(|w| w == "bold" || w.parse::<u32>().is_ok_and(|n| n >= 600));
         font.italic = props.get(TEXT, "fo:font-style").is_some_and(|s| matches!(s, "italic" | "oblique"));
-        font.underline = match props.get(TEXT, "style:text-underline-style") {
-            Some("solid") => Underline::Single,
-            Some("double") => Underline::Double,
-            _ => Underline::None,
-        };
+        font.underline = underline(props.get(TEXT, "style:text-underline-style"), props.get(TEXT, "style:text-underline-type"));
         font.strike = props.get(TEXT, "style:text-line-through-style").is_some_and(|s| s != "none");
         if let Some(c) = props.get(TEXT, "fo:color").and_then(units::rgb) {
             font.color = Color::Rgb(c);
@@ -349,6 +377,13 @@ impl<'a> Props for Chain<'a> {
     }
 }
 
+impl Chain<'_> {
+    /// What the nearest style says of one side of a cell, by itself or for the `all` of them together.
+    fn side(&self, side: &str, all: &str) -> Option<&str> {
+        self.0.iter().find_map(|s| s.properties.get(CELL_PROPS, side).or_else(|| s.properties.get(CELL_PROPS, all)))
+    }
+}
+
 /// The `dxf` flags of a differential font: a property a style states at the value the font's own
 /// field cannot tell from unset (a bold turned off, a size or a face at the default), see `DxfStated`.
 fn dxf_font_flags(chain: &Chain<'_>, font: &Font, flags: &mut DxfStated) {
@@ -390,11 +425,10 @@ fn fill(props: &impl Props, fill: &mut Fill) {
     }
 }
 
-/// The four sides and the diagonals. A side's own border wins over the `fo:border` every side
-/// shares.
-fn borders(props: &impl Props) -> Borders {
-    let all = props.get(CELL_PROPS, "fo:border");
-    let side = |name: &str| props.get(CELL_PROPS, name).or(all).map_or_else(BorderLine::default, line);
+/// The four sides and the diagonals. A side's own border wins over the `fo:border` every side of the
+/// same style shares, and both over what a parent says.
+fn borders(props: &Chain<'_>) -> Borders {
+    let side = |name: &str| props.side(name, "fo:border").map_or_else(BorderLine::default, line);
     Borders {
         left: side("fo:border-left"),
         right: side("fo:border-right"),
@@ -402,6 +436,15 @@ fn borders(props: &impl Props) -> Borders {
         bottom: side("fo:border-bottom"),
         diag_down: props.get(CELL_PROPS, "style:diagonal-tl-br").map_or_else(BorderLine::default, line),
         diag_up: props.get(CELL_PROPS, "style:diagonal-bl-tr").map_or_else(BorderLine::default, line),
+    }
+}
+
+/// The underline of a text: its line, and whether there are two of them. A dotted or a wavy one is a plain one here.
+fn underline(line: Option<&str>, kind: Option<&str>) -> Underline {
+    match (line, kind) {
+        (None | Some("none"), _) => Underline::None,
+        (Some("double"), _) | (_, Some("double")) => Underline::Double,
+        _ => Underline::Single,
     }
 }
 
@@ -414,16 +457,20 @@ fn line(value: &str) -> BorderLine {
     BorderLine { style: line_style(&b.style, b.width), color: b.color.map_or(Color::Auto, Color::Rgb) }
 }
 
-/// The model's line style for an ODF line style and width. A solid line is thin, medium or
-/// thick by its width; a line that states no width is thin.
+/// The model's line style for an ODF line style and width. A solid line is a hair, thin, medium or
+/// thick by its width, and a broken one thin or medium; a line that states no width is thin.
 fn line_style(style: &str, width: Option<f64>) -> BorderStyle {
+    let width = width.unwrap_or(0.75);
+    let broken = |thin, medium| if width < 1.25 { thin } else { medium };
     match style {
-        "double" => BorderStyle::Double,
+        // LibreOffice names the two lines after how thick each one is, too.
+        style if style.starts_with("double") || style.starts_with("thinthick") || style.starts_with("thickthin") => BorderStyle::Double,
         "dotted" => BorderStyle::Dotted,
-        "dashed" => BorderStyle::Dashed,
-        "dash-dot" => BorderStyle::DashDot,
-        "dash-dot-dot" => BorderStyle::DashDotDot,
-        _ => match width.unwrap_or(0.75) {
+        "dashed" | "fine-dashed" => broken(BorderStyle::Dashed, BorderStyle::MediumDashed),
+        "dash-dot" => broken(BorderStyle::DashDot, BorderStyle::MediumDashDot),
+        "dash-dot-dot" => broken(BorderStyle::DashDotDot, BorderStyle::MediumDashDotDot),
+        _ => match width {
+            w if w < 0.25 => BorderStyle::Hair,
             w if w < 1.25 => BorderStyle::Thin,
             w if w < 2.25 => BorderStyle::Medium,
             _ => BorderStyle::Thick,
@@ -433,31 +480,51 @@ fn line_style(style: &str, width: Option<f64>) -> BorderStyle {
 
 fn alignment(props: &impl Props) -> Alignment {
     let h = match props.get(PARA, "fo:text-align") {
+        _ if props.get(CELL_PROPS, "style:repeat-content") == Some("true") => HAlign::Fill,
         Some("start" | "left") => HAlign::Left,
         Some("center") => HAlign::Center,
         Some("end" | "right") => HAlign::Right,
+        Some("justify") if props.get(PARA, "css3t:text-justify") == Some("distribute") => HAlign::Distributed,
         Some("justify") => HAlign::Justify,
         _ => HAlign::General,
     };
     let v = match props.get(CELL_PROPS, "style:vertical-align") {
         Some("top") => VAlign::Top,
         Some("middle") => VAlign::Center,
+        Some("justify") if props.get(CELL_PROPS, "loext:vertical-justify") == Some("distribute") => VAlign::Distributed,
+        Some("justify") => VAlign::Justify,
         _ => VAlign::Bottom,
     };
-    let rotation = props
+    let turned = props
         .get(CELL_PROPS, "style:rotation-angle")
         .and_then(|r| r.parse::<f64>().ok())
+        // LibreOffice counts the angles from 0 to 360.
+        .map(|r| if r > 180.0 { r - 360.0 } else { r })
         .filter(|r| (-90.0..=90.0).contains(r))
         .map_or(0, |r| r.round() as i16);
+    // Letters one below the other.
+    let rotation = if props.get(CELL_PROPS, "style:direction") == Some("ttb") { STACKED } else { turned };
     Alignment {
         h,
         v,
         wrap: props.get(CELL_PROPS, "fo:wrap-option") == Some("wrap"),
         shrink: props.get(CELL_PROPS, "style:shrink-to-fit") == Some("true"),
         rotation,
+        upright: rotation != 0 && props.get(CELL_PROPS, "style:rotation-align") == Some("none"),
         indent: indent(props.get(PARA, "fo:margin-left")),
         ..Alignment::default()
     }
+}
+
+/// The turn of a text whose letters stand one below the other.
+pub(super) const STACKED: i16 = 255;
+
+/// The room between the text of a cell and its left, right, top and bottom, where the file states one.
+fn padding(props: &Chain<'_>) -> [Option<u16>; 4] {
+    ["fo:padding-left", "fo:padding-right", "fo:padding-top", "fo:padding-bottom"].map(|side| {
+        let room = props.side(side, "fo:padding").and_then(units::length_pt).filter(|pt| pt.is_finite() && *pt >= 0.0)?;
+        Some((room * 100.0).round().min(f64::from(u16::MAX)) as u16)
+    })
 }
 
 /// The indent level of a cell: its paragraph's left margin, in steps of one level (`0.1042in`, as

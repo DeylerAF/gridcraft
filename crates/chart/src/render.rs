@@ -9,7 +9,7 @@ use gridcraft_model::{Chart, ChartKind, LineDash, QuartileMethod, SparklineEmpty
 use crate::axis::{Fmt, Scale, clean, nice_scale, regional};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
 use crate::trend::{auto_name, fit_trendline, moving_average};
-use crate::{ChartData, HAlign, Measure, Prim, Rgba, SeriesData, VAlign};
+use crate::{ChartData, HAlign, Measure, NO_FILL, Prim, Rgba, SeriesData, VAlign};
 
 mod cartesian;
 mod frame;
@@ -161,6 +161,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 secondary: s.secondary,
                 smooth: s.smooth,
                 trendlines: s.trendlines.iter().take(MAX_TRENDLINES).cloned().collect(),
+                points: s.points.iter().take(MAX_POINTS).copied().collect(),
                 number_format: s.number_format.clone(),
             })
             .collect(),
@@ -294,6 +295,7 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
     let cx = |v: f32| v.clamp(0.0, w);
     let cy = |v: f32| v.clamp(0.0, h);
     let pts_ok = |pts: &[[f32; 2]]| pts.iter().all(|p| fin(p[0]) && fin(p[1]));
+    let seen = |fill: Option<Rgba>| fill.filter(|fill| *fill != NO_FILL);
     prims
         .into_iter()
         .filter_map(|p| match p {
@@ -307,7 +309,7 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                     return None;
                 }
                 let radius = if fin(radius) { radius.clamp(0.0, (x1 - x0).min(y1 - y0) / 2.0) } else { 0.0 };
-                Some(Prim::Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, fill, stroke: clamp_stroke(stroke), radius })
+                Some(Prim::Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, fill: seen(fill), stroke: clamp_stroke(stroke), radius })
             }
             Prim::Line { pts, color, width, dash } => {
                 if !pts_ok(&pts) || pts.len() < 2 || !fin(width) {
@@ -344,7 +346,7 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                 if r <= 0.0 {
                     return None;
                 }
-                Some(Prim::Circle { cx: x, cy: y, r, fill, stroke: clamp_stroke(stroke) })
+                Some(Prim::Circle { cx: x, cy: y, r, fill: seen(fill), stroke: clamp_stroke(stroke) })
             }
             Prim::Text { x, y, text, size, color, bold, align, valign, rotation } => {
                 if !(fin(x) && fin(y) && fin(size) && fin(rotation)) || text.is_empty() {

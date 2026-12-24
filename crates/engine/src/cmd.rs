@@ -885,6 +885,11 @@ impl MergeSweep {
     }
 }
 
+/// The least height, in pixels, of a line of letters of `size` points.
+fn one_line(size: f32) -> f32 {
+    size * 96.0 / 72.0 * 1.15
+}
+
 /// [`auto_row_height`] with the sheet's merges taken from `sweep`.
 pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut MergeSweep) {
     // Out of budget: the row keeps the height it has.
@@ -896,10 +901,13 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         return;
     }
     let default = sh.default_row_height;
+    // The letters the default height is made for: those of the workbook's default style, where it holds a line of them.
+    let normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).font.size;
+    let base = if one_line(normal) <= default { normal.max(gridcraft_model::DEFAULT_FONT_SIZE) } else { gridcraft_model::DEFAULT_FONT_SIZE };
     // Fast path: rows of default-size, unwrapped content keep the default height.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
-        st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE && !st.align.wrap && cell.rich.is_none()
+        st.font.size <= base && !st.align.wrap && cell.rich.is_none()
     });
     if plain {
         if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
@@ -953,10 +961,14 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
                 };
                 lines = text.lines().map(|l| wrapped_line_count(l, w, word_w)).sum::<f32>().max(1.0);
             }
-        } else if st.font.size <= gridcraft_model::DEFAULT_FONT_SIZE {
+        } else if st.font.size <= base {
             continue;
         }
-        let h = if lines > 1.0 { (size * 96.0 / 72.0 * 1.22 * lines + 5.0).ceil() } else { line };
+        let h = match lines > 1.0 {
+            true => (size * 96.0 / 72.0 * 1.22 * lines + 5.0).ceil(),
+            false if size <= base => default,
+            false => line,
+        };
         need = need.max(h.min(546.0));
     }
     let Some(shm) = wb.sheet_mut(si) else { return };

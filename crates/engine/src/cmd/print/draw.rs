@@ -104,17 +104,6 @@ fn draw_gradient(pg: &mut Page, (x, y, w, h): (f32, f32, f32, f32), g: &Gradient
     pg.restore();
 }
 
-/// How much of a cell a pattern covers with its colour: a print has the mixed colour in place of the pattern.
-fn pattern_share(pattern: PatternType) -> f32 {
-    match pattern {
-        PatternType::Gray75 | PatternType::DarkGrid | PatternType::DarkTrellis => 0.75,
-        PatternType::Gray50 | PatternType::DarkHorizontal | PatternType::DarkVertical | PatternType::DarkDown | PatternType::DarkUp => 0.5,
-        PatternType::Gray125 => 0.125,
-        PatternType::Gray0625 => 0.0625,
-        _ => 0.25,
-    }
-}
-
 /// Paints the data bar of a rule in the cell `(x, y, w, h)`, in its colour alone or fading towards its tip, with its
 /// border and the line of zero.
 fn draw_bar(pg: &mut Page, b: &Block, (x, y, w, h): (f32, f32, f32, f32), bar: &crate::cf::Bar, gradients: &mut GradientBudget) {
@@ -220,15 +209,10 @@ pub(crate) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &m
             }
         }
     }
+    // A pattern is printed as the colour it mixes to.
     let mut fill = match style.fill.pattern {
-        PatternType::None => None,
         PatternType::Solid => rgb_of(style.fill.fg, wb),
-        _ => {
-            let fg = rgb_of(style.fill.fg, wb).unwrap_or([0, 0, 0]);
-            let bg = rgb_of(style.fill.bg, wb).unwrap_or([255, 255, 255]);
-            let share = pattern_share(style.fill.pattern);
-            Some([0, 1, 2].map(|i| (f32::from(fg[i]) * share + f32::from(bg[i]) * (1.0 - share)).round() as u8))
-        }
+        _ => style.fill.mixed(&wb.theme),
     };
     let mut gradient = (style.fill.pattern == PatternType::Solid).then(|| style.fill.gradient.clone()).flatten();
     if let Some(rgb) = cfl.as_ref().and_then(|l| l.scale_fill) {

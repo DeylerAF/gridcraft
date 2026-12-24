@@ -49,7 +49,8 @@ pub(crate) fn map_dml_color(c: &DmlColor) -> Option<Color> {
                 SchemeSlot::FolHlink => 11,
                 SchemeSlot::PhClr => return None,
             };
-            Some(Color::Theme(i, 0))
+            let changes = c.mods.iter().filter_map(|change| Some((change.xml_name(), change.value()?)));
+            Some(Color::Theme(i, crate::drawing::theme_tint(changes)))
         }
         ColorBase::System { last, .. } => Some(Color::Rgb((u32::from(last.r) << 16) | (u32::from(last.g) << 8) | u32::from(last.b))),
         ColorBase::Preset { .. } => None,
@@ -193,7 +194,7 @@ fn read_points<'a>(c: &El, pts: &'a El, budget: &mut ChartReadBudget) -> Option<
 
 /// Points as an array constant. Missing points become `#N/A` (numbers) or `""` (text) so
 /// positions line up.
-fn literal<S: AsRef<str>>(points: &[Option<S>], numeric: bool) -> String {
+pub(crate) fn literal<S: AsRef<str>>(points: &[Option<S>], numeric: bool) -> String {
     let items: Vec<String> = points
         .iter()
         .map(|v| match (v.as_ref().map(AsRef::as_ref), numeric) {
@@ -556,6 +557,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         .collect();
     let series_labels = dc.series.iter().any(|s| s.data_labels == Some(true));
     let pivot = dc.pivot_source.as_deref().map(strip_book).filter(|n| !n.is_empty()).map(str::to_string);
+    let mut of_first = None;
     let series = dc
         .series
         .into_iter()
@@ -584,6 +586,24 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 .flat_map(|e| e.kids("trendline").take(16))
                 .filter(|e| e.child("trendlineType").and_then(|c| c.attr("val")).and_then(TrendlineType::from_xml).is_some());
             let values_el = sel.and_then(|e| e.child("val").or_else(|| e.child("yVal")));
+            // Excel states the colour of every slice; one with the colour it has anyway has none of its own.
+            let round = matches!(drawn, ChartKind::Pie | ChartKind::Doughnut);
+            // The first one has the colour of the first series, if that has one.
+            let of_first = *of_first.get_or_insert(color);
+            let first = if round { of_first } else { color };
+            let accent = |at: u32| u8::try_from(4 + at).ok().filter(|i| *i < 10).map(|i| Color::Theme(i, 0));
+            let automatic = |at: u32| if round && (at > 0 || first.is_none()) { accent(at) } else { first };
+            let filled = {
+                use ChartKind::*;
+                !matches!(drawn, Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Radar)
+            };
+            let points = sel
+                .into_iter()
+                .flat_map(|e| e.kids("dPt"))
+                .take(MAX_POINTS)
+                .filter_map(|point| Some((point.child_val("idx")?.parse().ok()?, point_color(point, filled)?)))
+                .filter(|(at, own)| automatic(*at) != Some(*own))
+                .collect();
             let series = Series {
                 name: s.refs.name.as_deref().map(chart_ref_from_file).or_else(|| (!s.name.is_empty()).then(|| literal_name_from_file(s.name))),
                 categories: s
@@ -605,6 +625,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 quartiles: Default::default(),
                 smooth: sel.map_or(s.smooth, |e| e.child("smooth").is_some_and(|c| c.flag("val", true))),
                 trendlines: s.trendlines.iter().map(|t| map_trendline(t, trendline_els.next())).collect(),
+                points,
                 number_format: values_el
                     .filter(|v| v.child("numRef").is_none())
                     .and_then(|v| v.path(&["numLit", "formatCode"]))
@@ -702,6 +723,7 @@ fn plotted(chart: &El) -> Plotted {
             Some("span") => SparklineEmpty::Span,
             _ => SparklineEmpty::Gap,
         },
+        ..Plotted::default()
     }
 }
 
@@ -800,6 +822,8 @@ fn group_for(k: ChartKind) -> G {
 }
 
 const MAX_CACHE: u64 = 100_000;
+/// Most points of a series with a colour of their own.
+pub(crate) const MAX_POINTS: usize = 10_000;
 
 /// The sheet and range a single-area reference or reference-valued name points to.
 fn ref_target(wb: &Workbook, sheet_idx: usize, f: &str) -> Option<(usize, RangeRef)> {
@@ -905,7 +929,7 @@ fn num_data(tag: &str, f: Option<&str>, fmt: Option<&str>, wb: &Workbook, si: us
 
 /// Splits the inside of an array constant on `,` and `;` outside double quotes; inside quotes `""` is a literal quote.
 /// Unquoted items are trimmed; quoted ones keep the text between the quotes and drop the spaces around them.
-fn split_array_items(inner: &str) -> Vec<String> {
+pub(crate) fn split_array_items(inner: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -1023,6 +1047,22 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
     Some(s)
 }
 
+/// The colour a `c:dPt` gives its point: the fill of its shape, or of its marker, or the colour of its line. A shape that is
+/// `filled` can have none.
+fn point_color(point: &El, filled: bool) -> Option<Color> {
+    if filled && point.path(&["spPr", "noFill"]).is_some() {
+        return Some(Color::Auto);
+    }
+    let paths: [&[&str]; 3] = [&["marker", "spPr", "solidFill"], &["spPr", "solidFill"], &["spPr", "ln", "solidFill"]];
+    paths.iter().find_map(|path| point.path(path).and_then(dml_color))
+}
+
+/// How many values a series has.
+fn value_count(wb: &Workbook, si: usize, values: &str) -> usize {
+    let values = values.trim();
+    if values.starts_with('{') { array_items(values).len() } else { ref_values(wb, si, values).map_or(0, |values| values.len()) }
+}
+
 /// Series `s` in group `g`, drawn as kind `own`: a line or scatter series keeps its own markers
 /// or lines within its group.
 fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: usize) -> String {
@@ -1062,6 +1102,26 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         G::Line { markers: false, .. } | G::Scatter { lines: true } | G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
         G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
         _ => {}
+    }
+    // The points come after the markers in every kind of series.
+    let count = if s.points.is_empty() { 0 } else { value_count(wb, si, &s.values) };
+    for (at, color) in s.points.iter().filter(|(at, _)| (*at as usize) < count).take(MAX_POINTS) {
+        let look = match srgb(color, &wb.theme) {
+            Some(c) => format!("<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>"),
+            None => "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>".to_string(),
+        };
+        let _ = match g {
+            G::Line { .. } | G::Scatter { .. } | G::Radar => {
+                write!(
+                    x,
+                    "<c:dPt><c:idx val=\"{at}\"/><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/>{look}</c:marker><c:bubble3D val=\"0\"/></c:dPt>"
+                )
+            }
+            G::Bar { .. } | G::Bubble => {
+                write!(x, "<c:dPt><c:idx val=\"{at}\"/><c:invertIfNegative val=\"0\"/><c:bubble3D val=\"0\"/>{look}</c:dPt>")
+            }
+            _ => write!(x, "<c:dPt><c:idx val=\"{at}\"/><c:bubble3D val=\"0\"/>{look}</c:dPt>"),
+        };
     }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.

@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
-use super::legend::{cat_label, pareto_line_color, point_color};
+use super::legend::{automatic_color, cat_label, pareto_line_color, point_color};
 use super::lines::{decimate, draw_runs, joined};
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, Prim,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, NO_FILL, Prim,
     QuartileMethod, Rgba, STOCK, Scale, SeriesData, SparklineEmpty, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
 };
 
@@ -437,6 +437,9 @@ struct Ring {
 
 /// A wedge of `ring`, split at 12 o'clock when it crosses the end of the circle.
 fn wedge(ctx: &mut Ctx, ring: &Ring, a0: f32, sweep: f32, fill: Rgba) {
+    if fill == NO_FILL {
+        return;
+    }
     let Ring { cx, cy, outer, inner, stroke } = *ring;
     // A slice that starts past 12 o'clock still has to be split against 12 o'clock, not against
     // its unwrapped start: otherwise the half after TAU is drawn from 0 over its neighbours.
@@ -486,7 +489,10 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
     let ring = Ring { cx, cy, outer: r, inner: ri, stroke: Some((WHITE, 1.5)) };
     let f = Fmt::new(&s.number_format, ctx.region);
     let tau = std::f64::consts::TAU;
-    let mut a = f64::from(chart.first_slice_angle % 360) * tau / 360.0;
+    let start = f64::from(chart.first_slice_angle % 360) * tau / 360.0;
+    // Where a slice from `a` on starts in a chart that goes the other way round.
+    let turned = |a: f64, sweep: f64| if chart.plotted.counterclockwise { 2.0 * start - a - sweep } else { a };
+    let mut a = start;
     let min_sweep = f64::from(MIN_SLICE_SWEEP);
     let mut labels = Vec::new();
     // Slices too thin to draw alone (1e-4 radians or less) are drawn together, up to a pixel of
@@ -499,7 +505,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         if let Some((a0, sweep, j, _)) = t
             && (sweep > min_sweep || sweep * f64::from(r) >= 1.0)
         {
-            wedge(ctx, &thin_ring, a0 as f32, sweep as f32, point_color(data, j));
+            wedge(ctx, &thin_ring, turned(a0, sweep) as f32, sweep as f32, point_color(data, j));
         }
     };
     for (j, v) in vals.iter().enumerate() {
@@ -518,10 +524,10 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         } else {
             draw_thin(ctx, thin.take());
             let fill = point_color(data, j);
-            wedge(ctx, &ring, a as f32, sweep as f32, fill);
+            wedge(ctx, &ring, turned(a, sweep) as f32, sweep as f32, fill);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names { cat_label(data, j).into_owned() } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
-                let mid = (a + sweep / 2.0) as f32;
+                let mid = (turned(a, sweep) + sweep / 2.0) as f32;
                 let rr = if ri > 0.0 { (r + ri) / 2.0 } else { r * 0.65 };
                 let room = sweep as f32 * rr;
                 if ctx.tw(&t, LABEL_SIZE) <= room.max(r - ri) && room >= LABEL_SIZE {
@@ -559,6 +565,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
     // so the outermost rings are the ones worth keeping.
     let band = thick.max(1.0);
     let start = (chart.first_slice_angle % 360) as f32 * TAU / 360.0;
+    let turned = |a: f32, sweep: f32| if chart.plotted.counterclockwise { 2.0 * start - a - sweep } else { a };
     // Only rings with a pixel of band are drawn, and the wedge budget is shared across them in
     // drawing order: the innermost ring (the first series) gets its slices first, and the outer
     // rings are capped instead of the series × category product growing without bound.
@@ -568,6 +575,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         .take(nser)
         .enumerate()
         .filter_map(|(si, s)| {
+            let si = if chart.plotted.first_in_front { nser - 1 - si } else { si };
             let outer = (r - (nser - 1 - si) as f32 * band).min(r);
             let inner = (r - (nser - si) as f32 * band).max(ri);
             (outer - inner >= 1.0).then_some((s, outer, inner))
@@ -594,11 +602,11 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
             if sweep > MIN_SLICE_SWEEP {
-                let fill = point_color(data, j);
-                wedge(ctx, &ring, a, sweep, fill);
+                let fill = s.point(j).unwrap_or_else(|| automatic_color(data, j));
+                wedge(ctx, &ring, turned(a, sweep), sweep, fill);
                 if chart.data_labels && n <= MAX_LABELS {
                     let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
-                    let mid = a + sweep / 2.0;
+                    let mid = turned(a, sweep) + sweep / 2.0;
                     let rr = (outer + inner) / 2.0;
                     if ctx.tw(&t, LABEL_SIZE) <= (sweep * rr).max(outer - inner) && sweep * rr >= LABEL_SIZE {
                         labels.push((cx + rr * mid.sin(), cy - rr * mid.cos(), t, on(fill)));
@@ -725,7 +733,8 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let (lo, hi) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())).unwrap_or((0.0, 0.0));
     let sc = nice_scale(lo, hi, true);
     let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
-    let ang = |j: usize| j as f32 / ncat as f32 * TAU;
+    let round = if chart.plotted.counterclockwise { -TAU } else { TAU };
+    let ang = |j: usize| j as f32 / ncat as f32 * round;
     let pt = |a: f32, rr: f32| [cx + rr * a.sin(), cy - rr * a.cos()];
     let ticks = sc.ticks();
     let spacing = r / ticks.len().saturating_sub(1).max(1) as f32;

@@ -36,6 +36,7 @@ fn file_chart_references_keep_their_scope() {
 
 fn series(name: &str, values: &str) -> Series {
     Series {
+        points: Vec::new(),
         name: Some(name.into()),
         categories: Some("Items".into()),
         values: values.into(),

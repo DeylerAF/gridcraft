@@ -19,8 +19,8 @@ use crate::ods::objects::source_kind;
 pub(super) struct Parts {
     /// Pictures by their package path: the media type and the bytes.
     pub(super) pictures: BTreeMap<String, (String, Arc<Vec<u8>>)>,
-    /// The `content.xml` of each chart object, in order: object `n` is the folder `Object n`.
-    pub(super) charts: Vec<String>,
+    /// The files of each chart object, in order: object `n` is the folder `Object n`.
+    pub(super) charts: Vec<chart::ObjectFiles>,
     /// Whether a line has an arrow head, which needs the marker the document defines.
     pub(super) markers: bool,
 }
@@ -74,7 +74,7 @@ pub(super) fn frames(ctx: &mut Ctx, sheet: &Sheet, addr: CellRef) -> String {
         out.push_str(&with_z_index(picture(ctx, image), z(ObjKind::Image, image.id)));
     }
     for chart in sheet.charts.iter().filter(|c| c.anchor.cell == addr) {
-        out.push_str(&with_z_index(chart::frame(ctx, chart), z(ObjKind::Chart, chart.id)));
+        out.push_str(&with_z_index(chart::frame(ctx, sheet, chart), z(ObjKind::Chart, chart.id)));
     }
     for drawn in sheet.shapes.iter().filter(|s| s.anchor.cell == addr) {
         let kind = if drawn.kind == ShapeKind::Equation { ObjKind::Equation } else { ObjKind::Shape };

@@ -2,10 +2,11 @@
 //! expanded and bounded by the grid and the read's budget.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use craft_xml::El;
-use gridcraft_core::{CellError, MAX_COLS, Value};
+use gridcraft_core::{MAX_COLS, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{Cell, Comment, Formula, Hyperlink, NumFmt, RichRun, RichText, StyleId, StyleTable};
 
@@ -103,11 +104,19 @@ pub(super) struct Piece {
     pub(super) copies: u32,
 }
 
-/// The pieces of a row, repeated columns included. A cell with content, a merge, a note or a link
+/// A run of empty cells of a row that no piece holds.
+pub(super) struct Empty {
+    pub(super) cols: Range<u32>,
+    /// Whether the cells state the file's own style. Those that state none take the style of the row or the column.
+    pub(super) plain: bool,
+}
+
+/// The pieces of a row, repeated columns included, and its empty cells. A cell with content, a merge, a note or a link
 /// past the last column cannot be kept: content and merges are an error, blank padding is left out.
 /// The row's text is limited before its copies are made, so a repeated cell cannot multiply it.
-pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoError> {
+pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<(Vec<Piece>, Vec<Empty>), IoError> {
     let mut out = Vec::new();
+    let mut empty: Vec<Empty> = Vec::new();
     let mut col: u32 = 0;
     let mut row_text: u64 = 0;
     for el in row.elements() {
@@ -119,6 +128,10 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         let cols_span = count(el, "table:number-columns-spanned")?;
         let rows_span = count(el, "table:number-rows-spanned")?;
         let template = read_cell(el, covered, col, cx)?;
+        if template.is_none() && col < MAX_COLS {
+            let cols = col..col.saturating_add(repeat).min(MAX_COLS);
+            empty.push(Empty { cols, plain: attr(el, "table:style-name")?.is_some() });
+        }
         let matrix = matrix_size(el)?;
         let merged = !covered && (cols_span > 1 || rows_span > 1);
         let note = if covered { None } else { annotation(el)? };
@@ -167,7 +180,7 @@ pub(super) fn row_pieces(row: &El, cx: &mut RowCx<'_>) -> Result<Vec<Piece>, IoE
         }
         col = col.saturating_add(repeat);
     }
-    Ok(out)
+    Ok((out, empty))
 }
 
 /// The text a note and a hyperlink add to the spreadsheet, in bytes.
@@ -315,7 +328,7 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
     // craft-ods has no value for an error cell: its displayed text is the error code.
     let cached = match value_type {
         _ if !has_content => Some(Value::Empty),
-        Some(ValueType::Error) => CellError::parse(text.trim()).map(Value::Error),
+        Some(ValueType::Error) => Some(Value::Error(super::errors::shown(&text))),
         // The file states a date itself, and the workbook counts it from its own first day.
         Some(ValueType::Date) => src.value().map(map_value).map(|v| v.as_f64().map_or(v, |n| Value::Number(n - cx.counts_from))),
         _ => src.value().map(map_value),
@@ -342,9 +355,8 @@ fn read_cell(el: &El, covered: bool, col: u32, cx: &mut RowCx<'_>) -> Result<Opt
     }
     let base = cx.styles.id(style_name.as_deref(), cx.wb);
     cell.style = typed_style(base, value_type, raw.as_deref(), cx.wb);
-    // A blank cell is kept only when it states a style of its own. A blank cell that states the
-    // default is dropped too: the cell store keeps no blank cell with the default style, so it
-    // cannot mask a row or column default (a limit of the model).
+    // A blank cell is a cell here only when it states a style of its own other than the default. The row's empty cells
+    // say what the rest are (see `Empty`).
     if matches!(cell.value, Value::Empty) && cell.formula.is_none() && (!own || cell.style == StyleId::DEFAULT) {
         return Ok(None);
     }

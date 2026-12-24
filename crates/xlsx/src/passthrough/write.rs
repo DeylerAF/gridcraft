@@ -521,7 +521,7 @@ pub fn native_workbook(wb: &Workbook) -> Option<Workbook> {
 /// would replace the edited data with literals. `None` means: write the chart from the model,
 /// with fresh caches. An incomplete comparison keeps the original XML.
 pub fn kept_chart<'a>(wb: &Workbook, si: usize, sheet: &'a Sheet, ch: &Chart, out: &mut KeptOut) -> Option<&'a PreservedChart> {
-    let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id)?;
+    let k = sheet.preserved.as_deref()?.charts.iter().find(|k| k.id == ch.id && !k.is_open_document())?;
     if unplaced(ch) != k.chart || !k.parts.iter().any(|q| normalize(&q.name) == normalize(&k.part)) {
         return None;
     }

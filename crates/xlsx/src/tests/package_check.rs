@@ -103,7 +103,7 @@ fn drawing_package(drawing_root: &str) -> Vec<u8> {
 }
 
 /// Every part of a package, by name, with its bytes.
-fn parts_of(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
+pub(super) fn parts_of(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a zip package");
     let names: Vec<String> = archive.file_names().map(|n| n.unwrap().into_owned()).collect();
     let mut parts = HashMap::new();
@@ -113,6 +113,14 @@ fn parts_of(bytes: &[u8]) -> HashMap<String, Vec<u8>> {
         parts.insert(name, data);
     }
     parts
+}
+
+/// The package with `data` as its part `name`.
+pub(super) fn with_part(bytes: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    let mut parts = parts_of(bytes);
+    parts.insert(name.to_string(), data.to_vec());
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(name, data)| (name.as_str(), data.as_slice())).collect();
+    make_zip(&parts)
 }
 
 /// The (name, value) pairs of one start tag's attributes.

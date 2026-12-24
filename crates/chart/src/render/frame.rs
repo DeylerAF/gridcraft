@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
 use super::legend::cat_label;
-use super::{AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE};
+use super::{
+    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, NO_FILL, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE,
+};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bx {
@@ -29,8 +31,11 @@ impl Bx {
     }
 }
 
-/// Text colour readable on `fill`.
+/// Text colour readable on `fill`; what has none is as light as the chart.
 pub(super) fn on(fill: Rgba) -> Rgba {
+    if fill == NO_FILL {
+        return DARK_TEXT;
+    }
     let l = 0.299 * fill[0] as f32 + 0.587 * fill[1] as f32 + 0.114 * fill[2] as f32;
     if l < 150.0 { WHITE } else { DARK_TEXT }
 }

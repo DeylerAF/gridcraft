@@ -693,7 +693,8 @@ fn the_time_of_a_header_is_written_as_in_the_persons_region() {
     assert!(time.ends_with("AM") || time.ends_with("PM"), "{time}");
     wb.region = gridcraft_core::region::lookup("es-ES");
     let time = hf_date_time(&wb).1;
-    assert!(time.len() == 5 && time.as_bytes()[2] == b':', "{time}");
+    // One figure or two for the hour.
+    assert!(matches!(time.split_once(':'), Some((hour, minutes)) if minutes.len() == 2 && hour.parse::<u8>().is_ok_and(|h| h < 24)), "{time}");
 }
 
 #[test]
@@ -2939,7 +2940,8 @@ fn a_pattern_prints_as_dark_as_it_is() {
     };
     let shades = [PatternType::Gray0625, PatternType::Gray125, PatternType::LightGrid, PatternType::DarkUp, PatternType::Gray75, PatternType::Solid]
         .map(shade);
-    assert_eq!(shades, [239, 223, 191, 128, 64, 0]);
+    // A light grid has a line in four of each way: seven parts in sixteen.
+    assert_eq!(shades, [239, 223, 143, 128, 64, 0]);
 }
 
 /// The number of times `needle` occurs in `hay`.

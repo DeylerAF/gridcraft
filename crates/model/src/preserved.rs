@@ -149,12 +149,21 @@ pub struct PreservedSheet {
 pub struct PreservedChart {
     /// The id of the model chart read from it.
     pub id: u32,
-    /// The chart as GridCraft read it from the kept part (id 0, default anchor).
+    /// The chart as GridCraft read it from the kept part (id 0, default anchor). That of an OpenDocument file has the
+    /// anchor it was read with, which tells whether it was resized.
     pub chart: Chart,
     /// Part name of the chart part in the source file (no leading `/`).
     pub part: String,
     /// The chart part and every part its relationships reach (style, colours, user shapes…).
     pub parts: Vec<PreservedPart>,
+}
+
+impl PreservedChart {
+    /// Whether it is a chart object of an OpenDocument file (`Object 1/content.xml`) and not a chart part of an XLSX one.
+    /// Either is only written into a file of its own kind.
+    pub fn is_open_document(&self) -> bool {
+        self.part.ends_with("/content.xml")
+    }
 }
 
 /// A picture or a shape of a sheet's drawing, as GridCraft models it.

@@ -67,7 +67,7 @@ pub(crate) fn png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
     out
 }
 
-fn at(cell: &str) -> CellRef {
+pub(super) fn at(cell: &str) -> CellRef {
     CellRef::parse(cell).expect("a cell address")
 }
 
@@ -80,11 +80,11 @@ fn put(sheet: &mut Sheet, cell: &str, value: Value) {
     sheet.cells.set(at(cell), Cell { value, formula: None, style: StyleId::DEFAULT, py: None, rich: None });
 }
 
-fn series(name: &str, categories: &str, values: &str) -> Series {
+pub(super) fn series(name: &str, categories: &str, values: &str) -> Series {
     Series { name: Some(name.into()), categories: Some(categories.into()), values: values.into(), ..Default::default() }
 }
 
-fn chart(id: u32, kind: ChartKind, cell: &str, title: Option<&str>, series: Vec<Series>) -> Chart {
+pub(super) fn chart(id: u32, kind: ChartKind, cell: &str, title: Option<&str>, series: Vec<Series>) -> Chart {
     Chart {
         id,
         kind,
@@ -123,7 +123,7 @@ fn shape(id: u32, kind: ShapeKind, cell: &str, fill: Color, text: &str) -> Shape
 }
 
 /// A sheet with a small table: regions, plan, actual and a size for each.
-fn data_sheet(name: &str) -> Sheet {
+pub(super) fn data_sheet(name: &str) -> Sheet {
     let mut s = Sheet::new(name);
     for (cell, text) in [("A1", "Region"), ("B1", "Plan"), ("C1", "Actual"), ("D1", "Size")] {
         put(&mut s, cell, Value::text(text));
@@ -246,7 +246,7 @@ pub(crate) fn shapes_fixture() -> Workbook {
     workbook(vec![s])
 }
 
-fn workbook(sheets: Vec<Sheet>) -> Workbook {
+pub(super) fn workbook(sheets: Vec<Sheet>) -> Workbook {
     let mut wb = Workbook::new();
     wb.sheets.clear();
     for s in sheets {
@@ -299,18 +299,18 @@ fn picture_workbook() -> Workbook {
 }
 
 /// The names of the entries of an ODS package.
-fn entries(bytes: &[u8]) -> Vec<String> {
+pub(super) fn entries(bytes: &[u8]) -> Vec<String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("a ZIP package");
     (0..zip.len()).filter_map(|i| zip.by_index(i).ok()?.name().ok().map(|n| n.to_string())).collect()
 }
 
 /// The `xmlns` declarations of the reader's namespaces, for a hand-made `content.xml`.
-fn namespaces() -> String {
+pub(super) fn namespaces() -> String {
     craft_odf::NAMESPACES.iter().map(|(prefix, uri)| format!(" xmlns:{prefix}=\"{uri}\"")).collect()
 }
 
 /// An ODS package whose sheet is `body` (the rows of a `table:table`) and whose parts are `parts`.
-fn package(body: &str, parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn package(body: &str, parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let content = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content{ns} office:version=\"1.3\"><office:body><office:spreadsheet>{body}</office:spreadsheet></office:body></office:document-content>",
         ns = namespaces()
@@ -448,7 +448,7 @@ fn an_object_on_the_sheet_is_placed_in_the_cell_under_its_position() {
 }
 
 /// The scratch folder of the LibreOffice tests, from `GRIDCRAFT_ODS_SCRATCH`, or `None` to skip them.
-fn scratch(name: &str) -> Option<std::path::PathBuf> {
+pub(super) fn scratch(name: &str) -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("GRIDCRAFT_ODS_SCRATCH")?).join(name);
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
@@ -535,7 +535,7 @@ fn a_chart_with_no_content_or_an_unknown_class_is_left_out_and_reported() {
         unknown = frame("Object 1"),
         garbage = frame("Object 2"),
     );
-    let unknown = b"<?xml version=\"1.0\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><office:body><office:chart><chart:chart chart:class=\"chart:stock\"/></office:chart></office:body></office:document-content>";
+    let unknown = b"<?xml version=\"1.0\"?><office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" xmlns:chart=\"urn:oasis:names:tc:opendocument:xmlns:chart:1.0\" xmlns:table=\"urn:oasis:names:tc:opendocument:xmlns:table:1.0\"><office:body><office:chart><chart:chart chart:class=\"chart:gantt\"/></office:chart></office:body></office:document-content>";
     let bytes = package(&body, &[("Object 1/content.xml", unknown.to_vec()), ("Object 2/content.xml", b"not XML at all".to_vec())]);
     let (back, report) = read_ods(&bytes).expect("a broken chart does not stop the read");
     assert!(back.sheets[0].charts.is_empty(), "no chart is read from them");
@@ -543,7 +543,7 @@ fn a_chart_with_no_content_or_an_unknown_class_is_left_out_and_reported() {
 }
 
 /// Runs LibreOffice on `input` to `ext` in `dir`, and returns the converted file's bytes.
-fn soffice_convert(dir: &std::path::Path, input: &std::path::Path, ext: &str) -> Vec<u8> {
+pub(super) fn soffice_convert(dir: &std::path::Path, input: &std::path::Path, ext: &str) -> Vec<u8> {
     let out = dir.join("out");
     let status = std::process::Command::new("soffice")
         .arg(format!("-env:UserInstallation=file://{}", dir.join("profile").display()))
@@ -567,7 +567,8 @@ fn libreoffice_reads_the_written_charts_with_their_titles_and_ranges() {
     let charts = &back.sheets[0].charts;
     let mut titles: Vec<String> = charts.iter().filter_map(|c| c.title.clone()).filter(|t| !t.is_empty()).collect();
     titles.sort();
-    let mut expected: Vec<String> = charts_fixture().sheets[0].charts.iter().filter_map(|c| c.title.clone()).collect();
+    // The chart of one series without a title of its own shows the name of the series.
+    let mut expected: Vec<String> = charts_fixture().sheets[0].charts.iter().map(|c| c.title.clone().unwrap_or("Forecast".into())).collect();
     expected.sort();
     assert_eq!(titles, expected, "LibreOffice keeps every title");
     let values = charts.iter().flat_map(|c| c.series.iter().map(|s| s.values.clone())).collect::<Vec<_>>();

@@ -9792,6 +9792,7 @@ mod choice_controls;
 mod controls;
 mod equation;
 mod json_golden;
+mod line_formats;
 mod macros;
 mod manual_mode;
 mod name_forms;

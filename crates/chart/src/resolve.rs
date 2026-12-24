@@ -2,10 +2,10 @@
 
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
-use gridcraft_model::{Chart, ChartKind, SparklineEmpty, Theme, Workbook, style::apply_tint};
+use gridcraft_model::{Chart, ChartKind, Color, SparklineEmpty, Theme, Workbook};
 use gridcraft_numfmt::{NumberFormat, format_value_in};
 
-use crate::{ChartData, Rgba, SeriesData, TrendlineData};
+use crate::{ChartData, NO_FILL, Rgba, SeriesData, TrendlineData};
 
 pub(crate) mod shown;
 
@@ -25,19 +25,12 @@ pub(crate) fn points_per_series(series: usize) -> usize {
     (MAX_TOTAL_POINTS / series.clamp(1, MAX_SERIES)).clamp(1, MAX_POINTS)
 }
 
-/// Tints used for series beyond the six theme accents: lighter, darker, lighter still…
-const CYCLE_TINTS: [f64; 6] = [0.0, 0.4, -0.25, 0.6, -0.5, 0.2];
 /// `series_color` repeats after this many colours (six accents × the tints).
-pub(crate) const PALETTE_CYCLE: usize = 6 * CYCLE_TINTS.len();
+pub(crate) const PALETTE_CYCLE: usize = Theme::SERIES_COLORS;
 
 /// Colour of the `i`-th series: theme accents 1–6, then tinted variations of them.
 pub fn series_color(theme: &Theme, i: usize) -> Rgba {
-    let accent = i % 6;
-    let cycle = (i / 6) % CYCLE_TINTS.len();
-    let base = theme.colors.get(4 + accent).copied().unwrap_or(0x156082);
-    let rgb = [(base >> 16) as u8, (base >> 8) as u8, base as u8];
-    let tint = CYCLE_TINTS.get(cycle).copied().unwrap_or(0.0);
-    let [r, g, b] = apply_tint(rgb, tint);
+    let [r, g, b] = theme.series_color(i);
     [r, g, b, 0xFF]
 }
 
@@ -633,6 +626,14 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             })
             .collect::<Vec<_>>();
         trend_left = trend_left.saturating_sub(trendlines.len());
+        let places = if chart.plotted.hidden || s.points.is_empty() { None } else { shown::Places::of(wb, sheet, &s.values) };
+        let own = |(at, color): &(u32, Color)| {
+            let at = places.as_ref().map_or(Some(*at as usize), |places| places.shown(*at))?;
+            Some((at, color.resolve(&wb.theme).map_or(NO_FILL, |[r, g, b]| [r, g, b, 0xFF])))
+        };
+        let mut points: Vec<(usize, Rgba)> = s.points.iter().take(limit).filter_map(own).collect();
+        points.sort_by_key(|(at, _)| *at);
+        points.dedup_by_key(|(at, _)| *at);
         series.push(SeriesData {
             name,
             values,
@@ -643,6 +644,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             secondary: s.secondary,
             smooth: s.smooth,
             trendlines,
+            points,
             number_format: match &s.number_format {
                 Some(code) if s.values.trim_start().starts_with('{') => code.clone(),
                 _ => ref_format(wb, sheet, &s.values),

@@ -1,5 +1,8 @@
+use gridcraft_model::Font;
+
 use super::{
-    ACCOUNTING, BorderLine, BorderStyle, Borders, COMMA, Color, Fill, Json, NumFmt, Result, Session, Style, Theme, apply_style, bad, str_param,
+    ACCOUNTING, BorderLine, BorderStyle, Borders, COMMA, Color, Fill, Json, NumFmt, Result, Session, Style, StyleId, Theme, apply_style, bad,
+    str_param,
 };
 
 /// Built-in cell styles (our own palette).
@@ -173,6 +176,25 @@ pub const CELL_STYLE_NAMES: &[&str] = &[
     "Percent",
 ];
 
+/// The built-in style `name` in a workbook whose cells are `normal` when nothing is said: "Normal" is that style, and
+/// the others have its letters, its place in the cell and its protection where they state none.
+fn over_normal(name: &str, mut style: Style, normal: &Style) -> Style {
+    let plain = Style::default();
+    if name.eq_ignore_ascii_case("Normal") {
+        return normal.clone();
+    }
+    if style.font.name == plain.font.name {
+        let Font { name, charset, family, minor, .. } = normal.font.clone();
+        style.font = Font { name, charset, family, minor, ..style.font };
+    }
+    if style.font.size == plain.font.size {
+        style.font.size = normal.font.size;
+    }
+    style.align = normal.align.clone();
+    style.protection = normal.protection;
+    style
+}
+
 pub(super) fn cell_style(s: &mut Session, p: &Json) -> Result<Json> {
     let name = str_param(p, "name").unwrap_or("Normal").to_string();
     let d = s.doc()?;
@@ -181,7 +203,7 @@ pub(super) fn cell_style(s: &mut Session, p: &Json) -> Result<Json> {
             .iter()
             .find(|(n, _)| n.eq_ignore_ascii_case(&name))
             .map(|(_, s)| s.clone())
-            .or_else(|| builtin_cell_style(&name, &d.wb.theme));
+            .or_else(|| Some(over_normal(&name, builtin_cell_style(&name, &d.wb.theme)?, d.wb.styles.get(StyleId::DEFAULT))));
     let Some(style) = style else { return Err(bad("home.cellStyle", format!("unknown cell style `{name}`"))) };
     // Number-format styles only change the number format.
     let only_fmt = matches!(name.as_str(), "Comma" | "Comma [0]" | "Currency" | "Currency [0]" | "Percent");
