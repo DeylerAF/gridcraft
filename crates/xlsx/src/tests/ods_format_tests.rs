@@ -231,3 +231,77 @@ fn a_wrap_among_the_defaults_of_the_family_wraps_no_cell() {
     let wraps = [0, 1].map(|row| back.styles.get(back.sheets[0].style_id(CellRef::new(row, 0))).align.wrap);
     assert_eq!(wraps, [false, true]);
 }
+
+#[test]
+fn an_amount_takes_the_currency_of_the_document_where_its_style_names_none() {
+    let symbol = |attrs: &str| {
+        format!(r#"<number:currency-symbol{attrs}/><number:number number:decimal-places="2" number:min-integer-digits="1" number:grouping="true"/>"#)
+    };
+    let styles = [("N1", "", ""), ("N2", r#" number:language="ja" number:country="JP""#, ""), ("N3", "", r#" number:country="GB""#), ("N4", "", r#" number:country="XX""#)]
+        .map(|(name, of_style, of_symbol)| format!(r#"<number:currency-style style:name="{name}"{of_style}>{}</number:currency-style><style:style style:name="c{name}" style:family="table-cell" style:data-style-name="{name}"/>"#, symbol(of_symbol)))
+        .concat();
+    let cells = ["cN1", "cN2", "cN3", "cN4"]
+        .map(|style| format!(r#"<table:table-cell table:style-name="{style}" office:value-type="currency" office:value="1234.5"/>"#))
+        .concat();
+    let bytes = package(&format!(r#"<table:table table:name="S"><table:table-row>{cells}</table:table-row></table:table>"#), &[]);
+    let content = String::from_utf8(parts_of(&bytes).remove("content.xml").expect("a content part")).expect("text");
+    let content = content.replacen("<office:body>", &format!("<office:automatic-styles>{styles}</office:automatic-styles><office:body>"), 1);
+    let read = |country: &str| {
+        let common = format!(
+            r#"<office:document-styles{} office:version="1.3"><office:styles><style:default-style style:family="table-cell"><style:text-properties fo:language="es"{country}/></style:default-style></office:styles></office:document-styles>"#,
+            namespaces()
+        );
+        let bytes = with_part(&with_part(&bytes, "content.xml", content.as_bytes()), "styles.xml", common.as_bytes());
+        let (wb, _) = read_ods(&bytes).expect("reads");
+        [0, 1, 2, 3].map(|col| wb.styles.get(wb.sheets[0].style_id(CellRef::new(0, col))).num_fmt.as_str().to_string())
+    };
+    assert_eq!(read(r#" fo:country="CR""#), ["[$₡]#,##0.00", "[$¥]#,##0.00", "[$£]#,##0.00", "#,##0.00"]);
+    // A document that does not say where it is from has only the ones that are named.
+    assert_eq!(read(""), ["#,##0.00", "[$¥]#,##0.00", "[$£]#,##0.00", "#,##0.00"]);
+}
+
+/// Two styles of a cell, red and green, and a sheet with `body`.
+fn coloured(body: &str) -> Vec<u8> {
+    let style = |name: &str, color: &str| {
+        format!(
+            r##"<style:style style:name="{name}" style:family="table-cell"><style:table-cell-properties fo:background-color="{color}"/></style:style>"##
+        )
+    };
+    let styles = format!("<office:automatic-styles>{}{}</office:automatic-styles>", style("red", "#ff0000"), style("green", "#00ff00"));
+    let bytes = package(&format!(r#"<table:table table:name="S">{body}</table:table>"#), &[]);
+    let content = String::from_utf8(parts_of(&bytes).remove("content.xml").expect("a content part")).expect("text");
+    with_part(&bytes, "content.xml", content.replacen("<office:body>", &format!("{styles}<office:body>"), 1).as_bytes())
+}
+
+#[test]
+fn empty_cells_up_to_the_last_described_column_are_the_row_only_where_a_sheet_ends_there() {
+    let read = |described: u32| {
+        let body = format!(
+            r#"<table:table-column table:number-columns-repeated="{described}"/><table:table-row><table:table-cell office:value-type="string"><text:p>x</text:p></table:table-cell><table:table-cell table:style-name="red" table:number-columns-repeated="{}"/></table:table-row>"#,
+            described - 1
+        );
+        let (wb, _) = read_ods(&coloured(&body)).expect("reads");
+        let sheet = &wb.sheets[0];
+        let filled = |col: u32| wb.styles.get(sheet.style_id(CellRef::new(0, col))).fill != Fill::default();
+        (filled(described - 1), filled(described.min(16_383)), sheet.cells.len())
+    };
+    assert_eq!(read(300), (true, false, 300), "a program that describes the columns in use");
+    // The sheets of older programs end there, and the ones of today.
+    for described in [256, 1024] {
+        assert_eq!(read(described), (true, true, 1), "{described}");
+    }
+    assert_eq!(read(16_384), (true, true, 1));
+}
+
+#[test]
+fn many_columns_with_styles_and_many_empty_rows_are_read_at_once() {
+    let columns: String = (0..16_384)
+        .map(|at| format!(r#"<table:table-column table:default-cell-style-name="{}"/>"#, if at % 2 == 0 { "red" } else { "green" }))
+        .collect();
+    let rows = r#"<table:table-row><table:table-cell table:number-columns-repeated="16384"/></table:table-row>"#.repeat(5_000);
+    let last = r#"<table:table-row><table:table-cell office:value-type="string"><text:p>end</text:p></table:table-cell></table:table-row>"#;
+    // Eighty million cells take a style of their column here, which is no work for each of them.
+    let (wb, report) = read_ods(&coloured(&format!("{columns}{rows}{last}"))).expect("a sheet as large as a sheet can be");
+    assert_eq!(wb.sheets[0].value(CellRef::new(5_000, 0)).display(), "end");
+    assert!(report.warnings.iter().any(|w| w.contains("blank") || w.contains("empty")), "{:?}", report.warnings);
+}

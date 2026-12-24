@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef};
 use gridcraft_formula::adjust::{Axis, Edit};
-use gridcraft_model::{Anchor, AnchorMode, PivotDataCell, PivotLookup, Sheet, Visibility};
+use gridcraft_model::{Anchor, AnchorMode, Cell, PivotDataCell, PivotLookup, Sheet, StyleId, Visibility};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -278,6 +278,32 @@ fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     }
 }
 
+/// The most empty cells that inserting stores to have the formats of the ones beside them.
+const MAX_LIKE: usize = 1_000_000;
+
+/// Gives the `count` inserted lines of cells from `at` on the formats of the cells before them, as in Excel. `within` says which cells
+/// of a line they are: the first and the last column of inserted rows, or the first and the last row of inserted columns.
+fn like_the_ones_before(cx: &mut Ctx, sheet: usize, axis: Axis, at: u32, count: u32, within: (u32, u32)) -> Result<()> {
+    let Some(before) = at.checked_sub(1) else { return Ok(()) };
+    let place = |line: u32, other: u32| if axis == Axis::Rows { CellRef::new(line, other) } else { CellRef::new(other, line) };
+    let range = RangeRef::new(place(before, within.0), place(before, within.1));
+    let formats: Vec<(CellRef, StyleId)> =
+        cx.wb.sheet(sheet).map(|sh| sh.cells.iter_range(range).map(|(c, cell)| (c, cell.style)).collect()).unwrap_or_default();
+    if formats.len().saturating_mul(count as usize) > MAX_LIKE {
+        return Ok(());
+    }
+    for (from, style) in formats {
+        for line in at..at + count {
+            let to = place(line, if axis == Axis::Rows { from.col } else { from.row });
+            if cx.wb.sheet(sheet).is_some_and(|sh| sh.inherited_style_id(to) != style) {
+                let style = cx.own_style(sheet, to, style);
+                cx.sheet_mut(sheet)?.cells.set(to, Cell { style, ..Cell::default() });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_push_off_sheet(s: &Session, sheet: usize, axis: Axis, at: u32, count: u32, limit: u32) -> Result<()> {
     if let Some(u) = s.doc()?.wb.sheet(sheet).and_then(|sh| sh.used_range()) {
         let last = if axis == Axis::Rows { u.end.row } else { u.end.col };
@@ -313,9 +339,10 @@ fn insert_lines(s: &mut Session, p: &Json, axis: Axis) -> Result<Json> {
                 }
             }
             shift_sheet_features(sh, axis, at, count, true);
-            // New lines take the format of the line before (Excel's "Format Same As Above").
+            // New lines take the format of the line before (Excel's "Format Same As Above"), and those of its cells.
             inherit_line_format(sh, axis, at, count);
         }
+        like_the_ones_before(cx, sheet, axis, at, count, (0, if axis == Axis::Rows { MAX_COLS } else { MAX_ROWS } - 1))?;
         rewrite(cx, &name, &Edit::Insert { axis, at, count })?;
         cx.structural = true;
         Ok(Json::Null)
@@ -599,6 +626,11 @@ fn insert_cells(s: &mut Session, p: &Json) -> Result<Json> {
             sh.cells.shift_rows_in_cols(r.start.col, r.end.col, r.start.row, r.height() as i64);
         }
         shift_cell_features(sh, &e);
+        if right {
+            like_the_ones_before(cx, sheet, Axis::Cols, r.start.col, r.width(), (r.start.row, r.end.row))?;
+        } else {
+            like_the_ones_before(cx, sheet, Axis::Rows, r.start.row, r.height(), (r.start.col, r.end.col))?;
+        }
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         rewrite(cx, &name, &e)?;
         cx.structural = true;

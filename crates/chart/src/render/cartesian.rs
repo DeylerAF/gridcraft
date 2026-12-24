@@ -559,6 +559,7 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
                         _ => None,
                     }
                 })
+                .filter(|(_, _, color)| *color != NO_FILL)
                 .take(MAX_MARKERS)
                 .collect();
             bubbles.sort_by(|a, b| b.1.total_cmp(&a.1));

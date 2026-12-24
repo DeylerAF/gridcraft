@@ -157,11 +157,11 @@ impl Runs {
 pub(super) struct Columns {
     /// The columns with a default cell style other than the file's own, neighbours of one style as one run.
     styled: Vec<(Range<u32>, StyleId)>,
-    /// By column, in how many more rows it gives its style than the column before it.
+    /// By column, in how many more rows its empty cells take its style than those of the column before it.
     given: BTreeMap<u32, i64>,
-    /// The empty cells that take the style of their column.
+    /// The empty cells that take the style of their column, where it has one.
     inherited: Runs,
-    /// The empty cells that are plain in a column with a style.
+    /// The empty cells that are plain in a column that may have a style.
     cleared: Runs,
 }
 
@@ -177,25 +177,24 @@ impl Columns {
         }
     }
 
-    /// The parts of `cols` in columns with a style, each with that style.
-    pub(super) fn parts(&self, cols: &Range<u32>) -> Vec<(Range<u32>, StyleId)> {
-        let from = self.styled.partition_point(|(run, _)| run.end <= cols.start);
-        let over = self.styled[from..].iter().take_while(|(run, _)| run.start < cols.end);
-        over.map(|(run, style)| (run.start.max(cols.start)..run.end.min(cols.end), *style)).collect()
+    /// The empty cells of `rows` and `cols`, which state no style, or state the file's own when `plain`. A file may have as
+    /// many of these runs as rows and as many styles as columns, so a run is one entry however many styles it goes over.
+    pub(super) fn empty(&mut self, rows: &Range<u32>, cols: &Range<u32>, plain: bool, budget: &mut Budget) {
+        if self.styled.is_empty() {
+            return;
+        }
+        if plain {
+            self.cleared.add(rows.clone(), cols.clone(), budget);
+        } else {
+            *self.given.entry(cols.start).or_default() += rows.len() as i64;
+            *self.given.entry(cols.end).or_default() -= rows.len() as i64;
+            self.inherited.add(rows.clone(), cols.clone(), budget);
+        }
     }
 
-    /// The empty cells of `rows` and `cols`, which state no style, or state the file's own when `plain`.
-    pub(super) fn empty(&mut self, rows: &Range<u32>, cols: &Range<u32>, plain: bool, budget: &mut Budget) {
-        for (part, _) in self.parts(cols) {
-            budget.placements = budget.placements.saturating_add(1);
-            if plain {
-                self.cleared.add(rows.clone(), part, budget);
-            } else {
-                *self.given.entry(part.start).or_default() += rows.len() as i64;
-                *self.given.entry(part.end).or_default() -= rows.len() as i64;
-                self.inherited.add(rows.clone(), part, budget);
-            }
-        }
+    /// Puts the style of their column in the empty cells of `rows` and `cols` that have one.
+    pub(super) fn place(&self, sheet: &mut Sheet, rows: &Range<u32>, cols: &Range<u32>, budget: &mut Budget) {
+        fill_parts(sheet, rows, cols, &self.styled, budget);
     }
 
     /// Gives the columns of `sheet` and its empty cells their styles, once its rows are read: the file describes the
@@ -220,27 +219,40 @@ impl Columns {
                 _ => {}
             }
         }
-        for (cols, style) in kept.iter().flat_map(|cols| self.parts(cols)) {
-            for col in cols {
-                let Some(line) = sheet.cols.get_mut(&col) else {
-                    store(&mut sheet.cols, col..col + 1, &LineInfo { style: Some(style), ..LineInfo::default() }, budget, counts);
-                    continue;
-                };
-                line.style = Some(style);
-            }
-        }
-        for (rows, cols) in &self.inherited.list {
-            let style = self.parts(cols).first().map_or(StyleId::DEFAULT, |(_, style)| *style);
-            for part in without(cols, &kept) {
-                fill(sheet, rows, &part, style, budget);
-            }
-        }
-        for (rows, cols) in &self.cleared.list {
+        // The columns that keep their style, whose plain cells are to be stored, and the ones that leave it to their cells.
+        let (mut plain, mut own) = (Vec::new(), Vec::new());
+        for (cols, style) in &self.styled {
             for part in within(cols, &kept) {
-                let plain = styles.plain();
-                fill(sheet, rows, &part, plain, budget);
+                for col in part.clone() {
+                    let Some(line) = sheet.cols.get_mut(&col) else {
+                        store(&mut sheet.cols, col..col + 1, &LineInfo { style: Some(*style), ..LineInfo::default() }, budget, counts);
+                        continue;
+                    };
+                    line.style = Some(*style);
+                }
+                plain.push((part, styles.plain()));
+            }
+            own.extend(without(cols, &kept).into_iter().map(|part| (part, *style)));
+        }
+        for (runs, parts) in [(&self.inherited.list, &own), (&self.cleared.list, &plain)] {
+            for (rows, cols) in runs {
+                fill_parts(sheet, rows, cols, parts, budget);
             }
         }
+    }
+}
+
+/// Puts an empty cell in each place of `rows` and `cols` in one of `parts`, columns in order with the style they give. Past
+/// the read's limit of empty cells nothing is placed, and the parts are not looked at one by one.
+fn fill_parts(sheet: &mut Sheet, rows: &Range<u32>, cols: &Range<u32>, parts: &[(Range<u32>, StyleId)], budget: &mut Budget) {
+    let from = parts.partition_point(|(part, _)| part.end <= cols.start);
+    for (part, style) in parts[from..].iter().take_while(|(part, _)| part.start < cols.end) {
+        let part = part.start.max(cols.start)..part.end.min(cols.end);
+        if budget.blank_styled >= MAX_BLANK_STYLED {
+            budget.blank_dropped += rows.len() as u64 * u64::from(cols.end - part.start);
+            return;
+        }
+        fill(sheet, rows, &part, *style, budget);
     }
 }
 

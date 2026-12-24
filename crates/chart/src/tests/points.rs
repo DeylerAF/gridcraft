@@ -116,6 +116,11 @@ fn a_point_without_a_fill_is_not_drawn() {
     let all = fills(&drawn(&wb, &bars)).len();
     bars.series[0].points = vec![(0, Color::Auto), (1, Color::Auto)];
     assert_eq!(fills(&drawn(&wb, &bars)).len(), all - 2);
+    let mut bubbles = plain(ChartKind::Bubble, vec![Series { bubble_sizes: Some("C1:C4".into()), ..series('B') }]);
+    let circles = |chart: &Chart| drawn(&wb, chart).iter().filter(|prim| matches!(prim, Prim::Circle { .. })).count();
+    let all = circles(&bubbles);
+    bubbles.series[0].points = vec![(1, Color::Auto)];
+    assert_eq!(circles(&bubbles), all - 1);
     // What it says is still there, in letters that are read on the chart.
     bars.data_labels = true;
     bars.kind = ChartKind::ColumnStacked;

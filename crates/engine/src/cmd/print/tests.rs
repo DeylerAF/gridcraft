@@ -2862,6 +2862,50 @@ fn a_turned_text_stands_where_the_alignments_say() {
 }
 
 #[test]
+fn a_turned_text_that_follows_its_value_is_at_the_side_it_leans_from() {
+    let from = |input: &str, turn: i32| {
+        let shown = cell_texts(input, &[("home.formatCells", json!({"range": "A1", "style": {"align": {"rotation": turn}}}))]);
+        shown[0].2
+    };
+    // Up to the right it starts at the left; down to the right, and straight up, it ends at the right.
+    assert!(from("Total", 45) < 20.0 && from("Total", -90) < 20.0);
+    assert!(from("Total", 90) > 170.0 && from("Total", -45) > 140.0, "{} {}", from("Total", 90), from("Total", -45));
+    // A number is at the right however it is turned.
+    assert!(from("12345", 45) > 140.0);
+}
+
+#[test]
+fn the_room_beside_a_text_is_the_one_of_the_side_it_is_on() {
+    // Half an inch at the left, and an inch at the right.
+    let from = |input: &str| {
+        let padding = json!({"range": "A1", "style": {"align": {"padding": [3600, 7200, null, null]}}});
+        cell_texts(input, &[("home.formatCells", padding)])[0].2
+    };
+    let plain = |input: &str| cell_texts(input, &[])[0].2;
+    assert!((from("text") - 48.0).abs() < 1.0, "{}", from("text"));
+    assert!((plain("12") - from("12") - 94.0).abs() < 1.0, "a number is at the right: {} {}", plain("12"), from("12"));
+}
+
+#[test]
+fn a_cell_that_spreads_its_text_has_a_line_at_its_top_and_one_at_its_bottom() {
+    let lines = |input: &str, v: &str| {
+        let shown = cell_texts(
+            input,
+            &[("home.formatCells", json!({"range": "A1", "style": {"align": {"v": v}}})), ("home.columnWidth", json!({"cols": "A:A", "width": 60}))],
+        );
+        shown.into_iter().map(|(_, _, _, y)| y).collect::<Vec<_>>()
+    };
+    for v in ["Justify", "Distributed"] {
+        let shown = lines("three lines of text", v);
+        let [first, second, third] = shown[..] else { panic!("{v}: {shown:?}") };
+        assert!(first < 18.0 && third > 85.0 && ((second - first) - (third - second)).abs() < 0.1, "{v}: {shown:?}");
+    }
+    // One line is at the top of a justified cell, and in the middle of a distributed one.
+    let (top, middle) = (lines("one", "Justify")[0], lines("one", "Distributed")[0]);
+    assert!(top < 18.0 && (45.0..60.0).contains(&middle), "{top} {middle}");
+}
+
+#[test]
 fn a_slanted_heading_is_not_cut_at_the_side_of_its_column() {
     let mut s = s();
     s.execute("range.setValues", json!({"range": "A1", "values": [["A long heading", "Another", "Third"]]})).unwrap();

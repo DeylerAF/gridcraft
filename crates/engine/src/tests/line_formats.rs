@@ -104,6 +104,71 @@ fn a_sheet_with_a_format_as_a_whole_keeps_it_in_its_rows() {
 }
 
 #[test]
+fn a_format_of_nearly_every_row_or_column_leaves_the_others_alone() {
+    let stored = |s: &Session| s.doc().unwrap().wb.active().unwrap().cells.len();
+    let mut s = s();
+    yellow_column(&mut s);
+    run(&mut s, "home.fillColor", json!({"range": "D:F", "color": "FFFF00"}));
+    run(&mut s, "home.italic", json!({"range": "4:4"}));
+    run(&mut s, "cell.set", json!({"cell": "C1", "input": "Title"}));
+    // Every row but the first two: four million cells of the columns with a fill cross them.
+    run(&mut s, "home.bold", json!({"range": "3:1048576"}));
+    let cells = ["A1", "B1", "C1", "D2", "A3", "B3", "XFD9", "F1048576", "A4", "B4"];
+    let shown = ["", "y", "", "y", "b", "yb", "b", "yb", "bi", "ybi"];
+    assert_eq!(looks(&s, cells), shown);
+    assert!(stored(&s) < 50, "{} cells", stored(&s));
+    assert_eq!(looks(&reopened(&s), cells), shown);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(looks(&s, ["B2", "B3", "A4"]), ["y", "y", "i"]);
+
+    // Every column but the first, over many rows with a format.
+    let mut s = crate::tests::s();
+    run(&mut s, "home.italic", json!({"range": "1:300"}));
+    run(&mut s, "home.bold", json!({"range": "B:XFD"}));
+    let cells = ["A1", "B1", "XFD300", "A301", "B301"];
+    assert_eq!(looks(&s, cells), ["i", "bi", "bi", "", "b"]);
+    assert_eq!((stored(&s), looks(&reopened(&s), cells)), (300, looks(&s, cells)));
+    // And without it again.
+    run(&mut s, "edit.clearFormats", json!({"range": "B:XFD"}));
+    assert_eq!(looks(&s, cells), ["i", "", "", "", ""]);
+    run(&mut s, "home.fillColor", json!({"range": "A:B", "color": "FFFF00"}));
+    run(&mut s, "edit.clearFormats", json!({"range": "2:1048576"}));
+    assert_eq!(looks(&s, ["A1", "B1", "A2", "B2", "B1048576"]), ["yi", "y", "", "", ""]);
+}
+
+#[test]
+fn a_format_of_the_last_column_is_not_the_one_of_the_rows() {
+    let mut s = s();
+    run(&mut s, "home.bold", json!({"range": "XFD:XFD"}));
+    run(&mut s, "home.italic", json!({"range": "1:20"}));
+    assert_eq!(looks(&s, ["A1", "XFD1", "XFD20", "XFD21"]), ["i", "bi", "bi", "b"]);
+    assert_eq!(s.doc().unwrap().wb.active().unwrap().cells.len(), 20);
+}
+
+#[test]
+fn inserted_cells_look_like_the_ones_before_them() {
+    let mut s = s();
+    yellow_column(&mut s);
+    run(&mut s, "home.bold", json!({"range": "C2:D3"}));
+    run(&mut s, "cell.set", json!({"cell": "C3", "input": "Text"}));
+    run(&mut s, "home.italic", json!({"range": "3:3"}));
+    run(&mut s, "home.insertRows", json!({"rows": "4:5"}));
+    let cells = ["A4", "B4", "C4", "D5", "E5", "C6"];
+    assert_eq!(looks(&s, cells), ["i", "yi", "bi", "bi", "i", ""]);
+    assert!(s.doc().unwrap().wb.active().unwrap().value(CellRef::parse("C4").unwrap()).is_empty(), "their formats, not what they say");
+    run(&mut s, "home.insertColumns", json!({"cols": "E:E"}));
+    assert_eq!(looks(&s, ["E1", "E2", "E3", "E4"]), ["", "b", "bi", "bi"]);
+    // Nothing is before the first row, and a part of a row takes the formats of the part before it.
+    run(&mut s, "home.insertRows", json!({"rows": "1:1"}));
+    assert_eq!(looks(&s, ["A1", "C1", "C3"]), ["", "", "b"]);
+    run(&mut s, "home.insertCells", json!({"range": "C5:C6", "shift": "down"}));
+    assert_eq!(looks(&s, ["C5", "C6", "C7", "D6"]), ["bi", "bi", "bi", "bi"]);
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "home.insertCells", json!({"range": "F3", "shift": "right"}));
+    assert_eq!(looks(&s, ["F3", "G3"]), ["b", ""]);
+}
+
+#[test]
 fn clearing_formats_reaches_the_ones_of_rows_and_columns() {
     let filled = || {
         let mut s = s();

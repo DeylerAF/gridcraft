@@ -1047,11 +1047,12 @@ fn multi_level_cat(f: &str, values: &str, wb: &Workbook, si: usize) -> Option<St
     Some(s)
 }
 
-/// The colour a `c:dPt` gives its point: the fill of its shape, or of its marker, or the colour of its line. A shape that is
-/// `filled` can have none.
+/// The colour a `c:dPt` gives its point: the fill of its shape, or none, when the point is `filled`, and that of its marker or
+/// of its line when it is one of a line.
 fn point_color(point: &El, filled: bool) -> Option<Color> {
-    if filled && point.path(&["spPr", "noFill"]).is_some() {
-        return Some(Color::Auto);
+    if filled {
+        let none = point.path(&["spPr", "noFill"]).map(|_| Color::Auto);
+        return none.or_else(|| point.path(&["spPr", "solidFill"]).and_then(dml_color));
     }
     let paths: [&[&str]; 3] = [&["marker", "spPr", "solidFill"], &["spPr", "solidFill"], &["spPr", "ln", "solidFill"]];
     paths.iter().find_map(|path| point.path(path).and_then(dml_color))
@@ -1111,11 +1112,19 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
             None => "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>".to_string(),
         };
         let _ = match g {
-            G::Line { .. } | G::Scatter { .. } | G::Radar => {
+            // Where the series has no marks, the colour is the one of the line that leads to the point.
+            G::Line { markers: false, .. } | G::Scatter { lines: true } => {
+                let fill = srgb(color, &wb.theme).map_or_else(|| "<a:noFill/>".to_string(), |c| format!("<a:solidFill>{c}</a:solidFill>"));
                 write!(
                     x,
-                    "<c:dPt><c:idx val=\"{at}\"/><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/>{look}</c:marker><c:bubble3D val=\"0\"/></c:dPt>"
+                    "<c:dPt><c:idx val=\"{at}\"/><c:marker><c:symbol val=\"none\"/></c:marker><c:bubble3D val=\"0\"/><c:spPr><a:ln w=\"28575\" cap=\"rnd\">{fill}<a:round/></a:ln></c:spPr></c:dPt>"
                 )
+            }
+            // A mark has the shape and the size of those of its series.
+            G::Line { .. } | G::Scatter { .. } | G::Radar => {
+                let shape =
+                    if g == (G::Scatter { lines: false }) && s.color.is_some() { "<c:symbol val=\"circle\"/><c:size val=\"5\"/>" } else { "" };
+                write!(x, "<c:dPt><c:idx val=\"{at}\"/><c:marker>{shape}{look}</c:marker><c:bubble3D val=\"0\"/></c:dPt>")
             }
             G::Bar { .. } | G::Bubble => {
                 write!(x, "<c:dPt><c:idx val=\"{at}\"/><c:invertIfNegative val=\"0\"/><c:bubble3D val=\"0\"/>{look}</c:dPt>")

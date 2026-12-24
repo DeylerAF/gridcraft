@@ -907,7 +907,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     // Fast path: rows of default-size, unwrapped content keep the default height.
     let plain = sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).all(|(_, cell)| {
         let st = wb.styles.get(cell.style);
-        st.font.size <= base && !st.align.wrap && cell.rich.is_none()
+        st.font.size <= base && !st.align.wraps() && cell.rich.is_none() && st.align.rotation == 0
     });
     if plain {
         if sh.rows.get(&row).is_some_and(|i| i.size.is_some())
@@ -949,9 +949,20 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         // already fits a bigger font (21pt rows for 16pt text) would otherwise scale it twice.
         let line = (size * 1.8).round().max(gridcraft_model::DEFAULT_ROW_HEIGHT * size / gridcraft_model::DEFAULT_FONT_SIZE);
         let mut lines = 1.0f32;
+        // A turned text needs a row as high as the box around it.
+        if st.align.rotation != 0 && !st.align.wraps() && (!cell.value.is_empty() || cell.formula.is_some()) {
+            let text = crate::display::cell_text(wb, sh, at);
+            let approx = |piece: &str, font: &gridcraft_model::Font| crate::cmd::format::approx_text_width(piece, font.size, font.bold);
+            let long = runs.as_deref().map_or_else(|| approx(&text, &st.font), |runs| rich_width::width(runs, 0, &text, approx));
+            let high = size * 96.0 / 72.0 * 1.22;
+            let (sin, cos) = f32::from(st.align.rotation).to_radians().sin_cos();
+            let box_height = if st.align.rotation == 255 { text.chars().count() as f32 * high } else { long * sin.abs() + high * cos.abs() };
+            need = need.max((box_height + 5.0).ceil().min(546.0));
+            continue;
+        }
         if !cell.value.is_empty() || cell.formula.is_some() {
             // Each explicit line break starts a new line, and the column width can fold it further.
-            if st.align.wrap && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
+            if st.align.wraps() && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
                 let text = crate::display::cell_text(wb, sh, at);
                 let w = (sh.col_width(c).max(1.0) - 6.0).max(1.0);
                 let approx = |w: &str, font: &gridcraft_model::Font| crate::cmd::format::approx_text_width(w, font.size, font.bold);

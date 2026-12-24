@@ -760,6 +760,32 @@ impl Alignment {
         p.iter().all(Option::is_none)
     }
 
+    /// Whether a text goes on in another line where its cell ends: when the cell says so, and by itself in one that spreads
+    /// its text over its width or its height.
+    pub fn wraps(&self) -> bool {
+        self.wrap || matches!(self.h, HAlign::Justify | HAlign::Distributed) || matches!(self.v, VAlign::Justify | VAlign::Distributed)
+    }
+
+    /// The room above the first of `lines` lines and what is added between two of them, when `spare` is the height of a cell
+    /// they leave free: a cell that spreads its text puts the first line at its top and the last at its bottom, and has a
+    /// single line at the top (justified) or in the middle (distributed).
+    pub fn spread(&self, lines: usize, spare: f32) -> (f32, f32) {
+        match self.v {
+            VAlign::Top => (0.0, 0.0),
+            VAlign::Bottom => (spare, 0.0),
+            VAlign::Center => (spare / 2.0, 0.0),
+            VAlign::Justify | VAlign::Distributed if lines > 1 => (0.0, spare.max(0.0) / (lines - 1) as f32),
+            VAlign::Justify => (0.0, 0.0),
+            VAlign::Distributed => (spare / 2.0, 0.0),
+        }
+    }
+
+    /// The side of a turned text whose alignment follows its value: the one its end is at when it goes down to the right,
+    /// or straight up, and the one it starts at otherwise.
+    pub fn turned_side(&self) -> HAlign {
+        if matches!(self.rotation, 90 | -89..=-1) { HAlign::Right } else { HAlign::Left }
+    }
+
     /// The room the file asks for at the left of the text, or at its right, beyond the `own` one a program leaves there
     /// by itself; both in pixels.
     pub fn more_room(&self, at_right: bool, own: f32) -> f32 {

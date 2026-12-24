@@ -500,8 +500,9 @@ impl<'a> Reader<'a> {
             };
             row_pieces(el, &mut cx)?
         };
-        // Empty cells of one style up to the last column are the style of the row.
-        let described = if state.col < 256 { MAX_COLS } else { state.col.min(MAX_COLS) };
+        // Empty cells of one style up to the last column are the style of the row: the last one of today's sheets, or of
+        // those of the programs that had fewer, whose files describe that many.
+        let described = if matches!(state.col, 256 | 1024) { state.col } else { MAX_COLS };
         let whole = |run: &Piece| run.col.saturating_add(run.copies) >= described && run.copies > described / 2 && run.validation.is_none();
         let from_run = row_default.is_none() && pieces.last().is_some_and(|run| whole(run) && run.cell.as_ref().is_some_and(is_blank));
         if from_run {
@@ -514,9 +515,8 @@ impl<'a> Reader<'a> {
                 None => state.col_styles.empty(&(first..last), &cols, plain || row_default.is_some(), &mut self.budget),
                 // The row has a style that these cells do not have.
                 Some(_) if plain || from_run => {
-                    let own = if plain { Vec::new() } else { state.col_styles.parts(&cols) };
-                    for (part, style) in own {
-                        lines::fill(&mut state.sheet, &(first..last), &part, style, &mut self.budget);
+                    if !plain {
+                        state.col_styles.place(&mut state.sheet, &(first..last), &cols, &mut self.budget);
                     }
                     let plain = self.wb.styles.plain();
                     lines::fill(&mut state.sheet, &(first..last), &cols, plain, &mut self.budget);

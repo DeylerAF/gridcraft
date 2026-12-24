@@ -119,19 +119,21 @@ impl<'a> Local<'a> {
         let mut out = Local { left: MAX_LOCAL.into(), ..Local::default() };
         let mut room = MAX_LOCAL;
         for row in chart.children("table:table").flat_map(|table| table.find_all("table:table-row")) {
+            let copies = row.attr_u32("table:number-rows-repeated").unwrap_or(1).max(1) as usize;
             let mut cells = Vec::new();
             for cell in row.children("table:table-cell") {
                 let repeat = cell.attr_u32("table:number-columns-repeated").unwrap_or(1) as usize;
-                if repeat > room {
-                    return out;
-                }
-                room -= repeat;
+                let Some(rest) = repeat.checked_mul(copies).and_then(|cells| room.checked_sub(cells)) else { return out };
+                room = rest;
                 if let Some(from) = cell.child("draw:g").and_then(|g| g.child("svg:desc")) {
                     out.filled.entry(from.text().trim().to_string()).or_insert((out.rows.len(), cells.len()));
                 }
                 cells.extend(std::iter::repeat_n(cell, repeat));
             }
-            out.rows.push(cells);
+            // (a row takes room even when it has no cells)
+            let Some(rest) = room.checked_sub(copies) else { return out };
+            room = rest;
+            out.rows.extend(std::iter::repeat_n(cells, copies));
         }
         out
     }

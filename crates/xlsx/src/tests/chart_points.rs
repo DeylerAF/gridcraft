@@ -36,8 +36,10 @@ fn the_colour_of_one_point_is_kept_in_every_kind_of_chart() {
         ChartKind::BarStacked,
         ChartKind::Pie,
         ChartKind::Doughnut,
+        ChartKind::Line,
         ChartKind::LineMarkers,
         ChartKind::Scatter,
+        ChartKind::ScatterLines,
         ChartKind::Radar,
         ChartKind::Area,
         ChartKind::Bubble,
@@ -48,6 +50,35 @@ fn the_colour_of_one_point_is_kept_in_every_kind_of_chart() {
     for (kind, points) in kinds.iter().zip(points(&bytes)) {
         assert_eq!(points, [(0, red), (2, Color::rgb(1, 2, 3))], "{kind:?}");
     }
+}
+
+#[test]
+fn a_point_of_a_line_has_a_mark_only_where_its_series_has_them() {
+    let point = |kind: ChartKind| {
+        let line = Chart { series: vec![Series { points: vec![(1, Color::rgb(1, 2, 3))], ..one(kind).series.remove(0) }], ..one(kind) };
+        let part = part(&write_xlsx(&book(vec![line])).expect("written"));
+        let (_, point) = part.split_once("<c:dPt>").expect("a point");
+        point.split("</c:dPt>").next().unwrap_or_default().to_string()
+    };
+    for kind in [ChartKind::Line, ChartKind::ScatterLines] {
+        let point = point(kind);
+        assert!(
+            point.contains("<c:symbol val=\"none\"/>")
+                && point.contains("<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill><a:srgbClr val=\"010203\"/>"),
+            "{point}"
+        );
+    }
+    let mark = point(ChartKind::LineMarkers);
+    assert!(mark.contains("<c:marker><c:spPr><a:solidFill><a:srgbClr val=\"010203\"/>") && !mark.contains("<a:ln"), "{mark}");
+}
+
+#[test]
+fn the_outline_of_a_column_is_not_its_colour() {
+    let bytes = write_xlsx(&book(vec![one(ChartKind::ColumnClustered)])).expect("written");
+    let outline = "<c:dPt><c:idx val=\"1\"/><c:spPr><a:ln><a:solidFill><a:srgbClr val=\"FF0000\"/></a:solidFill></a:ln></c:spPr></c:dPt>";
+    let chart = part(&bytes).replacen("<c:invertIfNegative val=\"0\"/>", &format!("<c:invertIfNegative val=\"0\"/>{outline}"), 1);
+    assert!(chart.contains(outline));
+    assert!(points(&with_part(&bytes, "xl/charts/chart1.xml", chart.as_bytes()))[0].is_empty());
 }
 
 #[test]

@@ -118,7 +118,7 @@ struct Fields<'a> {
     src: &'a Sheet,
     src_range: RangeRef,
     /// The names the report shows of values whose file gives them none, by their column.
-    own_names: HashMap<String, String>,
+    own_names: HashMap<String, Vec<String>>,
 }
 
 impl Fields<'_> {
@@ -279,9 +279,13 @@ impl Fields<'_> {
         )
     }
 
-    /// The name the report shows of a value that has none of its own.
+    /// The name the report shows of a value that has none of its own. Where several values are about one column, their names
+    /// are in the order of the values, in whatever language they are.
     fn own_name(&self, v: &PivotValue) -> Option<&str> {
-        self.own_names.get(&v.source_col).filter(|_| unnamed(v)).map(String::as_str)
+        let names = self.own_names.get(&v.source_col).filter(|_| unnamed(v))?;
+        let alike: Vec<&PivotValue> = self.pt.values.iter().filter(|other| unnamed(other) && other.source_col == v.source_col).collect();
+        let at = alike.iter().position(|other| std::ptr::eq(*other, v))?;
+        names.get(at).filter(|_| alike.len() == 1 || alike.len() == names.len()).map(String::as_str)
     }
 }
 
@@ -303,14 +307,17 @@ fn unnamed(v: &PivotValue) -> bool {
 /// The names LibreOffice itself gave the values of a report («Sum - Sales»), by the column each one is about. The reader
 /// knows such a value by the name our own reports give it («Sum of Sales»), and it is to go back without any, or
 /// LibreOffice shows it under the other name.
-fn own_names(sheet: &Sheet, pt: &PivotTable) -> HashMap<String, String> {
+fn own_names(sheet: &Sheet, pt: &PivotTable) -> HashMap<String, Vec<String>> {
     let Some(area) = pt.last_range.filter(|_| pt.values.iter().any(unnamed)) else { return HashMap::new() };
     let columns: HashSet<&str> = pt.values.iter().map(|v| v.source_col.as_str()).collect();
-    let mut found = HashMap::new();
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
     for (_, cell) in sheet.cells.iter_range(area) {
         let Value::Text(text) = &cell.value else { continue };
         if let Some((_, column)) = text.split_once(" - ").filter(|(_, column)| columns.contains(column)) {
-            found.entry(column.to_string()).or_insert_with(|| text.to_string());
+            let names = found.entry(column.to_string()).or_default();
+            if names.len() <= pt.values.len() && !names.iter().any(|name| **name == **text) {
+                names.push(text.to_string());
+            }
         }
     }
     found

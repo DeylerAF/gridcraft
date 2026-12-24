@@ -354,6 +354,21 @@ fn a_colour_every_chart_gives_is_no_colour_of_its_own() {
 }
 
 #[test]
+fn rows_of_the_table_of_a_chart_can_be_repeated() {
+    let cell = |value: u32| format!("<table:table-cell office:value-type=\"float\" office:value=\"{value}\"/>");
+    let body = format!(
+        "<chart:plot-area><chart:axis chart:dimension=\"x\"/><chart:axis chart:dimension=\"y\"/>\
+         <chart:series chart:values-cell-range-address=\"local-table.$B$2:.$B$5\" chart:class=\"chart:bar\"/></chart:plot-area>\
+         <table:table table:name=\"local-table\"><table:table-row/><table:table-row table:number-rows-repeated=\"3\"><table:table-cell/>{}</table:table-row>\
+         <table:table-row><table:table-cell/>{}</table:table-row></table:table>",
+        cell(1),
+        cell(7)
+    );
+    let wb = read(&file_with(object("bar", "", &body), &[]));
+    assert_eq!(wb.sheets[0].charts[0].series[0].values, "{1,1,1,7}");
+}
+
+#[test]
 fn a_table_that_is_too_large_or_names_too_much_is_not_followed() {
     // A row says it is repeated for ever, and a series refers to more cells than the table has.
     let body = "<chart:plot-area><chart:axis chart:dimension=\"x\"/><chart:axis chart:dimension=\"y\"/>\

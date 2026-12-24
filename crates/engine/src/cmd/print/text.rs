@@ -464,7 +464,11 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let mut size = full_size;
     let font = b.fonts.font(&st.font.name, st.font.bold, st.font.italic);
     let pad = PAD_PX * b.k;
-    let indent = (st.align.indent as f32 * 9.0 + st.align.more_room(st.align.h == HAlign::Right, PAD_PX)) * b.k;
+    let reading = text_direction(st.align.reading_order.unwrap_or_default());
+    let reading = if let Value::Text(text) = &v { reading.resolve(text) } else { TextDirection::LeftToRight };
+    // The side of the page, where a sheet from right to left is turned round.
+    let at_right = (text_align(st.align.h, &v, reading, sh.right_to_left) == HAlign::Right) != sh.right_to_left;
+    let indent = (st.align.indent as f32 * 9.0 + st.align.more_room(at_right, PAD_PX)) * b.k;
     let avail = (w - 2.0 * pad - indent).max(0.0);
     let upright_avail = (h - 2.0 * pad).max(0.0);
     let code = st.num_fmt.as_str();
@@ -474,7 +478,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         color = rgb_of(st.font.color, wb).unwrap_or(color);
     }
     let is_num = matches!(v, Value::Number(_));
-    let wrap = st.align.wrap && crate::display::cell_can_wrap(wb, sh, c, &v);
+    let wrap = st.align.wraps() && crate::display::cell_can_wrap(wb, sh, c, &v);
     let rot = st.align.rotation;
     let upright_number = upright_number_extent(&st.align, is_num, sh.show_formulas, upright_avail);
     let fit_width = upright_number.unwrap_or(avail);
@@ -496,7 +500,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         text = text.repeat(((avail / tw.max(0.1)) as usize).clamp(1, MAX_REPEATS));
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
-    if st.align.shrink && !st.align.wrap && !repeats && tw > fit_width && tw > 0.0 {
+    if st.align.shrink && !st.align.wraps() && !repeats && tw > fit_width && tw > 0.0 {
         size = (size * fit_width / tw).max(1.0);
         tw = gridcraft_pdf::text_width_with_direction(font, size, &text, direction);
     }
@@ -523,8 +527,11 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     if let Some(segs) = &rich {
         tw = segs.iter().map(|s| s.width).sum();
     }
-    let h_align = text_align(st.align.h, &v, direction, sh.right_to_left);
     let rotated = rot != 0 && rot != 255;
+    let h_align = match st.align.h {
+        HAlign::General if rotated && matches!(v, Value::Text(_)) && direction == TextDirection::LeftToRight => st.align.turned_side(),
+        h => text_align(h, &v, direction, sh.right_to_left),
+    };
     // Rotated text wraps along its own direction: upright (±90°) text to the row height.
     let lines: Vec<TextLine> = match (wrap, rotated) {
         (true, false) => wrap_lines(&text, font, size, avail.max(size), direction),
@@ -539,19 +546,9 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)));
     let line_h = extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2));
     let n = lines.len().max(1) as f32;
-    let first_baseline = if let Some((ascent, descent)) = extents {
-        match st.align.v {
-            VAlign::Top => y + pad + ascent,
-            VAlign::Center | VAlign::Justify | VAlign::Distributed => y + (h - (n - 1.0) * line_h - ascent - descent) / 2.0 + ascent,
-            VAlign::Bottom => y + h - pad - descent - (n - 1.0) * line_h,
-        }
-    } else {
-        match st.align.v {
-            VAlign::Top => y + pad + size * 0.8,
-            VAlign::Center | VAlign::Justify | VAlign::Distributed => y + (h - n * line_h) / 2.0 + line_h * 0.5 + size * 0.33,
-            VAlign::Bottom => y + h - pad - size * 0.22 - (n - 1.0) * line_h,
-        }
-    };
+    let (ascent, descent) = extents.unwrap_or((size * 0.8, size * 0.22));
+    let (above, between) = st.align.spread(lines.len(), h - 2.0 * pad - ascent - descent - (n - 1.0) * line_h);
+    let first_baseline = y + pad + above + ascent;
     // Overflow into empty neighbours (single-line text, not merged).
     // Center Across Selection spans the empty Center Across cells to its right; the text stays within that run.
     let spans = st.align.h == HAlign::CenterAcross && !wrap && !merged && rot == 0;
@@ -571,7 +568,6 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     pg.save();
     pg.clip_rect(b.text_x(clip_l, clip_r - clip_l), y, (clip_r - clip_l).max(0.0), h);
     if rotated {
-        let (ascent, descent) = extents.unwrap_or((size * 0.8, size * 0.22));
         let (deg, v_align) = ((rot as f32).clamp(-90.0, 90.0), st.align.v);
         let turned = Turned { lines: &lines, font, size, color, rise, ascent, descent, line_h, deg, h_align, v_align, pads: (pad, indent) };
         draw_turned(pg, b, &turned, rect);
@@ -646,7 +642,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
             HAlign::Center => x + (w + across - lw) / 2.0,
             _ => x + pad + indent,
         };
-        let ly = first_baseline + i as f32 * line_h - rise;
+        let ly = first_baseline + i as f32 * (line_h + between) - rise;
         if ly - size > y + h || ly < y - line_h {
             continue;
         }

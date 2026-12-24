@@ -351,38 +351,34 @@ pub(crate) fn apply_style(s: &mut Session, p: &Json, f: impl Fn(&mut Style)) -> 
             let full_rows = r.is_full_rows();
             let full_cols = r.is_full_cols();
             if full_rows || full_cols {
-                // Line formats.
-                let by_rows = full_rows && !full_cols;
-                // The empty cells that look otherwise than the rest of their line, and how they look.
-                let crossing: Vec<(CellRef, StyleId)> = match cx.wb.sheet(sheet) {
-                    Some(sh) if !(full_rows && full_cols) => lines::crossings(sh, *r).into_iter().map(|at| (at, sh.inherited_style_id(at))).collect(),
-                    _ => Vec::new(),
+                let plan = match cx.wb.sheet(sheet) {
+                    Some(sh) => lines::Plan::of(sh, *r)?,
+                    None => continue,
                 };
-                let under = if by_rows { cx.wb.sheet(sheet).map(lines::under_rows).unwrap_or_default() } else { StyleId::DEFAULT };
-                let mut lines: Vec<(bool, u32)> = if by_rows {
-                    (r.start.row..=r.end.row).map(|row| (true, row)).collect()
-                } else {
-                    (r.start.col..=r.end.col).map(|col| (false, col)).collect()
-                };
-                if full_rows && full_cols {
-                    // The format of a row outranks those of the columns.
-                    lines.extend(
-                        cx.wb.sheet(sheet).into_iter().flat_map(|sh| sh.rows.iter().filter(|(_, i)| i.style.is_some()).map(|(row, _)| (true, *row))),
-                    );
-                }
-                for (row, line) in lines {
-                    let cur = {
-                        let sh = cx.wb.sheet(sheet);
-                        let info = if row { sh.and_then(|s| s.rows.get(&line)) } else { sh.and_then(|s| s.cols.get(&line)) };
-                        info.and_then(|i| i.style).unwrap_or(under)
-                    };
+                let mut columns_change = false;
+                for (row, line, cur) in plan.lines {
                     let new = *cache.entry(cur).or_insert_with(|| cx.wb.styles.derive(cur, &f));
+                    if new == cur {
+                        continue;
+                    }
                     guard_flags!(cur, new);
+                    columns_change |= !row;
                     let sh = cx.sheet_mut(sheet)?;
                     let map = if row { &mut sh.rows } else { &mut sh.cols };
                     map.entry(line).or_default().style = Some(new);
                 }
-                for (at, st) in crossing {
+                // What is not in the range stays as it was.
+                for (row, st) in plan.rows.into_iter().filter(|_| columns_change) {
+                    let own = if st == StyleId::DEFAULT { cx.wb.styles.plain() } else { st };
+                    cx.sheet_mut(sheet)?.rows.entry(row).or_default().style = Some(own);
+                }
+                for (at, st) in plan.still {
+                    if cx.wb.sheet(sheet).is_some_and(|sh| sh.inherited_style_id(at) != st) {
+                        let own = cx.own_style(sheet, at, st);
+                        cx.sheet_mut(sheet)?.set_style(at, own);
+                    }
+                }
+                for (at, st) in plan.cells {
                     let new = *cache.entry(st).or_insert_with(|| cx.wb.styles.derive(st, &f));
                     if cx.wb.sheet(sheet).is_some_and(|sh| sh.inherited_style_id(at) != new) {
                         guard_flags!(st, new);

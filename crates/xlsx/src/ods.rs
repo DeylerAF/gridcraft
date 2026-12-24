@@ -6,6 +6,7 @@ mod calc;
 mod cell;
 mod conditional;
 mod content;
+mod currency;
 mod database;
 mod encrypted;
 mod errors;
@@ -109,7 +110,7 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     }
     let content = package.read("content.xml").map_err(map_odf)?.ok_or_else(|| IoError::Format("the ODS package has no content.xml".into()))?;
 
-    let scan = content::scan(&content)?;
+    let mut scan = content::scan(&content)?;
     let protected = scan.protected;
     let ods_names = scan.names;
     if ods_names.is_empty() {
@@ -121,10 +122,14 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     let (finals, renamed) = content::final_names(&ods_names);
     let map = SheetMap::new(&ods_names, &finals);
 
-    let styles_xml = match package.read("styles.xml").map_err(map_odf)? {
+    let mut styles_xml = match package.read("styles.xml").map_err(map_odf)? {
         Some(bytes) => Some(parse_part(&bytes)?),
         None => None,
     };
+    let country = styles_xml.as_ref().and_then(currency::country).map(str::to_string);
+    for part in styles_xml.iter_mut().chain([&mut scan.styles]) {
+        currency::name_symbols(part, country.as_deref());
+    }
     let (mut views, settings_failed) = read_views(&mut package)?;
     views.resolve(&ods_names);
     let global = views.global.clone();

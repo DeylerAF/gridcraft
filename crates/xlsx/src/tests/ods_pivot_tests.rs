@@ -356,3 +356,25 @@ fn a_value_libreoffice_named_goes_back_without_a_name() {
     let pt = &back.sheets[1].pivots[0];
     assert_eq!((pt.values[0].name.as_str(), pt.rows[0].sort_by.as_deref()), ("Sum of Sales", Some("Sum of Sales")));
 }
+
+#[test]
+fn two_values_of_one_column_keep_their_own_names() {
+    let mut wb = sales();
+    let mut pt = pivot("Sorted", "A4");
+    pt.last_range = Some(RangeRef::parse("A4:C8").unwrap());
+    pt.rows = vec![PivotField { sort: PivotSort::Desc, sort_by: Some("Average of Sales".into()), ..field("Region") }];
+    pt.values = vec![value("Sales", PivotFunc::Sum, "Sum of Sales"), value("Sales", PivotFunc::Average, "Average of Sales")];
+    add(&mut wb, pt);
+    // (in the language of the person who made it)
+    text_cell(Arc::make_mut(&mut wb.sheets[1]), "B4", "Summe - Sales");
+    text_cell(Arc::make_mut(&mut wb.sheets[1]), "C4", "Mittelwert - Sales");
+    let written = content_of(&write_ods(&wb).unwrap());
+    assert!(!written.contains("tableooo:display-name") && written.contains(r#"table:data-field="Mittelwert - Sales""#), "{written}");
+    // A report that names only one of them does not say which one that is.
+    text_cell(Arc::make_mut(&mut wb.sheets[1]), "C4", "");
+    let written = content_of(&write_ods(&wb).unwrap());
+    assert!(
+        written.contains(r#"tableooo:display-name="Average of Sales""#) && written.contains(r#"table:data-field="Average of Sales""#),
+        "{written}"
+    );
+}

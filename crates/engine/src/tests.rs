@@ -3554,6 +3554,40 @@ fn wrapped_values_only_grow_rows_when_displayed_as_text() {
     }
 }
 
+#[test]
+fn a_row_is_as_high_as_a_text_that_wraps_by_itself() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["some words that wrap"], ["some words that wrap"], ["some words that wrap"]]}))
+        .unwrap();
+    for (range, align) in [("A1", json!({"h": "Distributed"})), ("A2", json!({"v": "Justify"})), ("A3", json!({"h": "Center"}))] {
+        s.execute("home.formatCells", json!({"range": range, "style": {"align": align}})).unwrap();
+    }
+    s.execute("home.autofitRowHeight", json!({"rows": "1:3"})).unwrap();
+    let sh = s.doc().unwrap().wb.active().unwrap();
+    assert!(sh.row_height(0) > 30.0 && sh.row_height(1) == sh.row_height(0), "{} {}", sh.row_height(0), sh.row_height(1));
+    assert_eq!(sh.row_height(2), sh.default_row_height);
+}
+
+#[test]
+fn a_row_is_as_high_as_a_turned_text() {
+    let mut s = Session::new();
+    s.execute("file.new", json!({})).unwrap();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["a long heading"], ["a long heading"], ["a long heading"], ["heading"]]}))
+        .unwrap();
+    for (range, turn) in [("A1", 90), ("A2", -45), ("A3", 10), ("A4", 255)] {
+        s.execute("home.formatCells", json!({"range": range, "style": {"align": {"rotation": turn}}})).unwrap();
+    }
+    let heights = |s: &Session| [0, 1, 2, 3].map(|row| s.doc().unwrap().wb.active().unwrap().row_height(row));
+    let [up, slanted, little, stacked] = heights(&s);
+    assert!(up > slanted + 10.0 && slanted > little + 10.0 && little > 25.0 && stacked > 7.0 * 16.0, "{:?}", heights(&s));
+    // Turned back, the row is as it was; and a height somebody set stays.
+    s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"rotation": 0}}})).unwrap();
+    s.execute("home.rowHeight", json!({"rows": "2:2", "height": 30})).unwrap();
+    s.execute("home.formatCells", json!({"range": "A2", "style": {"align": {"rotation": 90}}})).unwrap();
+    assert_eq!(heights(&s)[..2], [s.doc().unwrap().wb.active().unwrap().default_row_height, 30.0]);
+}
+
 #[test] // B — Review Focus 1
 fn open_keeps_custom_height_rows() {
     let mut s = Session::new();
