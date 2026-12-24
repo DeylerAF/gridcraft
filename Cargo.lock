@@ -3162,6 +3162,7 @@ dependencies = [
  "chrono",
  "craft-automation",
  "craft-control",
+ "craft-i18n",
  "craft-nightly",
  "craft-print",
  "craft-ui",
