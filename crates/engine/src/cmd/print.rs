@@ -69,6 +69,7 @@ use layout::bands;
 pub(crate) use layout::split_bands;
 pub use layout::{PrintOptions, SheetLayout, layout_sheet, layouts, page_break_bands, paper_size, print_range};
 use layout::{seg_size, segments};
+pub use objects::PrintPictures;
 use objects::{PicCache, draw_objects};
 pub use text::cell_print_text_override;
 #[cfg(test)]
@@ -173,7 +174,7 @@ fn render_pdf_with_budgets(
     // Decoded pictures are reused across the pages their anchor covers: a floating picture
     // spanning 40 pages was decoded 40 times (#2389). Each page still keeps its own copy in the
     // PDF, within the document's image budget.
-    let mut pics = PicCache::default();
+    let mut pics = PicCache::new(layouts.first().map(|l| l.pictures.clone()).unwrap_or_default());
     // Gradient pieces are counted over the whole render, as the chart budget is.
     let mut gradients = GradientBudget::new(gradient_pieces);
     for lay in layouts {
@@ -264,10 +265,11 @@ fn render_pdf_with_budgets(
 
 // ---------------------------------------------------------------- commands
 
-/// The options of a print or preview: the page choices, and the session's font source.
+/// The options of a print or preview: the page choices, and the session's sources of fonts and pictures.
 fn print_options(s: &Session, p: &Json, cmd: &str) -> Result<PrintOptions> {
     let mut opts = PrintOptions::from_params(p, cmd)?;
     opts.fonts = PrintFonts::new(s.font_source.clone(), &s.doc()?.wb);
+    opts.pictures = PrintPictures(s.picture_source.clone());
     Ok(opts)
 }
 

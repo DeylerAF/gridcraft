@@ -3588,6 +3588,24 @@ fn a_row_is_as_high_as_a_turned_text() {
     assert_eq!(heights(&s)[..2], [s.doc().unwrap().wb.active().unwrap().default_row_height, 30.0]);
 }
 
+#[test]
+fn an_opened_row_fits_its_turned_text_unless_the_file_says_how_high_it_is() {
+    let opened = |height: Option<f32>, wrap: bool| {
+        let mut wb = gridcraft_model::Workbook::new();
+        let style = wb.styles.derive(gridcraft_model::StyleId::DEFAULT, |s| (s.align.rotation, s.align.wrap) = (90, wrap));
+        let sheet = wb.sheet_mut(0).unwrap();
+        sheet.set_value(CellRef::new(0, 0), Value::text("a long heading"));
+        sheet.set_style(CellRef::new(0, 0), style);
+        if let Some(height) = height {
+            sheet.rows.entry(0).or_default().size = Some(height);
+        }
+        let bytes = gridcraft_xlsx::write_xlsx(&wb).unwrap();
+        crate::io::open_bytes("turned.xlsx", &bytes).unwrap().0.sheets[0].row_height(0)
+    };
+    assert!(opened(None, false) > 80.0 && opened(None, true) > 80.0, "{} {}", opened(None, false), opened(None, true));
+    assert_eq!((opened(Some(48.0), false), opened(Some(48.0), true)), (48.0, 48.0));
+}
+
 #[test] // B — Review Focus 1
 fn open_keeps_custom_height_rows() {
     let mut s = Session::new();

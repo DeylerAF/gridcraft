@@ -674,6 +674,10 @@ pub struct PrintFace {
 /// `None` keeps the standard PDF font that the family and style map to, as without a source.
 pub type FontSource = Arc<dyn Fn(&str, bool, bool) -> Option<PrintFace> + Send + Sync>;
 
+/// Asked, while a print or export draws, for a picture in a format it does not read (a metafile, a
+/// TIFF): the same one as a PNG whose longer side has about that many pixels. `None` leaves it out.
+pub type PictureSource = Arc<dyn Fn(&[u8], f32) -> Option<Vec<u8>> + Send + Sync>;
+
 #[derive(Default)]
 pub struct Session {
     docs: Vec<DocState>,
@@ -778,6 +782,8 @@ pub struct Session {
     /// `gridcraft_pdf::register_face` is embedded in the PDF. Without a source, the standard PDF
     /// fonts are used, as before.
     pub font_source: Option<FontSource>,
+    /// Draws the pictures a print or export does not read by itself. Without a source they are left out.
+    pub picture_source: Option<PictureSource>,
 }
 
 /// The region a tag names (`pt-BR`, case and `_` insensitive); an error listing the valid tags

@@ -949,14 +949,22 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         // already fits a bigger font (21pt rows for 16pt text) would otherwise scale it twice.
         let line = (size * 1.8).round().max(gridcraft_model::DEFAULT_ROW_HEIGHT * size / gridcraft_model::DEFAULT_FONT_SIZE);
         let mut lines = 1.0f32;
-        // A turned text needs a row as high as the box around it.
-        if st.align.rotation != 0 && !st.align.wraps() && (!cell.value.is_empty() || cell.formula.is_some()) {
+        // A turned text needs a row as high as the box around it. Its lines end where they are told to and nowhere else.
+        if st.align.rotation != 0 && (!cell.value.is_empty() || cell.formula.is_some()) {
             let text = crate::display::cell_text(wb, sh, at);
+            let parts: Vec<&str> = if st.align.wraps() { text.lines().collect() } else { vec![&text] };
             let approx = |piece: &str, font: &gridcraft_model::Font| crate::cmd::format::approx_text_width(piece, font.size, font.bold);
-            let long = runs.as_deref().map_or_else(|| approx(&text, &st.font), |runs| rich_width::width(runs, 0, &text, approx));
-            let high = size * 96.0 / 72.0 * 1.22;
+            let long = |part: &&str| match &runs {
+                Some(runs) => rich_width::width(runs, rich_width::offset(&text, part), part, approx),
+                None => approx(part, &st.font),
+            };
+            let line = size * 96.0 / 72.0 * 1.22;
             let (sin, cos) = f32::from(st.align.rotation).to_radians().sin_cos();
-            let box_height = if st.align.rotation == 255 { text.chars().count() as f32 * high } else { long * sin.abs() + high * cos.abs() };
+            let box_height = if st.align.rotation == 255 {
+                parts.iter().map(|part| part.chars().count()).max().unwrap_or(0) as f32 * line
+            } else {
+                parts.iter().map(long).fold(0.0, f32::max) * sin.abs() + parts.len() as f32 * line * cos.abs()
+            };
             need = need.max((box_height + 5.0).ceil().min(546.0));
             continue;
         }

@@ -168,7 +168,11 @@ fn fit_imported_rows(wb: &mut Workbook) {
             crate::cmd::fit_row_height(wb, si, row, &mut sweep);
             let Some(before) = before else { continue };
             let after = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
-            if after.is_none_or(|a| before > a * NEAR)
+            // What a turned text needs is a rougher estimate.
+            let turned = |sh: &gridcraft_model::Sheet| {
+                sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).any(|(_, cell)| wb.styles.get(cell.style).align.rotation != 0)
+            };
+            if (after.is_none_or(|a| before > a * NEAR) || wb.sheet(si).is_some_and(turned))
                 && let Some(sh) = wb.sheet_mut(si)
             {
                 sh.rows.entry(row).or_default().size = Some(before);

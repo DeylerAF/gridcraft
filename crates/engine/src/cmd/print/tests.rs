@@ -1296,6 +1296,33 @@ fn charts_and_images_are_drawn() {
     }
 }
 
+#[test]
+fn a_picture_the_print_does_not_read_is_asked_for() {
+    let mut s = s();
+    let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+    let id = wb.next_object_id();
+    wb.sheet_mut(0).unwrap().images.push(Image {
+        id,
+        anchor: Anchor { cell: CellRef::new(1, 1), dx: 0.0, dy: 0.0, width: 200.0, height: 96.0, mode: gridcraft_model::AnchorMode::MoveAndSize },
+        data: b"a drawing".to_vec().into(),
+        mime: "image/x-emf".into(),
+        alt: String::new(),
+    });
+    let (without, _) = pdf_of(&mut s, json!({}));
+    assert!(!contains(&without, "/Subtype /Image"), "nobody draws it");
+    s.picture_source = Some(std::sync::Arc::new(|data: &[u8], side: f32| {
+        // 200 pixels of the sheet are 150 points and, at 150 dots per inch, 313 pixels.
+        assert_eq!((data, side.round()), (&b"a drawing"[..], 313.0));
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(4, 2, image::Rgb([255, 0, 0])).write_to(&mut png, image::ImageFormat::Png).ok()?;
+        Some(png.into_inner())
+    }));
+    let (with, _) = pdf_of(&mut s, json!({}));
+    assert_eq!(image_bytes(&with), 4 * 2 * 3);
+    s.picture_source = Some(std::sync::Arc::new(|_: &[u8], _: f32| None));
+    assert!(!contains(&pdf_of(&mut s, json!({})).0, "/Subtype /Image"));
+}
+
 /// Bytes of pixel data the pages of a PDF hold: 3 per RGB pixel plus 1 per soft-mask pixel, for
 /// every image each page references. The writer shares identical images across pages, but each
 /// page kept its own copy while the document was built, so a shared image counts once per page.

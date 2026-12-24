@@ -8,6 +8,16 @@ use std::borrow::Cow;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
+/// What draws the pictures a print does not read, when the front end has something for it (see [`crate::PictureSource`]).
+#[derive(Clone, Default)]
+pub struct PrintPictures(pub Option<crate::PictureSource>);
+
+impl std::fmt::Debug for PrintPictures {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("PrintPictures").field(&self.0.is_some()).finish()
+    }
+}
+
 /// A decoded picture: RGBA pixels, width, height.
 type Decoded = (Vec<u8>, u32, u32);
 
@@ -29,6 +39,8 @@ enum PicKey {
 /// picture is decoded once per render instead of once per page (#2389).
 #[derive(Default)]
 pub(super) struct PicCache {
+    /// Asked for the pictures that are not read here.
+    source: PrintPictures,
     map: std::collections::HashMap<PicKey, Option<Decoded>>,
     /// Bytes of pixels in `map`.
     bytes: u64,
@@ -48,6 +60,11 @@ pub(super) struct PicCache {
 }
 
 impl PicCache {
+    /// An empty one, that asks `source` for the pictures that are not read here.
+    pub(super) fn new(source: PrintPictures) -> PicCache {
+        PicCache { source, ..PicCache::default() }
+    }
+
     /// The decoded picture for `key`, running `decode` the first time. A failed decode is
     /// remembered too; a decode that does not fit in the cache is returned without being kept.
     fn get(&mut self, key: PicKey, decode: impl FnOnce() -> Option<Decoded>) -> Option<Cow<'_, Decoded>> {
@@ -270,12 +287,15 @@ pub(super) fn draw_objects(pg: &mut Page, wb: &Workbook, si: usize, sh: &Sheet, 
     pg.restore();
 }
 
-/// Draws a picture of the sheet in its place on the page, decoded once for the whole render.
+/// Draws a picture of the sheet in its place on the page, decoded once for the whole render. One in a format that is
+/// not read here is asked for, as a PNG.
 fn draw_picture(pg: &mut Page, pics: &mut PicCache, key: PicKey, data: &[u8], (x, y, w, h): (f32, f32, f32, f32)) {
     // About 150 dpi is plenty for print.
     let (mw, mh) = (((w / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32, ((h / 72.0) * 150.0).ceil().clamp(1.0, 4000.0) as u32);
     let room = pg.image_room();
-    if let Some(decoded) = pics.get(key, || decode_image(data, mw, mh, room)) {
+    let source = pics.source.0.clone();
+    let drawn = || decode_image(&source?(data, mw.max(mh) as f32)?, mw, mh, room);
+    if let Some(decoded) = pics.get(key, || decode_image(data, mw, mh, room).or_else(drawn)) {
         let (px, pw, ph) = &*decoded;
         pg.image_rgba(Rect::new(x, y, w, h), px, [*pw, *ph]);
     }

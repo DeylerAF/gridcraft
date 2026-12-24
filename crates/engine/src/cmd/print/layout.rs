@@ -1,6 +1,7 @@
 use super::draw::cell_look;
 use super::fonts::PrintFonts;
 use super::header_footer::HF_FIXED_SIDE_MARGIN;
+use super::objects::PrintPictures;
 use super::text::{PAD_PX, cell_print_text_override, empty_for_overflow};
 use super::{
     Anchor, CellRef, HAlign, Json, MAX_COLS, MAX_PAGES, MAX_ROWS, Orientation, PX_TO_PT, PageOrder, PrintSettings, RangeRef, Result, Sheet, Value,
@@ -26,6 +27,8 @@ pub struct SheetLayout {
     pub sheet: usize,
     /// The fonts the page's text is measured and drawn in.
     pub fonts: PrintFonts,
+    /// Who draws the pictures the print does not read.
+    pub pictures: PrintPictures,
     pub settings: PrintSettings,
     pub page_w: f32,
     pub page_h: f32,
@@ -84,6 +87,8 @@ pub struct PrintOptions {
     pub to: Option<usize>,
     /// The fonts of the print (see [`PrintFonts`]); the standard fonts unless a source is set.
     pub fonts: PrintFonts,
+    /// Who draws the pictures the print does not read (see [`PrintPictures`]).
+    pub pictures: PrintPictures,
 }
 
 impl PrintOptions {
@@ -100,7 +105,15 @@ impl PrintOptions {
             }
         }
         let (from, to) = (page_param(p, "from", cmd)?, page_param(p, "to", cmd)?);
-        Ok(PrintOptions { all_sheets, ranges, fit_to_page: bool_param(p, "fitToPage"), from, to, fonts: PrintFonts::default() })
+        Ok(PrintOptions {
+            all_sheets,
+            ranges,
+            fit_to_page: bool_param(p, "fitToPage"),
+            from,
+            to,
+            fonts: PrintFonts::default(),
+            pictures: PrintPictures::default(),
+        })
     }
 
     /// The first and last page that print out of a job of `total` pages (1-based, inclusive),
@@ -344,6 +357,7 @@ pub fn layout_sheet(wb: &Workbook, si: usize, opts: &PrintOptions, range_overrid
     let mut lay = SheetLayout {
         sheet: si,
         fonts: opts.fonts.clone(),
+        pictures: opts.pictures.clone(),
         settings: st.clone(),
         page_w: pw,
         page_h: ph,
