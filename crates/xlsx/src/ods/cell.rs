@@ -414,20 +414,16 @@ fn translate(text: &str, cx: &mut RowCx<'_>) -> Option<Arc<Formula>> {
 }
 
 /// The size of a matrix formula (`number-matrix-columns-spanned`, `number-matrix-rows-spanned`),
-/// in columns and rows, or `None` when the cell has none.
+/// in columns and rows, or `None` when the cell has none, or one that is no size: it is an ordinary formula then,
+/// and the rest of the file opens, as it does in LibreOffice.
 fn matrix_size(el: &El) -> Result<Option<(u32, u32)>, IoError> {
     let cols = attr(el, "table:number-matrix-columns-spanned")?;
     let rows = attr(el, "table:number-matrix-rows-spanned")?;
     if cols.is_none() && rows.is_none() {
         return Ok(None);
     }
-    let n = |s: Option<&str>| -> Result<u32, IoError> {
-        match s {
-            None => Ok(1),
-            Some(v) => v.parse::<u32>().ok().filter(|n| *n >= 1).ok_or_else(|| IoError::Format("invalid ODS matrix size".into())),
-        }
-    };
-    Ok(Some((n(cols)?, n(rows)?)))
+    let size = |s: Option<&str>| s.map_or(Some(1), |v| v.trim().parse::<u32>().ok().filter(|n| *n >= 1));
+    Ok(size(cols).zip(size(rows)))
 }
 
 /// The value types an `office:value-type` names (ODF 1.3 Part 3, 19.389), and `error`.

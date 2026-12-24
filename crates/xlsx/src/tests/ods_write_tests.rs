@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::style::{GradientFill, GradientKind, GradientStop};
 use gridcraft_model::{
     Cell, Color, Comment, DefinedName, Fill, Font, Formula, Hyperlink, LineInfo, NumFmt, RichRun, RichText, Sheet, StyleId, VertAlign, Workbook,
@@ -642,6 +642,25 @@ fn arrays_stand_in_matrices_and_single_values_outside() {
     assert_eq!(formula_text(read.get(at(1, 4))).as_deref(), Some("@A1:A3*2"));
     assert_eq!(formula_text(read.get(at(2, 4))).as_deref(), Some("SUMPRODUCT(IF(A1:A3>1,1,0))"));
     assert_eq!(formula_text(read.get(at(0, 5))).as_deref(), Some("MATCH(1,(A1:A3=2)*1,0)"));
+}
+
+/// A formula with no room for the cells it fills is still one when the file is read: no matrix of one cell, which
+/// would show its first value.
+#[test]
+fn a_formula_without_room_for_its_cells_stays_one() {
+    let mut s = Sheet::new("Sheet1");
+    put(&mut s, 0, 0, Value::Number(1.0), StyleId::DEFAULT);
+    formula(&mut s, 0, 2, "=SEQUENCE(3,2)", Value::Error(CellError::Spill));
+    put(&mut s, 1, 2, Value::Number(7.0), StyleId::DEFAULT);
+    let mut wb = Workbook::new();
+    wb.sheets.clear();
+    wb.sheets.push(Arc::new(s));
+    let (content, back) = written_and_read(&wb);
+    assert!(content.contains("SEQUENCE(3;2)"), "{content}");
+    let cell = back.sheets[0].cells.get(at(0, 2)).expect("the formula");
+    assert_eq!((cell.formula.as_deref().and_then(|f| f.array), &cell.value), (None, &Value::Error(CellError::Spill)));
+    assert_eq!(formula_text(Some(cell)).as_deref(), Some("SEQUENCE(3,2)"));
+    assert_eq!(back.sheets[0].cells.get(at(1, 2)).map(|c| &c.value), Some(&Value::Number(7.0)));
 }
 
 /// LibreOffice recalculates the Excel 2010+ functions the writer wrote: its XLSX export spells each with

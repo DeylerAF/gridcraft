@@ -25,7 +25,7 @@ use std::io::{Cursor, Read};
 use std::sync::Arc;
 
 use craft_xml::{Canonical, Doctype, El, Options as XmlOptions};
-use gridcraft_core::{CellRef, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, RangeRef, Value};
 use gridcraft_model::{Cell, Sheet, Workbook};
 
 use crate::package::MAX_ENTRIES;
@@ -149,9 +149,16 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     let mut outside = Vec::with_capacity(wb.sheets.len());
     let mut room = MAX_MATRIX_CELLS;
     for (index, sheet) in wb.sheets.iter_mut().enumerate() {
+        let blocked: Vec<CellRef> = sheet.cells.iter().filter(|(_, cell)| has_no_room(cell)).map(|(at, _)| at).collect();
+        for &at in &blocked {
+            if let Some(f) = Arc::make_mut(sheet).cells.get_mut(at).and_then(|cell| cell.formula.as_mut()) {
+                Arc::make_mut(f).array = None;
+            }
+        }
         let formulas = sheet.cells.iter().filter_map(|(at, cell)| Some((at, cell.formula.as_ref()?.array)));
         let (matrices, single): (Vec<_>, Vec<_>) = formulas.partition(|(_, array)| array.is_some());
-        outside.push((index, single.into_iter().map(|(at, _)| at).collect()));
+        // `blocked` is in the order of the cells, as they are.
+        outside.push((index, single.into_iter().map(|(at, _)| at).filter(|at| blocked.binary_search(at).is_err()).collect()));
         let ranges: Vec<RangeRef> = matrices.into_iter().filter_map(|(_, array)| array).filter(|r| !r.is_single()).collect();
         if !ranges.is_empty() {
             clear_matrices(Arc::make_mut(sheet), &ranges, &mut room);
@@ -159,6 +166,12 @@ pub fn read_ods_with(bytes: &[u8], functions: FunctionInfo) -> Result<(Workbook,
     }
     crate::array_formula::apply_legacy(&mut wb, outside, FunctionInfo { open_document: true, ..functions });
     Ok((wb, report))
+}
+
+/// Whether a cell holds a formula that had no room for the cells it fills when the file was saved. A file can only
+/// give it as a matrix of one cell, which shows its first value; it stays a formula that fills them once it can.
+fn has_no_room(cell: &Cell) -> bool {
+    cell.value == Value::Error(CellError::Spill) && cell.formula.as_ref().is_some_and(|f| f.array.is_some_and(|range| range.is_single()))
 }
 
 /// Cells of matrix formulas whose saved values are looked at in one file. Past them the values stay.
