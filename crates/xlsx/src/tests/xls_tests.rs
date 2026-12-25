@@ -8,11 +8,11 @@ use crate::{Format, IoError, read_xls, read_xlsx, sniff, write_xlsx};
 const END: u32 = 0xFFFF_FFFE;
 const FREE: u32 = 0xFFFF_FFFF;
 
-fn put32(b: &mut [u8], at: usize, v: u32) {
+pub(super) fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 
-fn dir_entry(name: &str, kind: u8, child: u32, start: u32, size: u32) -> [u8; 128] {
+pub(super) fn dir_entry(name: &str, kind: u8, child: u32, start: u32, size: u32) -> [u8; 128] {
     let mut e = [0u8; 128];
     let units: Vec<u16> = name.encode_utf16().collect();
     for (i, u) in units.iter().enumerate() {
@@ -149,20 +149,20 @@ pub(super) fn u16s(v: &[u16]) -> Vec<u8> {
 }
 
 /// Cell header: row, column, XF index.
-fn cell(r: u16, c: u16, xf: u16) -> Vec<u8> {
+pub(super) fn cell(r: u16, c: u16, xf: u16) -> Vec<u8> {
     u16s(&[r, c, xf])
 }
 
-fn bof(dt: u16) -> Vec<u8> {
+pub(super) fn bof(dt: u16) -> Vec<u8> {
     rec(0x0809, &cat(&[&u16s(&[0x0600, dt, 0x0DBB, 0x07CC]), &[0; 8]]))
 }
 
-fn eof() -> Vec<u8> {
+pub(super) fn eof() -> Vec<u8> {
     rec(0x000A, &[])
 }
 
 /// XLUnicodeString with compressed characters.
-fn xlstr(s: &str) -> Vec<u8> {
+pub(super) fn xlstr(s: &str) -> Vec<u8> {
     cat(&[&(s.len() as u16).to_le_bytes(), &[0], s.as_bytes()])
 }
 
@@ -832,7 +832,7 @@ fn xls_window2_right_to_left_sheet_opens_right_to_left() {
 }
 
 /// COLINFO's fUserSet marks a width set by hand, which a wider number format leaves alone (#1077).
-/// craft-xls does not report fBestFit, so fUserSet with fBestFit also reads as set by hand.
+/// With fBestFit as well the width follows what the column holds, as in an `.xlsx`.
 #[test]
 fn xls_column_widths_set_by_hand() {
     let colinfo = |col: u16, flags: u16| rec(0x007D, &u16s(&[col, col, 20 * 256, 0, flags, 0]));
@@ -840,7 +840,7 @@ fn xls_column_widths_set_by_hand() {
     let (wb, _) = read_xls(&file).unwrap();
     let sh = &wb.sheets[0];
     let custom: Vec<bool> = (0..3).map(|c| sh.cols.get(&c).is_some_and(|i| i.custom)).collect();
-    assert_eq!(custom, [true, false, true]);
+    assert_eq!(custom, [true, false, false]);
     assert!((0..3).all(|c| sh.col_width(c) > sh.default_col_width), "all three keep their stored width");
 }
 

@@ -203,7 +203,7 @@ fn formatted() -> Vec<u8> {
 #[test]
 fn reads_fonts_fills_borders_alignment_and_protection() {
     let (wb, report) = read_xls(&compound("Workbook", &formatted())).unwrap();
-    assert!(report.warnings[0].contains("cell formatting"), "{:?}", report.warnings);
+    assert!(!report.warnings[0].contains("format"), "what is not imported yet: {:?}", report.warnings);
     assert!(!report.warnings.iter().any(|w| w.contains("shorter than expected")), "{:?}", report.warnings);
     reads_primary_style(&wb);
     reads_fallback_styles(&wb);

@@ -4,22 +4,46 @@
 //! formulas, widths and heights in pixels, formats interned as styles, sheet-name rules, the
 //! sheet the workbook opens on, print areas and titles, and the warnings worded for GridCraft.
 //!
+//! The records `craft-xls` does not read are walked a second time, by the modules beside this one: the
+//! theme and the exact colours (`exact`), the fonts and the texts with fonts of their own (`fonts`,
+//! `text`), the window and the locks (`book`, `protect`), the page and the view (`layout`), conditional
+//! formats (`rules`), filters, links, drawings (`drawing`, `shapes`, `pictures`) and the document's own
+//! properties (`props`).
+//!
 //! Every formula in the file is a legacy (pre-dynamic-array) one, so it is read with Excel's
 //! implicit `@` (see `array_formula.rs`), like an `.xlsx` formula saved without `cm`.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use craft_xls as x;
-use gridcraft_core::{CellError, CellRef, DateSystem, RangeRef, Value};
+use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, RangeRef, Value};
 use gridcraft_model::style::Protection;
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, CalcMode, CalcSettings, Cell, CfOperator, Color, DefinedName, ErrorStyle, Fill, Font, Formula,
-    HAlign, LineInfo, NumFmt, PatternType, Sheet, Style, StyleId, StyleTable, Underline, VAlign, Validation, ValidationKind, VertAlign, Visibility,
-    Workbook,
+    HAlign, LineInfo, NumFmt, PatternType, RichText, Sheet, Style, StyleId, StyleTable, Underline, VAlign, Validation, ValidationKind, VertAlign,
+    Visibility, Workbook,
 };
 
-use crate::tables::{col_width_to_px, pt_to_px};
+use crate::sheet_read::{note, set_col_width, set_row_height};
 use crate::{FunctionInfo, IoError, ReadReport};
+
+mod book;
+mod drawing;
+mod exact;
+mod filter;
+mod fonts;
+mod layout;
+mod links;
+mod pictures;
+mod props;
+mod protect;
+mod records;
+mod rules;
+mod shapes;
+mod text;
+
+use records::Records;
 
 pub(crate) fn invalid(msg: impl Into<String>) -> IoError {
     IoError::Format(format!("XLS: {}", msg.into()))
@@ -57,10 +81,11 @@ fn error(e: x::Error) -> IoError {
     }
 }
 
-/// GridCraft's wording of what the read skipped.
-fn warning(w: &x::Warning) -> String {
+/// GridCraft's wording of what the read skipped. The links it skips are read here.
+fn warning(w: &x::Warning) -> Option<String> {
     use x::Warning as W;
-    match w {
+    Some(match w {
+        W::Hyperlinks => return None,
         W::ShortFormatting => "Some cell formatting records were shorter than expected; the formatting present was kept.".into(),
         W::ShortNumberFormat => "Some number formats were shorter than their declared length; the characters present were kept.".into(),
         W::ChartSheet => "Chart sheets in .xls files are not imported yet and were skipped.".into(),
@@ -75,13 +100,67 @@ fn warning(w: &x::Warning) -> String {
         W::ConditionalFormattingSkipped | W::ConditionalFormatting12 => "Some conditional formatting in .xls files was not imported.".into(),
         W::DataValidationSkipped => "Some data validation rules in .xls files could not be read and were skipped.".into(),
         W::DataValidationIgnored => "Some data validation records in .xls files were ignored, as Excel ignores them: they have no DVal record before them, or come after the number of rules it gives.".into(),
-        W::Hyperlinks => "Hyperlinks in .xls files are not imported yet.".into(),
         W::PivotTables => "PivotTables in .xls files are not imported yet; their values were kept.".into(),
         W::CellsOutsideGrid(n) => format!("{n} cells outside the grid were skipped."),
         W::FormulaKept(why) => format!("Some formulas use {why}; their saved results were kept as values."),
         W::NameSkipped(why) => format!("Some defined names use {why} and were skipped."),
         W::MacroNames => "Macro names were skipped.".into(),
         w => format!("{w}."),
+    })
+}
+
+/// What the records of the workbook say that `craft-xls` does not.
+struct Globals<'a> {
+    book: book::Book,
+    exact: exact::Exact,
+    fonts: fonts::Fonts,
+    /// The shared strings with fonts of their own.
+    rich: HashMap<u32, Arc<RichText>>,
+    pictures: pictures::Pictures<'a>,
+}
+
+impl<'a> Globals<'a> {
+    fn read(stream: &'a [u8]) -> Globals<'a> {
+        let (mut book, mut fonts) = (book::Book::default(), fonts::Fonts::default());
+        let (mut strings, mut pictures) = (text::Strings::default(), pictures::Pictures::default());
+        for (ty, d) in Records::of(stream, 0) {
+            book.take(ty, d);
+            fonts.take(ty, d);
+            strings.take(ty, d);
+            pictures.take(ty, d);
+        }
+        let exact = exact::Exact::read(stream);
+        fonts.finish(exact.theme().map_or(gridcraft_model::DEFAULT_FONT, |theme| &theme.minor_font));
+        let rich = strings.rich(&fonts);
+        Globals { book, exact, fonts, rich, pictures }
+    }
+}
+
+/// The same for one sheet.
+#[derive(Default)]
+struct SheetRecords {
+    layout: layout::Layout,
+    shared: text::SharedCells,
+    rules: rules::Rules,
+    filters: filter::Filters,
+    links: links::Links,
+    protection: protect::Protection,
+    drawing: drawing::Drawing,
+}
+
+impl SheetRecords {
+    fn read(stream: &[u8], name: &str, globals: &Globals<'_>) -> SheetRecords {
+        let mut sheet = SheetRecords::default();
+        for (ty, d) in globals.book.offset_of(name).into_iter().flat_map(|offset| Records::of(stream, offset)) {
+            sheet.layout.take(ty, d);
+            sheet.shared.take(ty, d, &globals.rich);
+            sheet.rules.take(ty, d);
+            sheet.filters.take(ty, d);
+            sheet.links.take(ty, d);
+            sheet.protection.take(ty, d);
+            sheet.drawing.take(ty, d);
+        }
+        sheet
     }
 }
 
@@ -91,18 +170,35 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     let book = read.workbook;
     let mut report = ReadReport::default();
     for w in &read.warnings {
-        report.warn(warning(w));
+        if let Some(message) = warning(w) {
+            report.warn(message);
+        }
     }
+    let stream = records::workbook_stream(bytes).unwrap_or_default();
+    let globals = Globals::read(&stream);
 
     let mut wb = Workbook::new();
     wb.sheets.clear();
     wb.date_system = if book.date_1904 { DateSystem::D1904 } else { DateSystem::D1900 };
-    // One model style per XF, in file order, as the cells refer to them.
-    if let Some(font) = &book.normal_font {
-        wb.styles = StyleTable::with_default(Style { font: font_of(font), ..Style::default() });
+    if let Some(theme) = globals.exact.theme() {
+        wb.theme = theme.clone();
     }
-    let styles: Vec<StyleId> = book.formats.iter().map(|f| wb.styles.intern(style_of(f))).collect();
-    wb.cell_styles = book.cell_styles.iter().map(|(name, f)| (name.clone(), style_of(f))).collect();
+    let mut normal = Style { font: book.normal_font.as_ref().map(font_of).unwrap_or_default(), ..Style::default() };
+    globals.exact.complete(globals.exact.normal(), &globals.fonts, &mut normal);
+    wb.styles = StyleTable::with_default(normal);
+    // One model style per XF, in file order, as the cells refer to them.
+    let mut styles: Vec<StyleId> = Vec::with_capacity(book.formats.len());
+    for (at, format) in book.formats.iter().enumerate() {
+        let mut style = style_of(format);
+        globals.exact.complete(at, &globals.fonts, &mut style);
+        styles.push(wb.styles.intern(style));
+    }
+    let named = |(name, format): &(String, x::CellFormat)| {
+        let mut style = style_of(format);
+        globals.exact.complete_named(name, &globals.fonts, &mut style);
+        (name.clone(), style)
+    };
+    wb.cell_styles = book.cell_styles.iter().map(named).collect();
 
     let mut names: Vec<&str> = Vec::new();
     for s in &book.sheets {
@@ -113,20 +209,59 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
         names.push(&s.name);
     }
     let mut unparsed = false;
-    for s in &book.sheets {
+    let mut drawn = drawing::Common {
+        fonts: &globals.fonts,
+        pictures: &globals.pictures,
+        next_id: 1,
+        shapes_left: false,
+        pictures_left: false,
+        forms_left: false,
+    };
+    for (index, s) in book.sheets.iter().enumerate() {
         // Report rules craft-xls kept that the adapter cannot represent. craft-xls already warns
         // about records it could not decode.
-        for (dropped, skipped) in [
-            (!s.conditional_formats.is_empty(), x::Warning::ConditionalFormattingSkipped),
-            (s.validations.iter().any(|v| validation_of(v).is_none()), x::Warning::DataValidationSkipped),
-        ] {
-            if dropped {
-                report.warn(warning(&skipped));
-            }
+        if s.validations.iter().any(|v| validation_of(v).is_none()) {
+            report.warnings.extend(warning(&x::Warning::DataValidationSkipped).filter(|w| !report.warnings.contains(w)));
         }
-        let sheet = sheet_of(s, &styles, &mut unparsed);
+        let records = SheetRecords::read(&stream, &s.name, &globals);
+        let mut sheet = sheet_of(s, &styles, &records.layout, &mut unparsed);
+        records.layout.apply(&mut sheet, &globals.fonts);
+        records.shared.apply(&mut sheet, &globals.rich);
+        records.rules.apply(&s.conditional_formats, &mut sheet);
+        records.links.apply(&mut sheet, &mut report);
+        records.protection.apply(&mut sheet);
+        if let Some(cells) = s.autofilter {
+            records.filters.apply(range(cells), &mut sheet);
+        }
+        for n in &s.notes {
+            let mut note = note(n.author.clone(), &n.text);
+            note.visible = n.visible;
+            sheet.comments.insert(cell_ref(n.cell), note);
+        }
+        records.drawing.apply(&s.pictures, &mut drawn, &mut sheet);
+        // A row with cells and no height of its own gets the one its texts need.
+        let mut last = None;
+        for (at, _) in sheet.cells.iter() {
+            if last != Some(at.row) && !s.rows.contains_key(&at.row) {
+                report.leave_height(index, at.row, at.row);
+            }
+            last = Some(at.row);
+        }
         wb.sheets.push(Arc::new(sheet));
     }
+    if drawn.shapes_left {
+        report.warn("Some drawings in .xls files could not be read and were skipped.");
+    }
+    if drawn.pictures_left
+        && let Some(message) = warning(&x::Warning::PicturesSkipped)
+    {
+        report.warn(message);
+    }
+    if drawn.forms_left {
+        report.warn("Form controls in .xls files are not imported yet.");
+    }
+    globals.book.apply(&mut wb);
+    wb.props = props::read(bytes);
     if unparsed {
         report.warn("Some formulas use syntax GridCraft can't parse yet; their saved results were kept as values.");
     }
@@ -150,7 +285,7 @@ pub(crate) fn read_xls_budgeted(bytes: &[u8], limits: x::Limits, functions: Func
     // The overview comes first.
     report.warnings.insert(
         0,
-        "Imported from an Excel 97-2003 (.xls) workbook: values, formulas, cell formatting, merged cells, column widths, row heights, defined names and data validation were read. Charts, pictures, comments and other features are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
+        "Imported from an Excel 97-2003 (.xls) workbook. Charts, PivotTables, form controls and macros are not imported yet. Save as .xlsx; saving .xls is not supported.".into(),
     );
     Ok((wb, report))
 }
@@ -194,9 +329,12 @@ fn calc_of(c: &x::Calc, report: &mut ReadReport) -> CalcSettings {
     calc
 }
 
+/// The columns of a sheet of Excel 97 to 2003.
+const OLD_COLUMNS: u32 = 256;
+
 /// One worksheet. `unparsed` is set when a formula's text is one GridCraft can't parse: the cell
 /// keeps its saved result.
-fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
+fn sheet_of(s: &x::Sheet, styles: &[StyleId], layout: &layout::Layout, unparsed: &mut bool) -> Sheet {
     let style = |f: Option<u16>| f.and_then(|i| styles.get(usize::from(i)).copied()).unwrap_or(StyleId::DEFAULT);
     let mut sheet = Sheet::new(&s.name);
     sheet.visibility = match s.visibility {
@@ -219,47 +357,40 @@ fn sheet_of(s: &x::Sheet, styles: &[StyleId], unparsed: &mut bool) -> Sheet {
         sheet.cells.set(cell_ref(*at), Cell { value: value(&c.value), formula, style: style(c.format), py: None, rich: None });
     }
     sheet.merges = s.merges.iter().map(|r| range(*r)).collect();
-    if let Some(h) = s.default_row_height {
-        sheet.default_row_height = pt_to_px(f64::from(h) / 20.0);
-    }
+    layout.sizes().apply(&mut sheet);
     for (&col, c) in &s.columns {
-        let px = col_width_to_px(f64::from(c.width) / 256.0);
-        let info = LineInfo {
-            size: (c.custom_width || px != sheet.default_col_width).then_some(px),
-            // fUserSet. craft-xls does not expose fBestFit, so a width AutoFit stored with both
-            // flags also counts as set by hand here (#1077).
-            custom: c.custom_width,
+        let mut info = LineInfo {
             hidden: c.hidden,
             outline: c.outline,
             collapsed: c.collapsed,
             style: c.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
-            xlsx_width: None,
+            ..LineInfo::default()
         };
-        if info != LineInfo::default() {
-            sheet.cols.insert(u32::from(col), info);
+        set_col_width(&mut info, f64::from(c.width) / 256.0, c.custom_width, layout.fits(col), sheet.default_col_width);
+        if info == LineInfo::default() {
+            continue;
         }
+        if u32::from(col) == OLD_COLUMNS - 1 && layout.last_goes_on() {
+            sheet.cols.extend((OLD_COLUMNS..MAX_COLS).map(|col| (col, info)));
+        }
+        sheet.cols.insert(u32::from(col), info);
     }
     for (&r, row) in &s.rows {
-        let px = pt_to_px(f64::from(row.height) / 20.0);
-        let info = LineInfo {
-            custom: row.custom_height,
+        let mut info = LineInfo {
             hidden: row.hidden,
-            size: (row.custom_height || (px - sheet.default_row_height).abs() > 0.5).then_some(px),
             outline: row.outline,
             collapsed: row.collapsed,
             style: row.format.map(|f| style(Some(f))).filter(|&id| id != StyleId::DEFAULT),
-            xlsx_width: None,
+            ..LineInfo::default()
         };
+        set_row_height(&mut info, f64::from(row.height) / 20.0, row.custom_height, sheet.default_row_height);
+        // Where the rows without anything are hidden, a row that is shown says how high it is.
+        if !row.hidden {
+            info.size = info.size.or(sheet.usual_row_size());
+        }
         if info != LineInfo::default() {
             sheet.rows.insert(r, info);
         }
-    }
-    if let Some(v) = s.view {
-        sheet.show_formulas = v.show_formulas;
-        sheet.show_gridlines = v.show_gridlines;
-        sheet.show_headings = v.show_headings;
-        sheet.show_zeros = v.show_zeros;
-        sheet.right_to_left = v.right_to_left;
     }
     sheet.validations = s.validations.iter().filter_map(validation_of).collect();
     if let Some(text) = &s.print_area {
@@ -298,16 +429,7 @@ fn validation_of(v: &x::DataValidation) -> Option<Validation> {
     Some(Validation {
         ranges,
         kind,
-        op: match v.operator {
-            x::Operator::NotBetween => CfOperator::NotBetween,
-            x::Operator::Equal => CfOperator::Equal,
-            x::Operator::NotEqual => CfOperator::NotEqual,
-            x::Operator::Greater => CfOperator::Greater,
-            x::Operator::Less => CfOperator::Less,
-            x::Operator::GreaterOrEqual => CfOperator::GreaterOrEqual,
-            x::Operator::LessOrEqual => CfOperator::LessOrEqual,
-            _ => CfOperator::Between,
-        },
+        op: operator(v.operator),
         f1,
         f2: v.formula2.clone(),
         allow_blank: v.allow_blank,
@@ -324,6 +446,19 @@ fn validation_of(v: &x::DataValidation) -> Option<Validation> {
         },
         show_error: v.show_error,
     })
+}
+
+fn operator(o: x::Operator) -> CfOperator {
+    match o {
+        x::Operator::NotBetween => CfOperator::NotBetween,
+        x::Operator::Equal => CfOperator::Equal,
+        x::Operator::NotEqual => CfOperator::NotEqual,
+        x::Operator::Greater => CfOperator::Greater,
+        x::Operator::Less => CfOperator::Less,
+        x::Operator::GreaterOrEqual => CfOperator::GreaterOrEqual,
+        x::Operator::LessOrEqual => CfOperator::LessOrEqual,
+        _ => CfOperator::Between,
+    }
 }
 
 fn color(c: x::Color) -> Color {
@@ -344,22 +479,28 @@ fn font_of(f: &x::Font) -> Font {
     font.bold = f.bold;
     font.italic = f.italic;
     font.strike = f.strike;
-    font.underline = match f.underline {
-        x::Underline::Single => Underline::Single,
-        x::Underline::Double => Underline::Double,
-        x::Underline::SingleAccounting => Underline::SingleAccounting,
-        x::Underline::DoubleAccounting => Underline::DoubleAccounting,
-        _ => Underline::None,
-    };
+    font.underline = underline(f.underline);
     font.vert = match f.script {
         x::Script::Superscript => VertAlign::Superscript,
         x::Script::Subscript => VertAlign::Subscript,
         _ => VertAlign::Baseline,
     };
     font.color = color(f.color);
-    font.family = f.family;
-    font.charset = f.charset;
+    font.auto_color = font.color == Color::Auto;
+    font.family = f.family.and_then(crate::styles::own_family);
+    // The letters of western Europe are what a font without one has.
+    font.charset = f.charset.filter(|&charset| charset != 0);
     font
+}
+
+fn underline(u: x::Underline) -> Underline {
+    match u {
+        x::Underline::Single => Underline::Single,
+        x::Underline::Double => Underline::Double,
+        x::Underline::SingleAccounting => Underline::SingleAccounting,
+        x::Underline::DoubleAccounting => Underline::DoubleAccounting,
+        _ => Underline::None,
+    }
 }
 
 fn border_style(s: x::BorderStyle) -> BorderStyle {
