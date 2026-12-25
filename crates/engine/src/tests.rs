@@ -2692,7 +2692,7 @@ fn sorting_refilters_a_table_beside_a_sheet_autofilter() {
         let sh = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap();
         let note =
             FilterCriterion::Values { values: vec!["x".into()], blanks: false, identities: Vec::new(), dates: Vec::new(), calendar_type: None };
-        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("E1:E4").unwrap(), criteria: vec![(0, note)] });
+        sh.autofilter = Some(AutoFilter { range: RangeRef::parse("E1:E4").unwrap(), criteria: vec![(0, note)], no_button: vec![] });
         sh.tables[0].filter = vec![(
             1,
             FilterCriterion::Values { values: vec!["Keep".into()], blanks: false, identities: Vec::new(), dates: Vec::new(), calendar_type: None },
@@ -4576,7 +4576,13 @@ fn deleting_a_3d_span_end_sheet_keeps_the_rest() {
 
 #[test]
 fn workbook_view_roundtrips_after_sheet_deletion_and_reordering() {
-    let view = gridcraft_model::WorkbookView { show_sheet_tabs: false, show_horizontal_scroll: true, show_vertical_scroll: false, tab_ratio: 350 };
+    let view = gridcraft_model::WorkbookView {
+        show_sheet_tabs: false,
+        show_horizontal_scroll: true,
+        show_vertical_scroll: false,
+        tab_ratio: 350,
+        first_tab: 0,
+    };
     for (initial_active, command, params, expected_order, expected_active) in [
         ("Third", "home.deleteSheet", json!({"sheet": "First"}), vec!["Second", "Third"], 1),
         ("Third", "home.deleteSheet", json!({"sheet": "Third"}), vec!["First", "Second"], 1),
@@ -8883,11 +8889,18 @@ fn editing_quote_prefixed_text_keeps_it_text() {
         s.execute("cell.set", json!({"cell": cell, "input": edit})).unwrap();
         assert_eq!(v(&s, &cell), before, "{cell}");
     }
-    // Plain text is shown as typed, without a prefix.
-    s.execute("cell.set", json!({"cell": "B1", "input": "hello"})).unwrap();
-    let d = s.doc().unwrap();
-    assert_eq!(crate::display::edit_text(&d.wb, d.wb.active().unwrap(), CellRef::parse("B1").unwrap()), "hello");
+    // Plain text is shown as typed: without a prefix, or with the one it needs no more.
+    for input in ["'hello", "hello"] {
+        s.execute("cell.set", json!({"cell": "B1", "input": input})).unwrap();
+        let d = s.doc().unwrap();
+        let sheet = d.wb.active().unwrap();
+        let at = CellRef::parse("B1").unwrap();
+        assert_eq!(crate::display::edit_text(&d.wb, sheet, at), input);
+        assert_eq!(d.wb.styles.get(sheet.style_id(at)).quote_prefix, input.starts_with('\''), "what a file says of it");
+        assert_eq!(sheet.value(at), Value::text("hello"));
+    }
 }
+
 #[test]
 fn csv_as_text_keeps_identifier_columns_as_written() {
     let csv = "gtin,zip,flag,day\n8435392892278,01234,TRUE,2026-03-04\n";
@@ -9390,6 +9403,28 @@ fn convert_to_number_turns_numbers_stored_as_text_into_numbers() {
     assert_eq!(value(&mut s, "A1"), json!("123"));
 }
 
+/// Somebody who says so sees no green corner for a number kept as text, and the cell keeps it when rows move.
+#[test]
+fn an_ignored_error_shows_no_corner() {
+    let mut s = Session::new();
+    s.new_workbook();
+    s.execute("range.setValues", json!({"range": "A1", "values": [["'01"], ["'02"], ["'03"]]})).unwrap();
+    let marks = |s: &Session| {
+        let sheet = s.doc().unwrap().wb.active().unwrap();
+        (0..6).filter(|row| crate::cmd::formulas::marks_number_as_text(sheet, CellRef::new(*row, 0))).collect::<Vec<u32>>()
+    };
+    assert_eq!(marks(&s), [0, 1, 2]);
+    s.execute("formulas.ignoreError", json!({"range": "A2:A3"})).unwrap();
+    s.execute("formulas.ignoreError", json!({"range": "A3"})).unwrap();
+    assert_eq!(marks(&s), [0]);
+    s.execute("home.insertRows", json!({"rows": "1:2"})).unwrap();
+    assert_eq!(marks(&s), [2]);
+    let ranges: Vec<String> = s.doc().unwrap().wb.sheets[0].ignored_errors.iter().flat_map(|i| i.ranges.iter().map(|r| r.a1())).collect();
+    assert_eq!(ranges, ["A4:A5"]);
+    s.execute("home.deleteRows", json!({"rows": "4:5"})).unwrap();
+    assert!(s.doc().unwrap().wb.sheets[0].ignored_errors.is_empty());
+}
+
 #[test]
 fn saving_csv_keeps_leading_empty_columns_and_rows() {
     let wb = gridcraft_xlsx::read_csv(b",x\r\n\r\n,,y\r\n", &gridcraft_xlsx::CsvOptions::default()).unwrap();
@@ -9855,6 +9890,7 @@ mod python_cells;
 mod python_commands;
 mod python_files;
 mod rich_text;
+mod row_heights;
 
 #[test]
 fn text_to_columns_keeps_a_mid_field_quote() {

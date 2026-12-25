@@ -611,7 +611,7 @@ fn paste_validations(
         // times the tiles, and a tiled paste covers at most 4 million cells. The range limit below
         // applies to the cuts.
         cleared =
-            populated_runs(src_sheet, src, transpose, pasted.start, 0..=i64::from(tiles_r) - 1, 0..=i64::from(tiles_c) - 1, skip_rows, u64::MAX)
+            populated_runs(src_sheet, src, transpose, pasted.start, (0..=i64::from(tiles_r) - 1, 0..=i64::from(tiles_c) - 1), skip_rows, u64::MAX)
                 .ok_or_else(|| EngineError::Other(TOO_MANY_VALIDATION_AREAS.into()))?;
     }
     let mut total = 0usize;
@@ -720,15 +720,15 @@ fn tile_offsets(part: RangeRef, src: RangeRef, transpose: bool) -> (i64, i64, i6
 }
 
 /// The destination cells a Skip Blanks copy writes where the block holds something, in every tile,
-/// joined into runs. The destination's rules over them are cut before the copy is added. `None`
-/// when the populated cells times the tiles pass `max_cells`.
+/// joined into runs. The destination's rules over them are cut before the copy is added. The tiles
+/// are given as rows and columns of them, counted from the `anchor`. `None` when the populated
+/// cells times the tiles pass `max_cells`.
 pub(crate) fn populated_runs(
     src_sheet: &gridcraft_model::Sheet,
     src: RangeRef,
     transpose: bool,
     anchor: CellRef,
-    rows: std::ops::RangeInclusive<i64>,
-    cols: std::ops::RangeInclusive<i64>,
+    (rows, cols): (std::ops::RangeInclusive<i64>, std::ops::RangeInclusive<i64>),
     skip_rows: &BTreeSet<u32>,
     max_cells: u64,
 ) -> Option<Vec<RangeRef>> {
@@ -910,8 +910,7 @@ pub(crate) fn copy_cond_formats(cx: &mut crate::cmd::Ctx, dest_sheet: usize, rul
                 plan.src,
                 plan.transpose,
                 plan.anchor,
-                plan.rows.clone(),
-                plan.cols.clone(),
+                (plan.rows.clone(), plan.cols.clone()),
                 plan.skip_rows,
                 MAX_CF_COPY_PIECES,
             )

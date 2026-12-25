@@ -235,6 +235,11 @@ pub struct Font {
     pub condense: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub extend: bool,
+    /// While `color` is [`Color::Auto`]: the file gives the font no colour, so a save gives it none either. Without this an
+    /// automatic colour is written as the theme's text colour, as Excel does in a new workbook; LibreOffice shows a font
+    /// without a colour light on a dark fill, and one in the text colour as it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_color: bool,
 }
 
 fn default_minor() -> bool {
@@ -247,7 +252,7 @@ impl Hash for Font {
         self.name.hash(h);
         self.size.to_bits().hash(h);
         (self.bold, self.italic, self.underline, self.strike, self.color, self.vert, self.charset, self.family, self.minor, self.outline).hash(h);
-        (self.shadow, self.condense, self.extend).hash(h);
+        (self.shadow, self.condense, self.extend, self.auto_color).hash(h);
     }
 }
 
@@ -269,6 +274,7 @@ impl Default for Font {
             shadow: false,
             condense: false,
             extend: false,
+            auto_color: false,
         }
     }
 }
@@ -816,6 +822,9 @@ pub struct Style {
     #[serde(flatten)]
     pub num_fmt: NumFmt,
     pub protection: Protection,
+    /// The text of the cell was typed behind an apostrophe, which is no part of it: `'01` stays a text when somebody edits it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quote_prefix: bool,
     /// Differential formats only.
     #[serde(default)]
     pub dxf_stated: DxfStated,
@@ -858,12 +867,12 @@ pub struct NumFmt {
     xlsx_builtin_num_fmt: Option<u8>,
 }
 
-/// Reads the kept XLSX ID, refusing one outside the locale-dependent set (27–36, 50–58).
+/// Reads the kept XLSX ID, refusing one outside the locale-dependent set (5–8, 27–44, 50–58).
 fn locale_builtin_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u8>, D::Error> {
     let id = Option::<u8>::deserialize(d)?;
     match id {
         Some(id) if !NumFmt::is_locale_xlsx_builtin(id) => {
-            Err(serde::de::Error::custom(format!("xlsx_builtin_num_fmt must be a locale-dependent XLSX ID (27–36 or 50–58), not {id}")))
+            Err(serde::de::Error::custom(format!("xlsx_builtin_num_fmt must be a locale-dependent XLSX ID (5–8, 27–44 or 50–58), not {id}")))
         }
         _ => Ok(id),
     }
@@ -889,8 +898,10 @@ impl NumFmt {
         &self.code
     }
 
+    /// The built-in formats that differ from one locale to another: the currencies 5–8, the numbers and accounting formats
+    /// 37–44, and the East Asian dates 27–36 and 50–58. The first two have the code of the United States here.
     fn is_locale_xlsx_builtin(id: u8) -> bool {
-        matches!(id, 27..=36 | 50..=58)
+        matches!(id, 5..=8 | 27..=44 | 50..=58)
     }
 
     /// Keep the file's implied locale-dependent format independently of its display fallback.
@@ -1010,7 +1021,7 @@ mod tests {
         assert_eq!(styles.derive(id, |s| s.num_fmt = NumFmt::new("General")), StyleId::DEFAULT);
 
         // An ID outside the locale-dependent set is refused rather than stored and echoed.
-        for bad in [14, 0, 26, 37, 49, 59, 164] {
+        for bad in [14, 0, 4, 9, 26, 45, 49, 59, 164] {
             json["xlsx_builtin_num_fmt"] = bad.into();
             assert!(serde_json::from_value::<Style>(json.clone()).is_err(), "{bad}");
         }

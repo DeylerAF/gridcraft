@@ -16,6 +16,11 @@ pub const MAX_ENTRIES: usize = 200_000;
 
 const LIMITS: craft_opc::Limits = craft_opc::Limits::new(MAX_ENTRIES, MAX_PART, MAX_TOTAL);
 
+/// One part of a package that is itself in a file of another kind, when it is there and no longer than `maximum`.
+pub(crate) fn part_of(bytes: &[u8], part: &str, maximum: u64) -> Option<Vec<u8>> {
+    craft_opc::LazyPackage::open(bytes, &LIMITS).ok()?.read_limited(part, maximum).ok()?
+}
+
 pub struct Package<'a> {
     opc: craft_opc::LazyPackage<'a>,
     craft: craft_xlsx::Package<'a>,

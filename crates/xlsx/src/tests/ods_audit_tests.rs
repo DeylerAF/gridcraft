@@ -58,6 +58,7 @@ const TESTS: &str = concat!(
 );
 
 const NOT_YET: &str = "not yet checked by this audit";
+const OF_MACROS: &str = "the name the macros of an XLSX workbook use, which an ODS does not hold";
 /// How the window of a program showed the workbook is not its content: a save that leaves it out loses nothing.
 const VIEW_ONLY: &str = "how the window showed the workbook, not its content";
 
@@ -83,6 +84,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Workbook", "preserved_table_styles", Open(NOT_YET)),
     ("Workbook", "phonetics", Open(NOT_YET)),
     ("Workbook", "vba_project", Open(NOT_YET)),
+    ("Workbook", "code_name", Session(OF_MACROS)),
     ("Workbook", "csv_delimiter", Session("how the text file the workbook came from is written")),
     ("Workbook", "text_form", Session("how the text file the workbook came from is written")),
     ("Workbook", "picture_sources", Kept("a_picture_keeps_its_format_and_what_it_is_a_bitmap_of")),
@@ -99,6 +101,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Sheet", "name", Open(NOT_YET)),
     ("Sheet", "uid", Session("the identity of the sheet in the source file")),
     ("Sheet", "file_id", Session("the identity of the sheet in the source file")),
+    ("Sheet", "code_name", Session(OF_MACROS)),
     ("Sheet", "cells", Open(NOT_YET)),
     ("Sheet", "csv_min_columns", Session("how the text file the workbook came from is written")),
     ("Sheet", "cell_pictures", Named("pictures in cells")),
@@ -109,6 +112,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Sheet", "default_col_width", Open(NOT_YET)),
     ("Sheet", "xlsx_default_col_width", Session("the width in XLSX units; the ODS keeps the default width instead")),
     ("Sheet", "default_row_height", Open(NOT_YET)),
+    ("Sheet", "hides_unused_rows", Kept("the_rows_nobody_uses_stay_hidden")),
     ("Sheet", "xlsx_default_row", Session("the height as the XLSX file gave it; the ODS keeps the default height instead")),
     ("Sheet", "merges", Open(NOT_YET)),
     ("Sheet", "freeze", Open(NOT_YET)),
@@ -129,6 +133,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Sheet", "validations", Open(NOT_YET)),
     ("Sheet", "tables", Kept("autofilters_and_tables_are_written_and_read_back_the_same")),
     ("Sheet", "autofilter", Kept("autofilters_and_tables_are_written_and_read_back_the_same")),
+    ("Sheet", "ignored_errors", Named("the errors marked to be ignored")),
     ("Sheet", "comments", Open(NOT_YET)),
     ("Sheet", "hyperlinks", Open(NOT_YET)),
     ("Sheet", "charts", Open("known loss: chart titles, axes, legends, labels, colours and trendlines")),
@@ -170,6 +175,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Style", "align", Open(NOT_YET)),
     ("Style", "num_fmt", Kept("every_code_reads_back_with_the_same_display")),
     ("Style", "protection", Kept("the_cell_protection_states_read_back")),
+    ("Style", "quote_prefix", Session("a text of an ODS stays one when it is edited, without an apostrophe that says so")),
     ("Style", "dxf_stated", Session("the XLSX conditional-format flag; the ODS has no equivalent")),
     // Protection (cell)
     ("Protection", "locked", Kept("the_cell_protection_states_read_back")),
@@ -239,6 +245,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("WorkbookView", "show_horizontal_scroll", Session(VIEW_ONLY)),
     ("WorkbookView", "show_vertical_scroll", Session(VIEW_ONLY)),
     ("WorkbookView", "tab_ratio", Session(VIEW_ONLY)),
+    ("WorkbookView", "first_tab", Session(VIEW_ONLY)),
     // DefinedName
     ("DefinedName", "name", Open(NOT_YET)),
     ("DefinedName", "scope", Open(NOT_YET)),
@@ -270,6 +277,7 @@ const DECISIONS: &[(&str, &str, Decision)] = &[
     ("Font", "shadow", Open("known loss: shadow letters")),
     ("Font", "condense", Open(NOT_YET)),
     ("Font", "extend", Open(NOT_YET)),
+    ("Font", "auto_color", Kept("a_text_without_a_colour_has_none_in_an_xlsx_either")),
     // Fill
     ("Fill", "pattern", Open(NOT_YET)),
     ("Fill", "fg", Open(NOT_YET)),
@@ -336,6 +344,7 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
             preserved_table_styles,
             phonetics,
             vba_project,
+            code_name,
             csv_delimiter,
             text_form,
             picture_sources,
@@ -353,6 +362,7 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
             name,
             uid,
             file_id,
+            code_name,
             cells,
             csv_min_columns,
             cell_pictures,
@@ -364,6 +374,7 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
             xlsx_default_col_width,
             default_row_height,
             xlsx_default_row,
+            hides_unused_rows,
             merges,
             freeze,
             split_pane,
@@ -383,6 +394,7 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
             validations,
             tables,
             autofilter,
+            ignored_errors,
             comments,
             hyperlinks,
             charts,
@@ -406,7 +418,7 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
         }),
         fields_of!(LineInfo { size, xlsx_width, hidden, outline, collapsed, style, custom }),
         fields_of!(Cell { value, formula, style, py, rich }),
-        fields_of!(Style { font, fill, borders, align, num_fmt, protection, dxf_stated }),
+        fields_of!(Style { font, fill, borders, align, num_fmt, protection, quote_prefix, dxf_stated }),
         fields_of!(Protection { locked, hidden }),
         fields_of!(Alignment { h, v, wrap, shrink, indent, rotation, reading_order, padding, upright }),
         fields_of!(Comment { uid, author, text, replies, other_threads, threaded, resolved, visible, dates, note_box, preserved_note_text }),
@@ -464,11 +476,28 @@ fn audited() -> Vec<(&'static str, Vec<&'static str>)> {
         }),
         fields_of!(CalcSettings { mode, iterative, max_iterations, max_change, precision_as_displayed, r1c1, indirect_reference_syntax }),
         fields_of!(DocProps { title, subject, author, company, keywords, description, custom_properties }),
-        fields_of!(WorkbookView { show_sheet_tabs, show_horizontal_scroll, show_vertical_scroll, tab_ratio }),
+        fields_of!(WorkbookView { show_sheet_tabs, show_horizontal_scroll, show_vertical_scroll, tab_ratio, first_tab }),
         fields_of!(DefinedName { name, scope, formula, comment, hidden }),
         fields_of!(Borders { left, right, top, bottom, diag_down, diag_up }),
         fields_of!(BorderLine { style, color }),
-        fields_of!(Font { name, size, bold, italic, underline, strike, color, vert, charset, family, minor, outline, shadow, condense, extend }),
+        fields_of!(Font {
+            name,
+            size,
+            bold,
+            italic,
+            underline,
+            strike,
+            color,
+            vert,
+            charset,
+            family,
+            minor,
+            outline,
+            shadow,
+            condense,
+            extend,
+            auto_color
+        }),
         fields_of!(Fill { pattern, fg, bg, gradient }),
     ]
 }
@@ -545,6 +574,10 @@ fn triggers() -> Vec<(&'static str, &'static str, Trigger)> {
             first_sheet(wb)
                 .cell_pictures
                 .insert(CellRef::new(0, 0), Arc::new(CellPicture { data: vec![1], mime: "image/png".into(), alt: String::new() }));
+        }),
+        ("Sheet", "ignored_errors", |wb| {
+            let checks = vec![gridcraft_model::ErrorCheck::NumberStoredAsText];
+            first_sheet(wb).ignored_errors.push(gridcraft_model::IgnoredErrors { ranges: vec![RangeRef::parse("A1").unwrap()], checks });
         }),
         ("Sheet", "show_headings", |wb| other_sheet(wb).show_headings = false),
         ("Sheet", "show_formulas", |wb| first_sheet(wb).show_formulas = true),
@@ -629,11 +662,14 @@ fn every_trigger_belongs_to_a_named_decision() {
     }
 }
 
+/// A page-setup field and what sets it.
+type PrintProbe = (&'static str, fn(&mut PrintSettings));
+
 /// One page-setup field set to a value that is not the default, with whatever else the file needs to
 /// hold it (a different first page for a first-page header, say). Each `Kept` page-setup field has one.
-fn print_probes() -> Vec<(&'static str, fn(&mut PrintSettings))> {
+fn print_probes() -> Vec<PrintProbe> {
     use gridcraft_model::{Orientation, PageOrder};
-    let table: [(&'static str, fn(&mut PrintSettings)); 25] = [
+    let table: [PrintProbe; 25] = [
         ("orientation", |p| p.orientation = Orientation::Landscape),
         ("paper", |p| p.paper = "A4".into()),
         ("margins", |p| p.margins = [0.5, 0.6, 1.0, 1.1, 0.4, 0.45]),

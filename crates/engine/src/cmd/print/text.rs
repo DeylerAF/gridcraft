@@ -447,16 +447,112 @@ fn draw_turned(pg: &mut Page, b: &Block, t: &Turned<'_>, (x, y, w, h): (f32, f32
     }
 }
 
+/// Where a line `width` wide begins in a cell at `x`, `w` wide, whose text may be centred over `across` more; `pads` are the
+/// space at the sides of the cell and the indent.
+fn line_start(h_align: HAlign, (x, w, across): (f32, f32, f32), (pad, indent): (f32, f32), width: f32) -> f32 {
+    match h_align {
+        HAlign::Right => x + w - pad - width - indent,
+        HAlign::Center => x + (w + across - width) / 2.0,
+        _ => x + pad + indent,
+    }
+}
+
+/// The colour a cell's text is written in: its number format's, unless a conditional format says one, else its font's.
+fn text_color(look: &Look, format: Option<gridcraft_numfmt::FormatColor>, wb: &Workbook) -> [u8; 3] {
+    let own = rgb_of(look.style.font.color, wb);
+    let by_rule = look.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto);
+    let by_format = format.and_then(gridcraft_numfmt::FormatColor::rgb);
+    if by_rule { own.or(by_format) } else { by_format.or(own) }.unwrap_or([0, 0, 0])
+}
+
+/// How far the letters of `lines` go above and below their baselines; `None` where the font doesn't say.
+fn tallest_letters(pg: &mut Page, lines: &[TextLine], font: Font, size: f32) -> Option<(f32, f32)> {
+    lines
+        .iter()
+        .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+        .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)))
+}
+
+/// Draws the lines under a text and through it: it begins at `x` on the baseline `y` and is `width` wide.
+fn draw_lines(pg: &mut Page, (underline, strike): (Underline, bool), (x, y, width): (f32, f32, f32), size: f32, color: [u8; 3]) {
+    let thick = (size * 0.06).max(0.2);
+    let mut line = |dy: f32| pg.stroke_line(x, y + dy, x + width, y + dy, thick, color);
+    if underline != Underline::None {
+        line(size * 0.12);
+    }
+    if matches!(underline, Underline::Double | Underline::DoubleAccounting) {
+        line(size * 0.24);
+    }
+    if strike {
+        line(size * -0.3);
+    }
+}
+
+/// Draws the pieces of a rich text one after another, from `(x, baseline)` on.
+fn draw_segments(pg: &mut Page, segs: &[Segment], (mut x, baseline): (f32, f32), direction: TextDirection) {
+    for s in segs {
+        let y = baseline - s.rise;
+        if !s.text.is_empty() {
+            pg.text_with_direction(Point::new(x, y), s.size, s.font, s.color, &s.text, direction);
+        }
+        draw_lines(pg, (s.underline, s.strike), (x, y, s.width), s.size, s.color);
+        x += s.width;
+    }
+}
+
+/// A text whose characters stand one under another, with the sizes they are placed by.
+struct Stacked<'a> {
+    lines: &'a [TextLine],
+    font: Font,
+    size: f32,
+    color: [u8; 3],
+    ascent: f32,
+    line_h: f32,
+    /// `None` when the cell says nothing: the characters stand in its middle, as in Excel.
+    h_align: Option<HAlign>,
+    v_align: VAlign,
+    /// The space at the sides of the cell, and the indent.
+    pads: (f32, f32),
+    direction: TextDirection,
+}
+
+/// Draws the characters of a text one under another.
+fn draw_stacked(pg: &mut Page, b: &Block, t: &Stacked<'_>, (x, y, w, h): (f32, f32, f32, f32)) {
+    let (pad, indent) = t.pads;
+    let stacked: String = t.lines.iter().map(|line| line.text.as_str()).collect();
+    let chars: Vec<&str> = stacked.graphemes(true).take(500).collect();
+    let spare = (h - 2.0 * pad - chars.len() as f32 * t.line_h).max(0.0);
+    let above = match t.v_align {
+        VAlign::Top => 0.0,
+        VAlign::Bottom => spare,
+        VAlign::Center | VAlign::Justify | VAlign::Distributed => spare / 2.0,
+    };
+    let widest = chars.iter().map(|ch| gridcraft_pdf::text_width(t.font, t.size, ch)).fold(0.0, f32::max);
+    let left = match t.h_align {
+        None | Some(HAlign::Center) => x + (w - widest) / 2.0,
+        Some(HAlign::Right) => x + w - pad - indent - widest,
+        Some(_) => x + pad + indent,
+    };
+    let mut baseline = y + pad + above + t.ascent;
+    for ch in chars {
+        let cw = gridcraft_pdf::text_width(t.font, t.size, ch);
+        pg.text_with_direction(Point::new(b.text_x(left + (widest - cw) / 2.0, cw), baseline), t.size, t.font, t.color, ch, t.direction);
+        baseline += t.line_h;
+        if baseline > y + h + t.line_h {
+            break;
+        }
+    }
+}
+
 pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) {
     let TextPlacement { cell: c, look: l, rect, merged, merges, limits } = placement;
     let (x, y, w, h) = rect;
     let sh = b.sh;
     let wb = b.wb;
     let v = sh.value(c);
-    if v.is_empty() || l.cf.as_ref().is_some_and(|cf| cf.hide_value) {
-        return;
-    }
-    if !sh.show_zeros && v.as_f64() == Some(0.0) {
+    let hidden = l.cf.as_ref().is_some_and(|cf| cf.hide_value) || (!sh.show_zeros && v.as_f64() == Some(0.0));
+    if v.is_empty() || hidden {
         return;
     }
     let st = &l.style;
@@ -473,10 +569,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
     let upright_avail = (h - 2.0 * pad).max(0.0);
     let code = st.num_fmt.as_str();
     let formatted = format_for_print(&v, code, wb);
-    let mut color = formatted.color.and_then(gridcraft_numfmt::FormatColor::rgb).or_else(|| rgb_of(st.font.color, wb)).unwrap_or([0, 0, 0]);
-    if l.cf.as_ref().and_then(|x| x.style.as_ref()).is_some_and(|s| s.font.color != Color::Auto) {
-        color = rgb_of(st.font.color, wb).unwrap_or(color);
-    }
+    let color = text_color(l, formatted.color, wb);
     let is_num = matches!(v, Value::Number(_));
     let wrap = st.align.wraps() && crate::display::cell_can_wrap(wb, sh, c, &v);
     let rot = st.align.rotation;
@@ -539,11 +632,7 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         (true, true) => vec![TextLine { text: text.lines().next().unwrap_or_default().to_string(), direction }],
         (false, _) => vec![TextLine { text, direction }],
     };
-    let extents = lines
-        .iter()
-        .filter_map(|line| pg.text_vertical_extents_with_direction(font, size, &line.text, line.direction))
-        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
-        .map(|(ascent, descent)| (ascent.max(size * 0.8), descent.max(size * 0.22)));
+    let extents = tallest_letters(pg, &lines, font, size);
     let line_h = extents.map_or(size * 1.2, |(ascent, descent)| (ascent + descent + size * 0.2).max(size * 1.2));
     let n = lines.len().max(1) as f32;
     let (ascent, descent) = extents.unwrap_or((size * 0.8, size * 0.22));
@@ -575,89 +664,32 @@ pub(super) fn draw_text(pg: &mut Page, b: &Block, placement: TextPlacement<'_>) 
         return;
     }
     if rot == 255 {
-        // Vertical stacked text.
-        let stacked: String = lines.iter().map(|line| line.text.as_str()).collect();
-        let chars: Vec<&str> = stacked.graphemes(true).take(500).collect();
-        let spare = (h - 2.0 * pad - chars.len() as f32 * line_h).max(0.0);
-        let above = match st.align.v {
-            VAlign::Top => 0.0,
-            VAlign::Bottom => spare,
-            VAlign::Center | VAlign::Justify | VAlign::Distributed => spare / 2.0,
-        };
-        let widest = chars.iter().map(|ch| gridcraft_pdf::text_width(font, size, ch)).fold(0.0, f32::max);
-        // In the middle of the cell when nothing else is said, as in Excel.
-        let left = match h_align {
-            _ if matches!(st.align.h, HAlign::General) => x + (w - widest) / 2.0,
-            HAlign::Right => x + w - pad - indent - widest,
-            HAlign::Center => x + (w - widest) / 2.0,
-            _ => x + pad + indent,
-        };
-        let mut yy = y + pad + above + extents.map_or(size * 0.8, |e| e.0);
-        for ch in chars {
-            let cw = gridcraft_pdf::text_width(font, size, ch);
-            pg.text_with_direction(Point::new(b.text_x(left + (widest - cw) / 2.0, cw), yy), size, font, color, ch, direction);
-            yy += line_h;
-            if yy > y + h + line_h {
-                break;
-            }
-        }
+        let ascent = extents.map_or(size * 0.8, |e| e.0);
+        let h_align = if matches!(st.align.h, HAlign::General) { None } else { Some(h_align) };
+        let stacked = Stacked { lines: &lines, font, size, color, ascent, line_h, h_align, v_align: st.align.v, pads: (pad, indent), direction };
+        draw_stacked(pg, b, &stacked, rect);
         pg.restore();
         return;
     }
     if let Some(segs) = &rich {
         let total: f32 = segs.iter().map(|s| s.width).sum();
-        let lx = match h_align {
-            HAlign::Right => x + w - pad - total - indent,
-            HAlign::Center => x + (w + across - total) / 2.0,
-            _ => x + pad + indent,
-        };
-        let ly = first_baseline;
-        if ly - size <= y + h && ly >= y - line_h {
-            let mut sx = b.text_x(lx, total);
-            for s in segs {
-                let base = ly - s.rise;
-                if !s.text.is_empty() {
-                    pg.text_with_direction(Point::new(sx, base), s.size, s.font, s.color, &s.text, direction);
-                }
-                if s.underline != Underline::None {
-                    let uw = (s.size * 0.06).max(0.2);
-                    pg.stroke_line(sx, base + s.size * 0.12, sx + s.width, base + s.size * 0.12, uw, s.color);
-                    if matches!(s.underline, Underline::Double | Underline::DoubleAccounting) {
-                        pg.stroke_line(sx, base + s.size * 0.24, sx + s.width, base + s.size * 0.24, uw, s.color);
-                    }
-                }
-                if s.strike {
-                    pg.stroke_line(sx, base - s.size * 0.3, sx + s.width, base - s.size * 0.3, (s.size * 0.06).max(0.2), s.color);
-                }
-                sx += s.width;
-            }
+        let lx = line_start(h_align, (x, w, across), (pad, indent), total);
+        if first_baseline - size <= y + h && first_baseline >= y - line_h {
+            draw_segments(pg, segs, (b.text_x(lx, total), first_baseline), direction);
         }
         pg.restore();
         return;
     }
     for (i, line) in lines.iter().enumerate() {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &line.text, line.direction);
-        let lx = match h_align {
-            HAlign::Right => x + w - pad - lw - indent,
-            HAlign::Center => x + (w + across - lw) / 2.0,
-            _ => x + pad + indent,
-        };
+        let lx = line_start(h_align, (x, w, across), (pad, indent), lw);
         let ly = first_baseline + i as f32 * (line_h + between) - rise;
         if ly - size > y + h || ly < y - line_h {
             continue;
         }
         let lx = b.text_x(lx, lw);
         pg.text_with_direction(Point::new(lx, ly), size, font, color, &line.text, line.direction);
-        if st.font.underline != Underline::None {
-            let uw = (size * 0.06).max(0.2);
-            pg.stroke_line(lx, ly + size * 0.12, lx + lw, ly + size * 0.12, uw, color);
-            if matches!(st.font.underline, Underline::Double | Underline::DoubleAccounting) {
-                pg.stroke_line(lx, ly + size * 0.24, lx + lw, ly + size * 0.24, uw, color);
-            }
-        }
-        if st.font.strike {
-            pg.stroke_line(lx, ly - size * 0.3, lx + lw, ly - size * 0.3, (size * 0.06).max(0.2), color);
-        }
+        draw_lines(pg, (st.font.underline, st.font.strike), (lx, ly, lw), size, color);
     }
     pg.restore();
 }

@@ -291,6 +291,9 @@ fn printing(name: &str) -> Option<PathBuf> {
 /// A page to be measured: its name, and its file, with the body in the middle of its height or not.
 type Printed<'a> = (&'a str, &'a dyn Fn(bool) -> Vec<u8>);
 
+/// Makes a package with one page, centred or not.
+type PageOf<'a> = Box<dyn Fn(bool) -> Vec<u8> + 'a>;
+
 /// The top and the bottom margin of the body in what LibreOffice prints of each page, in inches. Each page has the value 1
 /// in its first cell and nothing else, which stands below the top margin, and halfway between the two when the body is
 /// centred. The `plain` page, without header and footer and with margins of an inch, says where the cell stands in its row.
@@ -429,7 +432,8 @@ fn the_margins_follow_the_header_and_footer_as_libreoffice_prints_them() {
     // has text or not. (Measured in what LibreOffice prints, see `libreoffice_prints_the_body_where_the_reader_puts_it`.)
     const LINE: f32 = 11.17 / 72.0;
     // (header text?, header (minimum, spacing), footer text?, footer (minimum, spacing), top, bottom)
-    let cases: [(bool, (f32, f32), bool, (f32, f32), f32, f32); 6] = [
+    type Case = (bool, (f32, f32), bool, (f32, f32), f32, f32);
+    let cases: [Case; 6] = [
         (true, (0.2, 0.1), false, (0.2, 0.1), 0.8 + 0.1 + LINE, 0.8 + 0.1 + LINE),
         (true, (1.0, 1.0), false, (0.2953, 0.0984), 0.8 + 1.0 + LINE, 0.8 + 0.2953),
         (true, (1.0, 0.0), false, (0.2, 0.0), 0.8 + 1.0, 0.8 + 0.2),
@@ -514,8 +518,7 @@ fn libreoffice_prints_the_body_where_the_workbook_has_its_margins() {
         ("wide", PrintSettings { margins: [0.5, 0.5, 1.5, 1.25, 0.5, 0.25], header: "Head".into(), ..usual.clone() }),
         ("narrow", PrintSettings { margins: [0.5, 0.5, 0.3, 0.25, 0.3, 0.3], ..usual.clone() }),
     ];
-    let pages: Vec<(&str, Box<dyn Fn(bool) -> Vec<u8> + '_>)> =
-        wants.iter().map(|(name, want)| (*name, Box::new(|centred| page_of(want, centred)) as Box<dyn Fn(bool) -> Vec<u8> + '_>)).collect();
+    let pages: Vec<(&str, PageOf<'_>)> = wants.iter().map(|(name, want)| (*name, Box::new(|centred| page_of(want, centred)) as PageOf<'_>)).collect();
     let printed: Vec<Printed<'_>> = pages.iter().map(|(name, page)| (*name, page.as_ref())).collect();
     for ((name, want), (top, bottom)) in wants.iter().zip(printed_margins(&scratch, &plain_page, &printed)) {
         assert!((top - want.margins[2]).abs() < PRINTED, "{name}: the body starts at {top}, not at {}", want.margins[2]);
@@ -638,9 +641,9 @@ fn libreoffice_prints_the_body_where_the_reader_puts_it() {
     let styles = format!("{}{}{}", sized(8), sized(10), sized(20));
     let page = |header: (f32, f32), footer: (f32, f32), children: String| {
         let styles = styles.clone();
-        Box::new(move |centred: bool| master_package(&styles, 1.0, header, footer, &children, centred)) as Box<dyn Fn(bool) -> Vec<u8>>
+        Box::new(move |centred: bool| master_package(&styles, 1.0, header, footer, &children, centred)) as PageOf<'static>
     };
-    let mut pages: Vec<(&str, Box<dyn Fn(bool) -> Vec<u8>>)> =
+    let mut pages: Vec<(&str, PageOf<'static>)> =
         parts_of_several_lines().into_iter().map(|(name, children, ..)| (name, page((0.0, 0.0), (0.0, 0.0), children))).collect();
     let both = |header: &str, footer: &str| format!("<style:header>{header}</style:header><style:footer>{footer}</style:footer>");
     pages.push(("usual", page((0.2953, 0.0984), (0.2953, 0.0984), both(&para("a"), &para("b")))));

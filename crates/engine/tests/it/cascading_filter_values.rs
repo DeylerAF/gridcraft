@@ -349,7 +349,7 @@ fn imported_filters_keep_choices_and_statistics_inside_the_grid() {
         for (row, value) in [(MAX_ROWS - 2, 1.0), (MAX_ROWS - 1, 9.0), (MAX_ROWS, 100.0)] {
             sh.set_cell(CellRef::new(row, 0), Cell { value: Value::Number(value), ..Default::default() });
         }
-        sh.autofilter = Some(AutoFilter { range, criteria: vec![(0, criterion)] });
+        sh.autofilter = Some(AutoFilter { range, criteria: vec![(0, criterion)], no_button: vec![] });
         let doc = s.doc().unwrap();
         let before = doc.wb.clone();
         let expected = vec![("1".into(), false), ("9".into(), true)];
@@ -430,6 +430,7 @@ fn large_values_criteria_preserve_unicode_case_and_blank_matching() {
     sh.autofilter = Some(AutoFilter {
         range: RangeRef::new(CellRef::new(0, 0), CellRef::new(5_003, 1)),
         criteria: vec![(0, FilterCriterion::Values { values: selected, blanks: true, identities: vec![], dates: vec![], calendar_type: None })],
+        no_button: vec![],
     });
     let choices = filter_values(&s.doc().unwrap().wb, 0, 1);
     let mut expected: Vec<_> = (1..=5_000).map(|n| (n.to_string(), true)).collect();

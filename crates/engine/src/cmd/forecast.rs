@@ -425,6 +425,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
                     unique_name: None,
                     query_field_id: None,
                     xml: None,
+                    no_button: None,
                 })
                 .collect(),
             style: "TableStyleMedium2".into(),

@@ -193,7 +193,8 @@ fn step_edge(sheet: &Sheet, r: RangeRef, anchor: RangeRef, d: i64, cols: bool) -
             }
             t = n;
         }
-        t
+        // Nothing is shown that way: the edge stays.
+        if hidden(t) { from } else { t }
     };
     let span = |x: &RangeRef| {
         if cols { (i64::from(x.start.col), i64::from(x.end.col)) } else { (i64::from(x.start.row), i64::from(x.end.row)) }

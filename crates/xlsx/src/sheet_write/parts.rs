@@ -63,15 +63,33 @@ fn filter_operator(op: &str) -> &'static str {
 const GC_FILTER_EXT_URI: &str = "{D7C4E9A1-2943-4B8E-9A11-6F8B2C4D5E01}";
 const GC_FILTER_NS: &str = "https://gridcraft.app/ns/spreadsheetml/2026/filter";
 
-pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mut Out) -> String {
-    let mut s = format!("<autoFilter ref=\"{}\"", range.a1());
-    if criteria.is_empty() {
+/// `no_button` is [`gridcraft_model::AutoFilter::no_button`].
+pub(super) fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], no_button: &[(u32, NoButton)], out: &mut Out) -> String {
+    let mut s = format!("<autoFilter ref=\"{}\"", range.corners());
+    let mut columns: BTreeMap<u32, (Option<&FilterCriterion>, Option<NoButton>)> = BTreeMap::new();
+    for (col, c) in criteria {
+        columns.entry(*col).or_default().0 = Some(c);
+    }
+    for (col, why) in no_button.iter().filter(|(col, _)| *col < range.width()) {
+        columns.entry(*col).or_default().1 = Some(*why);
+    }
+    if columns.is_empty() {
         s.push_str("/>");
         return s;
     }
     s.push('>');
-    for (col, c) in criteria {
-        let _ = write!(s, "<filterColumn colId=\"{col}\">");
+    for (col, (criterion, why)) in columns {
+        let _ = write!(s, "<filterColumn colId=\"{col}\"");
+        s.push_str(match why {
+            Some(NoButton::Hidden) => " hiddenButton=\"1\"",
+            Some(NoButton::NotShown) => " showButton=\"0\"",
+            None => "",
+        });
+        let Some(c) = criterion else {
+            s.push_str("/>");
+            continue;
+        };
+        s.push('>');
         match c {
             FilterCriterion::Values { values, blanks, dates, calendar_type, .. } => {
                 let _ = write!(s, "<filters{}", if *blanks { " blank=\"1\"" } else { "" });
@@ -324,7 +342,7 @@ pub(super) fn table_filter(sheet: &Sheet, t: &Table) -> Vec<(u32, FilterCriterio
 
 pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter: &[(u32, FilterCriterion)], out: &mut Out) -> String {
     let mut s =
-        format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), t.range.a1());
+        format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), t.range.corners());
     if !t.header_row {
         s.push_str(" headerRowCount=\"0\"");
     }
@@ -344,7 +362,7 @@ pub(super) fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, filter:
     if t.header_row && t.filter_button {
         let end_row = if t.totals_row { t.range.end.row.saturating_sub(1).max(t.range.start.row) } else { t.range.end.row };
         let r = RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col));
-        s.push_str(&autofilter_xml(r, filter, out));
+        s.push_str(&autofilter_xml(r, filter, &t.no_buttons(), out));
     }
     let _ = write!(s, "<tableColumns count=\"{}\">", cols.len());
     for (i, name) in cols.iter().enumerate() {
@@ -607,7 +625,7 @@ pub(crate) fn password_attrs(h: &gridcraft_model::PasswordHash, prefix: &str) ->
 pub(super) fn protected_ranges_xml(sheet: &Sheet) -> String {
     let mut s = String::new();
     for r in sheet.edit_ranges.iter().filter(|r| !r.ranges.is_empty()) {
-        let sqref: Vec<String> = r.ranges.iter().map(|x| x.a1()).collect();
+        let sqref: Vec<String> = r.ranges.iter().map(RangeRef::corners).collect();
         let _ = write!(s, "<protectedRange name=\"{}\" sqref=\"{}\"", esc_attr(&r.title), sqref.join(" "));
         if let Some(h) = &r.password {
             s.push_str(&password_attrs(h, ""));
@@ -671,6 +689,7 @@ mod tests {
             query_field_id: None,
             unique_name: None,
             xml: None,
+            no_button: None,
         };
         let mut columns: Vec<TableColumn> = (0..10_000).map(|_| col("Total")).collect();
         columns[1] = col("total3");

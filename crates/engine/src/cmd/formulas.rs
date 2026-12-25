@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gridcraft_core::{CellError, CellRef, RangeRef, Value};
-use gridcraft_model::{CalcMode, Cell, DefinedName, Workbook};
+use gridcraft_model::{CalcMode, Cell, DefinedName, ErrorCheck, IgnoredErrors, Sheet, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -92,6 +92,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{range?} → {converted} (numbers stored as text in the range or selection become numbers)",
             has_doc,
             convert_to_number
+        ),
+        cmd!(
+            "formulas.ignoreError",
+            "Ignore Error",
+            [],
+            None,
+            "{range?} (the numbers stored as text in the range or selection show no green corner)",
+            has_doc,
+            ignore_error
         ),
         cmd!(query "formulas.errorChecking", "Error Checking", ["Formulas", "Formula Auditing"], None, "{} → cells with errors", has_doc, error_checking),
         cmd!(query "formulas.evaluateFormula", "Evaluate Formula", ["Formulas", "Formula Auditing"], None, "{cell?, formula?} → steps", has_doc, evaluate_formula),
@@ -1027,6 +1036,37 @@ pub fn number_stored_as_text(cell: &gridcraft_model::Cell) -> Option<f64> {
         Value::Text(t) if cell.formula.is_none() => gridcraft_core::parse::number_stored_as_text(t),
         _ => None,
     }
+}
+
+/// Whether the cell shows a green corner because it holds a number stored as text and nobody said to ignore that.
+pub fn marks_number_as_text(sheet: &Sheet, at: CellRef) -> bool {
+    sheet.cell(at).and_then(number_stored_as_text).is_some() && !sheet.ignores_error(at, ErrorCheck::NumberStoredAsText)
+}
+
+/// Ignore Error: the numbers stored as text in the range stay as they are, without a green corner, here and in Excel.
+fn ignore_error(s: &mut Session, p: &Json) -> Result<Json> {
+    let sheet = target_sheet(s, p)?;
+    let ranges = target_ranges(s, p)?;
+    edit(s, |cx| {
+        let sh = cx.sheet_mut(sheet)?;
+        let checks = vec![ErrorCheck::NumberStoredAsText];
+        let said = match sh.ignored_errors.iter().position(|ignored| ignored.checks == checks) {
+            Some(i) => i,
+            None => {
+                sh.ignored_errors.push(IgnoredErrors { ranges: Vec::new(), checks });
+                sh.ignored_errors.len() - 1
+            }
+        };
+        if let Some(ignored) = sh.ignored_errors.get_mut(said) {
+            for range in ranges {
+                if !ignored.ranges.iter().any(|old| old.contains(range.start) && old.contains(range.end)) {
+                    ignored.ranges.retain(|old| !(range.contains(old.start) && range.contains(old.end)));
+                    ignored.ranges.push(range);
+                }
+            }
+        }
+        Ok(Json::Null)
+    })
 }
 
 /// Convert to Number: each number stored as text in the range becomes that number, keeping the

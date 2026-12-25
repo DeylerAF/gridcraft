@@ -182,6 +182,10 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
         }
         t
     };
+    // Hidden rows at the end of the data are part of what Ctrl+Shift+arrow takes; the ones at the end of the sheet are not.
+    if !extend || to.row == gridcraft_core::MAX_ROWS - 1 || to.col == gridcraft_core::MAX_COLS - 1 {
+        to = back_to_shown(sheet, from, to);
+    }
     if let Some(m) = sheet.merge_at(to)
         && !extend
     {
@@ -220,6 +224,20 @@ pub(super) fn selection_move(s: &mut Session, p: &Json) -> Result<Json> {
         }
     }
     Ok(json!({"selection": sel.a1(), "active": sel.active.a1()}))
+}
+
+/// Where a move from `from` to `to` ends when nothing is shown there: at the last row and column on the way that are.
+fn back_to_shown(sheet: &gridcraft_model::Sheet, from: CellRef, to: CellRef) -> CellRef {
+    let back = |from: u32, to: u32, hidden: &dyn Fn(u32) -> bool| {
+        let mut at = to;
+        while at != from && hidden(at) {
+            at = if at > from { at - 1 } else { at + 1 };
+        }
+        at
+    };
+    // Below the last row somebody uses, all of them are hidden in a sheet that hides the ones nobody does.
+    let last = if sheet.hides_unused_rows { sheet.rows.keys().next_back().copied().unwrap_or(0).max(from.row) } else { to.row };
+    CellRef::new(back(from.row, to.row.min(last), &|row| sheet.is_row_hidden(row)), back(from.col, to.col, &|col| sheet.is_col_hidden(col)))
 }
 
 pub(super) fn selection_next(s: &mut Session, p: &Json) -> Result<Json> {

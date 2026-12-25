@@ -526,6 +526,7 @@ mod tests {
             unique_name: None,
             query_field_id: None,
             xml: None,
+            no_button: None,
         };
         sheet.tables.push(Table {
             id: 1,

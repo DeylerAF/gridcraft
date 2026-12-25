@@ -293,13 +293,16 @@ fn do_sort(s: &mut Session, sheet: usize, r: RangeRef, header: bool, keys: Vec<S
         shm.cell_pictures.extend(pictures);
         for (i, h) in heights.into_iter().enumerate() {
             let row = body.start.row + i as u32;
+            // A row that is shown stays so where the ones without a size are hidden.
+            let usual = shm.usual_row_size().filter(|_| !shm.is_row_hidden(row));
             match h {
                 Some(info) => {
-                    shm.rows.insert(row, LineInfo { hidden: shm.rows.get(&row).is_some_and(|x| x.hidden), ..info });
+                    let hidden = shm.rows.get(&row).is_some_and(|x| x.hidden);
+                    shm.rows.insert(row, LineInfo { hidden, size: info.size.or(usual), ..info });
                 }
                 None => {
                     if let Some(e) = shm.rows.get_mut(&row) {
-                        e.size = None;
+                        e.size = usual;
                     }
                 }
             }

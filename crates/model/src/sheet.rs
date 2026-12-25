@@ -149,6 +149,9 @@ pub struct Sheet {
     /// sheet by its id keeps finding it; 0 for a sheet the file did not have. Not in JSON.
     #[serde(skip)]
     pub file_id: u32,
+    /// The name the macros of the workbook know the sheet by (`codeName`). A copy has none until Excel gives it one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_name: Option<String>,
     pub cells: CellStore,
     /// Imported CSV width when empty trailing fields extend beyond the used range.
     /// This constrains CSV saves without making empty fields into cells.
@@ -174,6 +177,10 @@ pub struct Sheet {
     /// How the XLSX file gave the default row height.
     #[serde(skip)]
     pub xlsx_default_row: Option<XlsxDefaultRow>,
+    /// The rows without a size of their own are hidden (`zeroHeight`): the sheet ends where the rows somebody uses do. The
+    /// ones that are shown have a size, the usual one too (see [`Sheet::usual_row_size`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hides_unused_rows: bool,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
@@ -207,6 +214,9 @@ pub struct Sheet {
     pub validations: Vec<Validation>,
     pub tables: Vec<Table>,
     pub autofilter: Option<AutoFilter>,
+    /// The cells that show no green corner for what a check finds in them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_errors: Vec<crate::IgnoredErrors>,
     #[serde(with = "crate::cellmap")]
     pub comments: BTreeMap<CellRef, Comment>,
     #[serde(with = "crate::cellmap")]
@@ -284,6 +294,7 @@ impl Sheet {
             name: name.into(),
             uid: SheetUid::fresh(),
             file_id: 0,
+            code_name: None,
             cells: CellStore::new(),
             csv_min_columns: 0,
             cell_pictures: BTreeMap::new(),
@@ -295,6 +306,7 @@ impl Sheet {
             xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             xlsx_default_row: None,
+            hides_unused_rows: false,
             merges: vec![],
             freeze: None,
             split_pane: None,
@@ -314,6 +326,7 @@ impl Sheet {
             validations: vec![],
             tables: vec![],
             autofilter: None,
+            ignored_errors: vec![],
             comments: BTreeMap::new(),
             hyperlinks: BTreeMap::new(),
             charts: vec![],
@@ -681,8 +694,8 @@ impl Sheet {
 
     /// Whether this cell has a table or ordinary AutoFilter dropdown.
     pub fn has_filter_button(&self, c: CellRef) -> bool {
-        self.autofilter.as_ref().is_some_and(|af| af.range.start.row == c.row && af.range.contains(c))
-            || self.tables.iter().any(|t| t.filter_button && t.header_row && t.range.start.row == c.row && t.range.contains(c))
+        self.autofilter.as_ref().is_some_and(|af| af.range.start.row == c.row && af.has_button(c.col))
+            || self.tables.iter().any(|t| t.range.start.row == c.row && t.has_button(c.col))
     }
 
     /// Horizontal header space in unzoomed grid units (96 units per inch).
@@ -704,11 +717,43 @@ impl Sheet {
         match self.rows.get(&row) {
             Some(i) if i.hidden => 0.0,
             Some(LineInfo { size: Some(h), .. }) => *h,
-            _ => self.default_row_height,
+            _ => self.usual_row_height(),
         }
     }
+    /// The height of a row without a size of its own: none where such rows are hidden.
+    pub fn usual_row_height(&self) -> f32 {
+        if self.hides_unused_rows { 0.0 } else { self.default_row_height }
+    }
+    /// The size of a row that is as high as the others: none, or where that would hide it, the default height.
+    pub fn usual_row_size(&self) -> Option<f32> {
+        self.hides_unused_rows.then_some(self.default_row_height)
+    }
     pub fn is_row_hidden(&self, row: u32) -> bool {
-        self.rows.get(&row).is_some_and(|r| r.hidden)
+        self.rows.get(&row).map_or(self.hides_unused_rows, |r| r.hidden || (self.hides_unused_rows && r.size.is_none()))
+    }
+    /// Shows the rows from `first` to `last`, the ones hidden because nobody uses them too.
+    pub fn show_rows(&mut self, first: u32, last: u32) {
+        let last = last.min(gridcraft_core::MAX_ROWS - 1);
+        if first == 0 && last == gridcraft_core::MAX_ROWS - 1 {
+            self.hides_unused_rows = false;
+        }
+        let usual = self.usual_row_size();
+        if usual.is_some() {
+            for row in first..=last {
+                let info = self.rows.entry(row).or_default();
+                info.size = info.size.or(usual);
+            }
+        }
+        for (_, info) in self.rows.range_mut(first..=last.max(first)) {
+            info.hidden = false;
+            if info.size == Some(0.0) {
+                info.size = usual;
+            }
+        }
+    }
+    /// Whether the cell shows nothing for what `check` finds in it.
+    pub fn ignores_error(&self, c: CellRef, check: crate::ErrorCheck) -> bool {
+        self.ignored_errors.iter().any(|ignored| ignored.checks.contains(&check) && ignored.ranges.iter().any(|range| range.contains(c)))
     }
     /// Whether `row` is hidden by an applied filter: a hidden row below the header of the
     /// sheet AutoFilter while it has criteria, or a hidden data row of a filtered table.
@@ -728,11 +773,11 @@ impl Sheet {
     }
     /// Y offset (points) of the top of `row`.
     pub fn row_top(&self, row: u32) -> f64 {
-        let mut y = row as f64 * self.default_row_height as f64;
-        for (r, info) in self.rows.range(..row) {
-            let _ = r;
-            let h = if info.hidden { 0.0 } else { info.size.unwrap_or(self.default_row_height) };
-            y += h as f64 - self.default_row_height as f64;
+        let usual = self.usual_row_height();
+        let mut y = row as f64 * usual as f64;
+        for (_, info) in self.rows.range(..row) {
+            let h = if info.hidden { 0.0 } else { info.size.unwrap_or(usual) };
+            y += h as f64 - usual as f64;
         }
         y
     }
@@ -746,7 +791,7 @@ impl Sheet {
     }
     /// Row containing y (points from the top), clamped.
     pub fn row_at(&self, y: f64) -> u32 {
-        line_at(y, self.default_row_height as f64, &self.rows, gridcraft_core::MAX_ROWS)
+        line_at(y, self.usual_row_height() as f64, &self.rows, gridcraft_core::MAX_ROWS)
     }
     pub fn col_at(&self, x: f64) -> u32 {
         line_at(x, self.default_col_width as f64, &self.cols, gridcraft_core::MAX_COLS)

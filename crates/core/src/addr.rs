@@ -242,6 +242,11 @@ impl RangeRef {
         if self.is_full_cols() && !self.is_full_rows() {
             return format!("{}:{}", col_to_letters(self.start.col), col_to_letters(self.end.col));
         }
+        self.corners()
+    }
+    /// The address by its corners, `H1:H1048576` for the whole column H too: what an XLSX file has where it names cells outside
+    /// a formula.
+    pub fn corners(&self) -> String {
         if self.is_single() { self.start.a1() } else { format!("{}:{}", self.start.a1(), self.end.a1()) }
     }
     /// Parses `A1`, `A1:B2`, `$A$1:$B$2`, `A:C`, `3:5` (no sheet prefix).

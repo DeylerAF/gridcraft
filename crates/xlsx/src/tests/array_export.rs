@@ -223,6 +223,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "Output".into(),
@@ -232,6 +233,7 @@ fn calculated_table_column_keeps_formula_and_cell_value() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
         ],
         style: "TableStyleLight1".into(),
@@ -281,6 +283,7 @@ fn this_row_references_are_written_in_long_form() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "Output".into(),
@@ -290,6 +293,7 @@ fn this_row_references_are_written_in_long_form() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
         ],
         style: "TableStyleLight1".into(),
@@ -482,6 +486,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "Output".into(),
@@ -491,6 +496,7 @@ fn implicit_intersection_metadata_distinguishes_table_rows_and_columns() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
         ],
         style: "TableStyleLight1".into(),

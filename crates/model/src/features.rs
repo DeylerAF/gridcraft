@@ -77,6 +77,9 @@ pub struct TableColumn {
     /// deleted; inserted columns are unmapped.
     #[serde(default)]
     pub xml: Option<XmlColumnPr>,
+    /// The column has no filter button while the others of the table have theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_button: Option<NoButton>,
 }
 
 /// A table column's binding to an XML map (`<xmlColumnPr>`).
@@ -138,6 +141,17 @@ impl Table {
     }
     pub fn column_index(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.name.eq_ignore_ascii_case(name))
+    }
+    /// Whether the column `col` of the sheet has a filter button in the heading of this table.
+    pub fn has_button(&self, col: u32) -> bool {
+        self.filter_button
+            && self.header_row
+            && (self.range.start.col..=self.range.end.col).contains(&col)
+            && self.columns.get((col - self.range.start.col) as usize).is_none_or(|column| column.no_button.is_none())
+    }
+    /// The columns without a filter button, as [`AutoFilter::no_button`] has them.
+    pub fn no_buttons(&self) -> Vec<(u32, NoButton)> {
+        (0..).zip(&self.columns).filter_map(|(offset, column)| Some((offset, column.no_button?))).collect()
     }
 }
 
@@ -542,8 +556,11 @@ pub enum AnchorMode {
     /// Move and size with cells (Excel's default; `<xdr:twoCellAnchor>`).
     #[default]
     MoveAndSize,
-    /// Move but don't size with cells (`<xdr:twoCellAnchor editAs="oneCell">` / `<xdr:oneCellAnchor>`).
+    /// Move but don't size with cells (`<xdr:twoCellAnchor editAs="oneCell">`).
     MoveOnly,
+    /// The same in a file that gives the size itself instead of the cell of the far corner (`<xdr:oneCellAnchor>`), so the
+    /// object is as large in a program whose columns are a little wider. Shown and set as [`Self::MoveOnly`].
+    OneCell,
     /// Don't move or size with cells (`editAs="absolute"` / `<xdr:absoluteAnchor>`).
     Absolute,
 }
@@ -1890,11 +1907,89 @@ pub enum FilterCriterion {
     },
 }
 
+/// How a file says that a column of a filter shows no button. A save says it the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NoButton {
+    /// Somebody hid it (`hiddenButton="1"`).
+    Hidden,
+    /// It has no place (`showButton="0"`): Excel writes this for the columns a merged heading covers.
+    NotShown,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AutoFilter {
     pub range: RangeRef,
     /// Column offset within `range` → criterion.
     pub criteria: Vec<(u32, FilterCriterion)>,
+    /// Column offset within `range` → why the column has no button. The others have one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub no_button: Vec<(u32, NoButton)>,
+}
+
+impl AutoFilter {
+    /// Whether the column `col` of the sheet has a filter button.
+    pub fn has_button(&self, col: u32) -> bool {
+        (self.range.start.col..=self.range.end.col).contains(&col)
+            && !self.no_button.iter().any(|(offset, _)| self.range.start.col.checked_add(*offset) == Some(col))
+    }
+}
+
+/// A check that Excel makes of the cells in the background, by its name in an XLSX file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ErrorCheck {
+    /// A formula that gives an error.
+    EvalError,
+    /// A date written with two digits of its year.
+    TwoDigitTextYear,
+    /// A text that would be a number if somebody typed it.
+    NumberStoredAsText,
+    /// A formula unlike the ones beside it.
+    Formula,
+    /// A formula that leaves out cells beside the ones it reads.
+    FormulaRange,
+    /// A formula in a cell that protecting the sheet does not lock.
+    UnlockedFormula,
+    /// A formula that reads empty cells.
+    EmptyCellReference,
+    /// A value that the column of a table does not allow.
+    ListDataValidation,
+    /// A formula unlike the one of its column in a table.
+    CalculatedColumn,
+}
+
+impl ErrorCheck {
+    pub const ALL: [ErrorCheck; 9] = [
+        ErrorCheck::EvalError,
+        ErrorCheck::TwoDigitTextYear,
+        ErrorCheck::NumberStoredAsText,
+        ErrorCheck::Formula,
+        ErrorCheck::FormulaRange,
+        ErrorCheck::UnlockedFormula,
+        ErrorCheck::EmptyCellReference,
+        ErrorCheck::ListDataValidation,
+        ErrorCheck::CalculatedColumn,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ErrorCheck::EvalError => "evalError",
+            ErrorCheck::TwoDigitTextYear => "twoDigitTextYear",
+            ErrorCheck::NumberStoredAsText => "numberStoredAsText",
+            ErrorCheck::Formula => "formula",
+            ErrorCheck::FormulaRange => "formulaRange",
+            ErrorCheck::UnlockedFormula => "unlockedFormula",
+            ErrorCheck::EmptyCellReference => "emptyCellReference",
+            ErrorCheck::ListDataValidation => "listDataValidation",
+            ErrorCheck::CalculatedColumn => "calculatedColumn",
+        }
+    }
+}
+
+/// Cells in which somebody said to ignore what some checks find ("Ignore Error"): they show no green corner for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IgnoredErrors {
+    pub ranges: Vec<RangeRef>,
+    pub checks: Vec<ErrorCheck>,
 }
 
 /// A slicer: an on-sheet filter widget bound to one column of a table, or to one field of a

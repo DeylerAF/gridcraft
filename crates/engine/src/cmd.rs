@@ -292,7 +292,7 @@ pub(crate) fn parse_anchor_mode(s: &str) -> Option<gridcraft_model::AnchorMode> 
 pub(crate) fn anchor_mode_name(m: gridcraft_model::AnchorMode) -> &'static str {
     match m {
         gridcraft_model::AnchorMode::MoveAndSize => "moveAndSize",
-        gridcraft_model::AnchorMode::MoveOnly => "moveOnly",
+        gridcraft_model::AnchorMode::MoveOnly | gridcraft_model::AnchorMode::OneCell => "moveOnly",
         gridcraft_model::AnchorMode::Absolute => "absolute",
     }
 }
@@ -900,7 +900,11 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     if sh.rows.get(&row).is_some_and(|i| i.custom) {
         return;
     }
-    let default = sh.default_row_height;
+    // A row that is hidden because nobody uses it stays hidden, whatever is written in it.
+    if sh.hides_unused_rows && sh.rows.get(&row).is_none_or(|i| i.size.is_none()) {
+        return;
+    }
+    let (default, usual) = (sh.default_row_height, sh.usual_row_size());
     // The letters the default height is made for: those of the workbook's default style, where it holds a line of them.
     let normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT).font.size;
     let base = if one_line(normal) <= default { normal.max(gridcraft_model::DEFAULT_FONT_SIZE) } else { gridcraft_model::DEFAULT_FONT_SIZE };
@@ -915,7 +919,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             && let Some(e) = shm.rows.get_mut(&row)
         {
             {
-                e.size = None;
+                e.size = usual;
                 if *e == gridcraft_model::LineInfo::default() {
                     shm.rows.remove(&row);
                 }
@@ -992,7 +996,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
     }
     let Some(shm) = wb.sheet_mut(si) else { return };
     let e = shm.rows.entry(row).or_default();
-    e.size = if (need - default).abs() < 0.5 { None } else { Some(need) };
+    e.size = if (need - default).abs() < 0.5 { usual } else { Some(need) };
     if *e == gridcraft_model::LineInfo::default() {
         shm.rows.remove(&row);
     }

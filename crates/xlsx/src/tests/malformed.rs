@@ -444,8 +444,8 @@ fn hyperlink_copies_are_bounded() {
     assert_eq!(wb.sheets[0].hyperlinks.len(), 10_000);
 }
 
-/// #2173: every rule of a conditional-format block copies the block's ranges; the kept range
-/// cells (ranges x rules) are capped per sheet.
+/// #2173: every rule of a conditional-format block copies the block's ranges; the kept copies
+/// (ranges x rules) are capped per sheet.
 #[test]
 fn conditional_format_range_copies_are_bounded() {
     let sq = (1..=10_000).map(|r| format!("A{r}")).collect::<Vec<_>>().join(" ");
@@ -453,38 +453,37 @@ fn conditional_format_range_copies_are_bounded() {
     let body = format!(r#"<sheetData/><conditionalFormatting sqref="{sq}">{rules}</conditionalFormatting>"#);
     let (wb, rep) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
     let cfs = &wb.sheets[0].cond_formats;
-    // 400 rules of 10,000 one-cell ranges reach the 4,000,000 kept-cell cap.
+    // 400 rules of 10,000 ranges reach the cap of 4,000,000.
     assert_eq!(cfs.len(), 400);
     assert!(cfs.iter().all(|c| c.ranges.len() == 10_000));
-    assert!(rep.warnings.iter().any(|w| w.contains("kept range cells")), "{:?}", rep.warnings);
+    assert!(rep.warnings.iter().any(|w| w.contains("kept ranges")), "{:?}", rep.warnings);
 }
 
-/// #2173: the kept-range-cell cap counts every block of the sheet. A large block that fills the
-/// cap leaves no room for a later one-cell block.
+/// #2173: the cap counts every block of the sheet. Blocks that fill it leave no room for a later one.
 #[test]
 fn conditional_format_cap_holds_across_blocks() {
+    let sq = (1..=10_000).map(|r| format!("A{r}")).collect::<Vec<_>>().join(" ");
     let block = |sq: &str, n: usize| {
         format!(r#"<conditionalFormatting sqref="{sq}">{}</conditionalFormatting>"#, r#"<cfRule type="containsBlanks" priority="1"/>"#.repeat(n))
     };
-    let body = format!("<sheetData/>{}{}", block("A1:D1000000", 1), block("E1", 1));
-    let (wb, rep) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
-    let cfs = &wb.sheets[0].cond_formats;
-    assert_eq!(cfs.len(), 1, "4,000,000 cells fill the cap; the one-cell block would exceed it");
-    assert_eq!(cfs[0].ranges, vec![gridcraft_core::RangeRef::parse("A1:D1000000").unwrap()]);
-    assert!(rep.warnings.iter().any(|w| w.contains("kept range cells")), "{:?}", rep.warnings);
+    let read = |blocks: &[String]| read_xlsx(&minimal(&format!("<sheetData/>{}", blocks.concat()), &[], "", "")).unwrap();
+    let (wb, rep) = read(&[block(&sq, 400), block("E1", 1)]);
+    assert_eq!(wb.sheets[0].cond_formats.len(), 400, "the first block fills the cap");
+    assert!(rep.warnings.iter().any(|w| w.contains("kept ranges")), "{:?}", rep.warnings);
+    // An earlier block is charged its own ranges alone.
+    let (wb, rep) = read(&[block("E1", 3), block(&sq, 399)]);
+    assert_eq!(wb.sheets[0].cond_formats.len(), 402);
+    assert!(!rep.warnings.iter().any(|w| w.contains("kept ranges")), "{:?}", rep.warnings);
 }
 
-/// #2173: earlier blocks are charged their own cells, not the later block's size times the rule
-/// count, so a large block after a few small rules still fits under the cap.
+/// How many cells the ranges have does not count: rules over whole columns and over the whole sheet are all kept.
 #[test]
-fn conditional_format_cap_admits_a_large_block_after_small_ones() {
-    let block = |sq: &str, n: usize| {
-        format!(r#"<conditionalFormatting sqref="{sq}">{}</conditionalFormatting>"#, r#"<cfRule type="containsBlanks" priority="1"/>"#.repeat(n))
-    };
-    let body = format!("<sheetData/>{}{}", block("E1", 3), block("A1:C1000000", 1));
+fn conditional_formats_over_whole_columns_are_kept() {
+    let block = |sq: &str| format!(r#"<conditionalFormatting sqref="{sq}"><cfRule type="containsBlanks" priority="1"/></conditionalFormatting>"#);
+    let body = format!("<sheetData/>{}{}{}", block("A1:Z1048576"), block("AB1:AF1048576 AH1:AH1048576"), block("A1:XFD1048576"));
     let (wb, rep) = read_xlsx(&minimal(&body, &[], "", "")).unwrap();
-    assert_eq!(wb.sheets[0].cond_formats.len(), 4, "3 + 3,000,000 kept cells are under the cap");
-    assert!(!rep.warnings.iter().any(|w| w.contains("kept range cells")), "{:?}", rep.warnings);
+    assert_eq!(wb.sheets[0].cond_formats.iter().map(|cf| cf.ranges.len()).collect::<Vec<_>>(), [1, 2, 1]);
+    assert!(!rep.warnings.iter().any(|w| w.contains("conditional")), "{:?}", rep.warnings);
 }
 
 /// #2173: cell formats share one copy of each custom number format (even an over-long one, which

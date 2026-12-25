@@ -311,6 +311,7 @@ fn restored_whitespace_only_criterion_keeps_rows_visible_on_reapply_2943() {
                 0,
                 FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
             )],
+            no_button: vec![],
         });
         sh.rows.entry(1).or_default().hidden = true;
         sh.rows.entry(3).or_default().hidden = true;
@@ -337,6 +338,7 @@ fn restored_whitespace_only_criterion_keeps_rows_visible_on_reapply_2943() {
                 0,
                 FilterCriterion::Values { values: vec!["   ".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
             )],
+            no_button: vec![],
         });
     }
     s.execute("data.reapply", json!({})).unwrap();
@@ -580,6 +582,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
                     calendar_type: None,
                 },
             )],
+            no_button: vec![],
         });
         // Row 1 (A2 = null) was hidden by old blank branch; Row 2 (A3 = "Card") was hidden manually;
         // Row 3 (A4 = "Card") is visible; Row 4 (A5 = "Other") was hidden by filter.
@@ -623,6 +626,7 @@ fn migration_preserves_manual_hidden_rows_and_sibling_table_filters_2943() {
             unique_name: None,
             query_field_id: None,
             xml: None,
+            no_button: None,
         };
         sh.tables.push(Table {
             id: 1,

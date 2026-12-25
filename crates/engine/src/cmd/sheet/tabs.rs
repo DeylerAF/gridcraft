@@ -182,6 +182,8 @@ pub(super) fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             // the original, and the copy is written from the model.
             let file_objects = sh.preserved.as_deref().map(|p| p.objects.clone()).unwrap_or_default();
             sh.preserved = None;
+            // Two sheets of one name would be one to the macros.
+            sh.code_name = None;
             // The copy's PivotTables are PivotTables of their own. A slicer finds its PivotTable by id,
             // so the copy's slicers are linked to the copy's PivotTables, not to the original's.
             let pivot_ids =

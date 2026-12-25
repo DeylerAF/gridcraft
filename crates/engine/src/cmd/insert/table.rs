@@ -120,6 +120,7 @@ pub(super) fn insert_table(s: &mut Session, p: &Json) -> Result<Json> {
                     unique_name: None,
                     query_field_id: None,
                     xml: None,
+                    no_button: None,
                 })
                 .collect(),
             style,
@@ -210,9 +211,11 @@ pub(super) fn table_flag(s: &mut Session, p: &Json, which: &str) -> Result<Json>
             "firstCol" => t.first_col = on.unwrap_or(!t.first_col),
             "lastCol" => t.last_col = on.unwrap_or(!t.last_col),
             "header" => {
-                t.filter_button = on.unwrap_or(!t.filter_button);
-                if !t.filter_button {
+                if !on.unwrap_or(!t.filter_button) {
+                    t.filter_button = false;
                     t.filter.clear();
+                } else if !t.filter_button {
+                    crate::cmd::data::show_buttons(t);
                 }
             }
             _ => {}

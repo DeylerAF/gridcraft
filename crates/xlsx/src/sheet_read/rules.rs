@@ -1,7 +1,7 @@
 use gridcraft_model::{BarAxis, BarDirection, BarLook, IconLook};
 
 use super::{
-    CfOperator, CfRule, CfValueKind, CondFormat, Ctx, El, ErrorStyle, MAX_COND_CELLS, RangeRef, Sheet, Style, Validation, ValidationKind, from_file,
+    CfOperator, CfRule, CfValueKind, CondFormat, Ctx, El, ErrorStyle, MAX_COND_RANGES, RangeRef, Sheet, Style, Validation, ValidationKind, from_file,
     parse_sqref, read_color,
 };
 
@@ -48,14 +48,13 @@ fn cfvos(e: &El) -> Vec<CfValueKind> {
 }
 
 /// One `conditionalFormatting` block. Every rule keeps its own copy of the block's ranges, so
-/// `kept_cells` counts the range cells the sheet's retained rules hold so far, across blocks; a
-/// rule that would take it past [`MAX_COND_CELLS`] is dropped. Unsupported rules cost nothing.
-pub(super) fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cells: &mut u64) {
+/// `kept` counts the ranges the sheet's retained rules hold so far, across blocks; a
+/// rule that would take it past [`MAX_COND_RANGES`] is dropped. Unsupported rules cost nothing.
+pub(super) fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mut usize) {
     let ranges = parse_sqref(e.attr("sqref"));
     if ranges.is_empty() {
         return;
     }
-    let block_cells = ranges.iter().map(RangeRef::count).fold(0u64, u64::saturating_add);
     for r in e.kids("cfRule") {
         let style = Box::new(r.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)).cloned().unwrap_or_default());
         let formulas: Vec<String> = r.kids("formula").map(|f| from_file(f.text.trim())).collect();
@@ -65,7 +64,7 @@ pub(super) fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cells: &
         let ty = r.attr("type").unwrap_or("");
         match cf_rule(cx, r, ty, formulas, style, false) {
             Some(rule) => {
-                if !push_cf(cx, sheet, &ranges, block_cells, r, rule, kept_cells) {
+                if !push_cf(cx, sheet, &ranges, r, rule, kept) {
                     break;
                 }
                 if let Some(id) = ext_id {
@@ -78,13 +77,13 @@ pub(super) fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cells: &
     }
 }
 
-fn push_cf(cx: &mut Ctx<'_>, sheet: &mut Sheet, ranges: &[RangeRef], block_cells: u64, r: &El, rule: CfRule, kept_cells: &mut u64) -> bool {
-    let total = kept_cells.saturating_add(block_cells);
-    if total > MAX_COND_CELLS {
-        cx.warn(format!("conditional formats past {MAX_COND_CELLS} kept range cells were dropped"));
+fn push_cf(cx: &mut Ctx<'_>, sheet: &mut Sheet, ranges: &[RangeRef], r: &El, rule: CfRule, kept: &mut usize) -> bool {
+    let total = kept.saturating_add(ranges.len());
+    if total > MAX_COND_RANGES {
+        cx.warn(format!("conditional formats past {MAX_COND_RANGES} kept ranges were dropped"));
         return false;
     }
-    *kept_cells = total;
+    *kept = total;
     sheet.cond_formats.push(CondFormat {
         ranges: ranges.to_vec(),
         rule,
@@ -132,14 +131,10 @@ fn bar_look(cx: &Ctx<'_>, db: &El, x14: bool) -> Option<Box<BarLook>> {
 fn cf_rule(cx: &Ctx<'_>, r: &El, ty: &str, formulas: Vec<String>, style: Box<Style>, x14: bool) -> Option<CfRule> {
     let mut formulas = formulas.into_iter();
     let f0 = formulas.next().unwrap_or_default();
-    let text = r.attr("text").unwrap_or("").to_string();
     Some(match ty {
         "cellIs" => CfRule::CellIs { op: cf_op(r.attr("operator")), a: f0, b: formulas.next(), style },
         "expression" => CfRule::Expression { formula: f0, style },
-        "containsText" => CfRule::ContainsText { text, style },
-        "notContainsText" => CfRule::NotContainsText { text, style },
-        "beginsWith" => CfRule::BeginsWith { text, style },
-        "endsWith" => CfRule::EndsWith { text, style },
+        "containsText" | "notContainsText" | "beginsWith" | "endsWith" => text_rule(ty, r.attr("text"), f0, style),
         "containsBlanks" => CfRule::Blanks { style },
         "notContainsBlanks" => CfRule::NoBlanks { style },
         "containsErrors" => CfRule::Errors { style },
@@ -196,18 +191,63 @@ fn cf_rule(cx: &Ctx<'_>, r: &El, ty: &str, formulas: Vec<String>, style: Box<Sty
     })
 }
 
+/// A rule of type `ty` about the text of the cells. What it looks for is what its formula says: one that looks for what another
+/// cell holds stays the formula it is, whatever its `text` says.
+pub(crate) fn text_rule(ty: &str, text: Option<&str>, formula: String, style: Box<Style>) -> CfRule {
+    let text = match sought(ty, &formula) {
+        Some(text) => text,
+        // Written another way than Excel does it, or not at all.
+        None if formula.is_empty() || text.is_some_and(|text| formula.contains(&quoted(text))) => text.unwrap_or_default().to_string(),
+        None => return CfRule::Expression { formula, style },
+    };
+    match ty {
+        "containsText" => CfRule::ContainsText { text, style },
+        "notContainsText" => CfRule::NotContainsText { text, style },
+        "beginsWith" => CfRule::BeginsWith { text, style },
+        _ => CfRule::EndsWith { text, style },
+    }
+}
+
+/// The text the formula of a text rule looks for, when it holds it.
+fn sought(ty: &str, formula: &str) -> Option<String> {
+    let text = first_literal(formula)?;
+    let quoted = quoted(&text);
+    let found = match ty {
+        "containsText" => formula.starts_with(&format!("NOT(ISERROR(SEARCH({quoted},")),
+        "notContainsText" => formula.starts_with(&format!("ISERROR(SEARCH({quoted},")),
+        "beginsWith" => formula.starts_with("LEFT(") && formula.ends_with(&format!(")={quoted}")),
+        _ => formula.starts_with("RIGHT(") && formula.ends_with(&format!(")={quoted}")),
+    };
+    found.then_some(text)
+}
+
+/// The first text in a formula.
+fn first_literal(formula: &str) -> Option<String> {
+    let mut rest = formula.split_once('"')?.1.chars().peekable();
+    let mut text = String::new();
+    loop {
+        match rest.next()? {
+            '"' if rest.next_if_eq(&'"').is_none() => return Some(text),
+            c => text.push(c),
+        }
+    }
+}
+
+/// A text as formulas have it.
+fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
 /// `x14:conditionalFormattings` (MS-XLSX 2.4.6): rules kept out of the main section, such as
 /// those whose formulas refer to other sheets in the one LibreOffice-saved file seen. They carry
 /// `xm:f` formulas, an inline `x14:dxf` and priorities shared with the main-section rules.
-/// Read: cellIs, expression, (not)containsBlanks, (not)containsErrors, duplicate/unique values,
-/// top10, aboveAverage, timePeriod, colour scales, data bars and icon sets (the sets of Excel 2010
+/// Read: cellIs, expression, the rules about texts, blanks, errors, dates and duplicate or unique
+/// values, top10, aboveAverage, colour scales, data bars and icon sets (the sets of Excel 2010
 /// and the icons chosen one by one are only here). The x14 extension a main-section data bar links
-/// to by `x14:id` adds no rule, only how that bar looks. Skipped with a warning (and so lost on
-/// save): the text rules containsText, notContainsText, beginsWith and endsWith.
-pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cells: &mut u64) {
+/// to by `x14:id` adds no rule, only how that bar looks.
+pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mut usize) {
     for cf in e.kids("conditionalFormatting") {
         let ranges = parse_sqref(cf.child("sqref").map(|s| s.text.as_str()));
-        let block_cells = ranges.iter().map(RangeRef::count).fold(0u64, u64::saturating_add);
         for r in cf.kids("cfRule") {
             let ty = r.attr("type").unwrap_or("");
             let linked = r.attr("id").and_then(|id| cx.cf_ext_ids.iter().find(|(i, _)| i == id.trim())).map(|(_, n)| *n);
@@ -233,6 +273,10 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cell
                 ty,
                 "cellIs"
                     | "expression"
+                    | "containsText"
+                    | "notContainsText"
+                    | "beginsWith"
+                    | "endsWith"
                     | "containsBlanks"
                     | "notContainsBlanks"
                     | "containsErrors"
@@ -253,7 +297,7 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept_cell
             let style = Box::new(r.child("dxf").map(|x| crate::styles::read_x14_dxf(x, &cx.palette, &cx.num_fmts)).unwrap_or_default());
             let formulas: Vec<String> = r.kids("f").map(|f| from_file(f.text.trim())).collect();
             if let Some(rule) = cf_rule(cx, r, ty, formulas, style, true)
-                && !push_cf(cx, sheet, &ranges, block_cells, r, rule, kept_cells)
+                && !push_cf(cx, sheet, &ranges, r, rule, kept)
             {
                 break;
             }

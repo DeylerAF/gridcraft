@@ -59,6 +59,11 @@ fn opt_color(e: Option<&El>, palette: &[u32]) -> Color {
 const DEFAULT_FONT_FAMILY: u8 = 2;
 const MAX_FONT_FAMILY: u8 = 14;
 
+/// The family of a font as the model has it: none is the usual one.
+pub(crate) fn own_family(family: u8) -> Option<u8> {
+    (family <= MAX_FONT_FAMILY && family != DEFAULT_FONT_FAMILY).then_some(family)
+}
+
 pub fn read_font(e: &El, palette: &[u32]) -> Font {
     model_font(&craft_xlsx::Font::read(&crate::chart::to_craft_el(e)), palette)
 }
@@ -96,8 +101,9 @@ pub(crate) fn model_font(f: &craft_xlsx::Font, palette: &[u32]) -> Font {
             _ => VertAlign::Baseline,
         },
         charset: f.charset.and_then(|v| u8::try_from(v).ok()),
-        family: f.family.and_then(|v| u8::try_from(v).ok()).filter(|v| *v <= MAX_FONT_FAMILY && *v != DEFAULT_FONT_FAMILY),
+        family: f.family.and_then(|v| u8::try_from(v).ok()).and_then(own_family),
         minor: f.scheme == Some(craft_xlsx::FontScheme::Minor),
+        auto_color: color == Color::Auto,
         // Text 1 (dk1) is what automatic font colour means in practice.
         color: if color == Color::Theme(1, 0) { Color::Auto } else { color },
     }
@@ -343,6 +349,7 @@ fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &
     if let Some(p) = xf.child("protection") {
         s.protection = read_protection(p);
     }
+    s.quote_prefix = xf.flag("quotePrefix", false);
     s
 }
 
@@ -444,8 +451,8 @@ fn read_dxf<'a>(x: &'a El, palette: &[u32], fmts: &HashMap<u32, NumFmt>, inline_
         st.name = has_name && name == def.name;
         // Keep the model's raw scheme statement, including a spelling it does not interpret.
         st.scheme = e.child_val("scheme").map(str::to_string);
-        // A differential font's scheme is in `dxf_stated`.
-        s.font = Font { name, size, minor: s.font.minor, ..f };
+        // A differential font's scheme is in `dxf_stated`, and one without a colour leaves the cell's own.
+        s.font = Font { name, size, minor: s.font.minor, auto_color: false, ..f };
     }
     if let Some(n) = x.child("numFmt") {
         if let Some(code) = n.attr("formatCode") {
@@ -517,7 +524,7 @@ fn font_el(f: &Font, dxf: Option<&DxfStated>, minor: bool, run: bool) -> craft_x
     let flag = |on: bool, off: bool| if on { Some(true) } else { off.then_some(false) };
     let def = Font::default();
     let color = match f.color {
-        Color::Auto if dxf.is_some() => None,
+        Color::Auto if dxf.is_some() || f.auto_color => None,
         Color::Auto => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(1), tint: 0.0 }),
         Color::Rgb(v) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Rgb(0xFF00_0000 | v), tint: 0.0 }),
         Color::Theme(i, tint) => Some(craft_xlsx::Color { source: craft_xlsx::ColorSource::Theme(u32::from(i)), tint: f64::from(tint) / 1000.0 }),
@@ -784,6 +791,9 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         }
         if border != 0 {
             xfs.push_str(" applyBorder=\"1\"");
+        }
+        if st.quote_prefix {
+            xfs.push_str(" quotePrefix=\"1\"");
         }
         let al = alignment_xml(&st.align);
         let pr = protection_xml(&st.protection);
@@ -1088,6 +1098,7 @@ mod gradient_tests {
     fn gradients_survive_a_save_and_read_again_with_the_same_xml() {
         let styles = read(EXCEL_STYLES);
         let mut wb = Workbook::new();
+        wb.styles = gridcraft_model::StyleTable::with_default(styles.xfs[0].clone());
         for xf in &styles.xfs {
             wb.styles.intern(xf.clone());
         }
@@ -1099,6 +1110,7 @@ mod gradient_tests {
 
         // Written again, the same XML.
         let mut again = Workbook::new();
+        again.styles = gridcraft_model::StyleTable::with_default(reopened.xfs[0].clone());
         for xf in &reopened.xfs {
             again.styles.intern(xf.clone());
         }

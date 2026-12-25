@@ -5,16 +5,16 @@ use std::fmt::Write as _;
 
 use craft_xlsx::{
     Break as CraftBreak, Cell as CraftCell, CellError as CraftCellError, CellFormula as CraftFormula, CellRef as CraftCellRef,
-    CellValue as CraftValue, Column as CraftColumn, ConditionalFormatting as CraftCf, DataValidations as CraftDvs, Features as CraftFeatures,
-    FormulaKind as CraftFormulaKind, HeaderFooter as CraftHf, Hyperlink as CraftHyperlink, PageMargins as CraftMargins, PageSetup as CraftPageSetup,
-    Pane as CraftPane, Print as CraftPrint, PrintOptions as CraftPrintOptions, Range as CraftRange, Row as CraftRow, Selection as CraftSelection,
-    SheetFormat as CraftSheetFormat, SheetPart as CraftSheetPart, SheetView as CraftSheetView,
+    CellValue as CraftValue, Column as CraftColumn, Features as CraftFeatures, FormulaKind as CraftFormulaKind, HeaderFooter as CraftHf,
+    Hyperlink as CraftHyperlink, PageMargins as CraftMargins, PageSetup as CraftPageSetup, Pane as CraftPane, Print as CraftPrint,
+    PrintOptions as CraftPrintOptions, Range as CraftRange, Row as CraftRow, Selection as CraftSelection, SheetFormat as CraftSheetFormat,
+    SheetPart as CraftSheetPart, SheetView as CraftSheetView,
 };
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
-    Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DateGroup, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox,
-    NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineKind, SparklineLook, Style, Table,
-    TotalsFn, Validation, ValidationKind, Workbook, XlsxDefaultRow, default_icon_thresholds, icon_count,
+    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DateGroup, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo,
+    NoButton, NoteBox, NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineKind,
+    SparklineLook, Style, Table, TotalsFn, Validation, ValidationKind, Workbook, XlsxDefaultRow, default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{KeptObj, Obj, image_content_type, image_ext};
@@ -41,8 +41,13 @@ use parts::{
 };
 use rules::{cf_rule_xml, linked_bar_x14, validation_xml, x14_cf_rule_xml};
 
+/// The filter of the sheet, unless it is over a table: a file has that one with the table.
+pub(crate) fn written_filter(sheet: &Sheet) -> Option<&AutoFilter> {
+    sheet.autofilter.as_ref().filter(|af| !sheet.tables.iter().any(|t| t.range.intersects(&af.range)))
+}
+
 fn sqref(ranges: &[RangeRef]) -> String {
-    ranges.iter().map(|r| r.a1()).collect::<Vec<_>>().join(" ")
+    ranges.iter().map(RangeRef::corners).collect::<Vec<_>>().join(" ")
 }
 
 fn to_craft_cell_ref(c: CellRef) -> CraftCellRef {
@@ -151,8 +156,11 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     // sheetPr
     let fit = sheet.print.fit_to.is_some();
     let summary = !sheet.summary_below || !sheet.summary_right;
-    if sheet.tab_color.is_some() || fit || summary {
+    if sheet.tab_color.is_some() || fit || summary || sheet.code_name.is_some() {
         let mut pr = craft_xml::El::new("sheetPr");
+        if let Some(name) = &sheet.code_name {
+            pr.set_attr("codeName", name);
+        }
         if let Some(c) = &sheet.tab_color {
             let xml = format!("<tabColor {}/>", color_attrs(c));
             if let Some(el) = parse_craft_fragment(&xml) {
@@ -187,6 +195,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         }),
         default_row_height: Some(default_row.points),
         custom_height: default_row.custom.then_some(true),
+        zero_height: sheet.hides_unused_rows.then_some(true),
         outline_level_row: (max_row_outline > 0).then_some(u32::from(max_row_outline)),
         outline_level_col: (max_col_outline > 0).then_some(u32::from(max_col_outline)),
         ..Default::default()
@@ -198,7 +207,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let rows = build_craft_rows(SheetCellData { workbook: wb, index: si, sheet, overrides: &overrides, extra: &extra, dynamic: &dynamic }, &sid, out);
 
-    let (rules_frag, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
+    let (rules_frag, cell_rules, x14_cf) = build_sheet_rules(sheet, &mut part.features, &mut rels, out);
     push_fragment_kids(&mut part.root, &rules_frag);
 
     let kept = build_sheet_printing(sheet, &mut part.features.print, &mut rels, out);
@@ -236,17 +245,44 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     push_fragment_kids(&mut part.root, &ext_xml);
 
     let mut xml = String::from_utf8(part.to_xml(&rows)).unwrap_or_default();
-    if !notes_frag.is_empty() {
+    for (own, next) in [(&cell_rules, AFTER_CELL_RULES), (&notes_frag, &["webPublishItems", "tableParts", "extLst"])] {
+        if own.is_empty() {
+            continue;
+        }
         let after_data = xml
             .find("</sheetData>")
             .map(|p| p + "</sheetData>".len())
             .or_else(|| xml.find("<sheetData/>").map(|p| p + "<sheetData/>".len()))
             .unwrap_or(0);
-        let pos = own_child(&xml, after_data, &["webPublishItems", "tableParts", "extLst"]);
-        xml.insert_str(pos, &notes_frag);
+        let pos = own_child(&xml, after_data, next);
+        xml.insert_str(pos, own);
     }
     (xml, rels)
 }
+
+/// The elements of a worksheet that follow its conditional formats and validations, in the order of the format.
+const AFTER_CELL_RULES: &[&str] = &[
+    "hyperlinks",
+    "printOptions",
+    "pageMargins",
+    "pageSetup",
+    "headerFooter",
+    "rowBreaks",
+    "colBreaks",
+    "customProperties",
+    "cellWatches",
+    "ignoredErrors",
+    "smartTags",
+    "drawing",
+    "legacyDrawing",
+    "legacyDrawingHF",
+    "picture",
+    "oleObjects",
+    "controls",
+    "webPublishItems",
+    "tableParts",
+    "extLst",
+];
 
 /// Where the first of the elements `names` starts among the ones of a part's root, from `from`, which is between two of
 /// them, or else where the root ends. An element of the same name inside another one is not it: the rule of a data bar has
@@ -327,6 +363,7 @@ fn build_craft_cols(sheet: &Sheet, sid: &dyn Fn(gridcraft_model::StyleId) -> u32
 }
 
 fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
+    let mut top_left = sheet.view_top_left;
     let pane = match sheet.freeze {
         Some((rows, cols)) if rows > 0 || cols > 0 => {
             let pane_name = match (rows > 0, cols > 0) {
@@ -334,15 +371,16 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
                 (true, false) => "bottomLeft",
                 _ => "topRight",
             };
-            let top_left = CellRef::new(
-                rows.max(sheet.view_top_left.row).min(gridcraft_core::MAX_ROWS - 1),
-                cols.max(sheet.view_top_left.col).min(gridcraft_core::MAX_COLS - 1),
-            )
-            .a1();
+            // The pane says how far the rows below frozen ones are scrolled, and the columns beside them. Rows that are not
+            // frozen are scrolled for the whole sheet, so the sheet says how far.
+            let scrolled = |frozen: u32, at: u32, last: u32| if frozen > 0 { (frozen.max(at).min(last), 0) } else { (0, at) };
+            let (row, whole_row) = scrolled(rows, top_left.row, gridcraft_core::MAX_ROWS - 1);
+            let (col, whole_col) = scrolled(cols, top_left.col, gridcraft_core::MAX_COLS - 1);
+            top_left = CellRef::new(whole_row, whole_col);
             Some(CraftPane {
                 x_split: (cols > 0).then_some(f64::from(cols)),
                 y_split: (rows > 0).then_some(f64::from(rows)),
-                top_left_cell: Some(top_left),
+                top_left_cell: Some(CellRef::new(row, col).a1()),
                 active_pane: Some(pane_name.to_string()),
                 state: Some("frozen".to_string()),
                 ..Default::default()
@@ -383,7 +421,7 @@ fn build_craft_view(sheet: &Sheet, selected: bool) -> CraftSheetView {
         zoom_scale_normal: saved_zoom(Normal),
         zoom_scale_page_layout_view: saved_zoom(PageLayout),
         zoom_scale_sheet_layout_view: saved_zoom(PageBreakPreview),
-        top_left_cell: (sheet.view_top_left != CellRef::default() && sheet.freeze.is_none()).then(|| sheet.view_top_left.a1()),
+        top_left_cell: (top_left != CellRef::default()).then(|| top_left.a1()),
         workbook_view_id: Some(0),
         pane,
         selections: vec![selection],
@@ -767,7 +805,10 @@ fn build_sheet_printing<'a>(sheet: &'a Sheet, print: &mut CraftPrint, rels: &mut
     kept
 }
 
-fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> (String, String) {
+/// What a sheet says of its cells beside what they hold: the elements that go by themselves, the conditional formats and
+/// validations, and the rules of Excel 2010. The second ones are not among the features of the part, which would write the
+/// whole column `B1:B1048576` as `B:B`: a file has that in formulas alone.
+fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rels, out: &mut Out) -> (String, String, String) {
     let mut frag = String::new();
     if let Some(p) = &sheet.protection {
         frag.push_str("<sheetProtection sheet=\"1\"");
@@ -805,12 +846,10 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
         frag.push_str("/>");
     }
     frag.push_str(&protected_ranges_xml(sheet));
-    if let Some(af) = &sheet.autofilter
-        && !sheet.tables.iter().any(|t| t.range.intersects(&af.range))
-    {
+    if let Some(af) = written_filter(sheet) {
         // A slicer of a table beside the filter may add a criterion of a column outside it, which its table keeps.
         let own: Vec<_> = af.criteria.iter().filter(|(column, _)| *column < af.range.width()).cloned().collect();
-        frag.push_str(&autofilter_xml(af.range, &own, out));
+        frag.push_str(&autofilter_xml(af.range, &own, &af.no_button, out));
     }
 
     let mut order: Vec<usize> = (0..sheet.cond_formats.len()).collect();
@@ -821,6 +860,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             *p = rank as u32 + 1;
         }
     }
+    let mut cell_rules = String::new();
     let mut x14_cf = String::new();
     for (i, cf) in sheet.cond_formats.iter().enumerate() {
         if cf.ranges.is_empty() {
@@ -832,8 +872,8 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             None => {
                 let xml =
                     format!("<conditionalFormatting sqref=\"{}\">{}</conditionalFormatting>", sqref(&cf.ranges), cf_rule_xml(cf, priority, out));
-                if let Some(el) = parse_craft_fragment(&xml) {
-                    features.conditional_formats.push(CraftCf::read(&el));
+                if parse_craft_fragment(&xml).is_some() {
+                    cell_rules.push_str(&xml);
                 }
                 linked_bar_x14(cf, priority)
             }
@@ -846,10 +886,21 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             );
         }
     }
-    let vals: Vec<&Validation> = sheet.validations.iter().filter(|v| !v.ranges.is_empty()).collect();
-    if !vals.is_empty() {
-        let items = vals.iter().filter_map(|v| parse_craft_fragment(&validation_xml(v)).map(|el| craft_xlsx::DataValidation::read(&el))).collect();
-        features.validations = Some(CraftDvs { items, ..Default::default() });
+    let ignored: String = sheet
+        .ignored_errors
+        .iter()
+        .map(|ignored| {
+            let checks: String = ignored.checks.iter().map(|check| format!(" {}=\"1\"", check.id())).collect();
+            format!("<ignoredError sqref=\"{}\"{checks}/>", sqref(&ignored.ranges))
+        })
+        .collect();
+    if !ignored.is_empty() {
+        let _ = write!(frag, "<ignoredErrors>{ignored}</ignoredErrors>");
+    }
+    let validations = sheet.validations.iter().filter(|v| !v.ranges.is_empty()).map(validation_xml);
+    let validations: Vec<String> = validations.filter(|xml| parse_craft_fragment(xml).is_some()).collect();
+    if !validations.is_empty() {
+        let _ = write!(cell_rules, "<dataValidations count=\"{}\">{}</dataValidations>", validations.len(), validations.concat());
     }
     for (c, h) in &sheet.hyperlinks {
         let t = h.target.trim();
@@ -882,7 +933,7 @@ fn build_sheet_rules(sheet: &Sheet, features: &mut CraftFeatures, rels: &mut Rel
             ..Default::default()
         });
     }
-    (frag, x14_cf)
+    (frag, cell_rules, x14_cf)
 }
 
 struct SheetCellData<'a> {
@@ -968,7 +1019,7 @@ fn build_craft_rows(data: SheetCellData<'_>, sid: &dyn Fn(gridcraft_model::Style
             index: row,
             height: info.size.map(px_to_pt),
             custom_height: info.size.is_some() && info.custom,
-            hidden: info.hidden,
+            hidden: sheet.is_row_hidden(row),
             outline_level: info.outline.min(7),
             collapsed: info.collapsed,
             style: info.style.map(sid),

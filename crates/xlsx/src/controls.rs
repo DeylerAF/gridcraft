@@ -289,7 +289,7 @@ pub fn write(out: &mut Out, rels: &mut Rels, sheet: &Sheet, shape_id: impl Fn(us
         }
         let (move_cells, size_cells) = match c.anchor.mode {
             AnchorMode::MoveAndSize => (true, true),
-            AnchorMode::MoveOnly => (true, false),
+            AnchorMode::MoveOnly | AnchorMode::OneCell => (true, false),
             AnchorMode::Absolute => (false, false),
         };
         let name = esc_attr(&c.display_name());

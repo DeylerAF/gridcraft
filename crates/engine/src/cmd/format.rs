@@ -97,7 +97,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Cells…",
             ["Home", "Cells", "Format"],
             Some("Cmd+1"),
-            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; a fill may carry a gradient, {type: linear|path, degree or left/right/top/bottom, stops: [{position, color}]}, which a fill that states no gradient clears; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with General and an ID 27–36 or 50–58; an ID outside 27–36 and 50–58, or one without numFmt General, is refused)",
+            "{range?, style: {font?, fill?, borders?, align?: {reading_order?: Context|LeftToRight|RightToLeft|null, ...}, numFmt?, xlsxBuiltinNumFmt?, protection?}} (partial Style JSON merged in; a fill may carry a gradient, {type: linear|path, degree or left/right/top/bottom, stops: [{position, color}]}, which a fill that states no gradient clears; null clears reading_order or xlsxBuiltinNumFmt, the kept XLSX locale number-format ID, which cell.get returns as xlsx_builtin_num_fmt; setting numFmt clears that ID unless paired with it: General with an ID 27–36 or 50–58, or the code of a currency or accounting ID, 5–8 or 37–44; another ID, or one without its numFmt, is refused)",
             has_doc,
             format_cells
         ),
@@ -812,21 +812,18 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
     check_patch_gradient(s, &patch)?;
     if let Some(fields) = patch.as_object_mut() {
         if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
-            if !id
-                .as_u64()
-                .and_then(|id| u32::try_from(id).ok())
-                .is_some_and(|id| NumFmt::default().with_xlsx_builtin_id(id).xlsx_builtin_id().is_some())
-            {
-                return Err(bad("home.formatCells", "xlsxBuiltinNumFmt must be a locale-dependent XLSX ID (27–36 or 50–58) or null"));
-            }
+            let id = id.as_u64().and_then(|id| u32::try_from(id).ok());
+            let Some(id) = id.filter(|id| NumFmt::default().with_xlsx_builtin_id(*id).xlsx_builtin_id().is_some()) else {
+                return Err(bad("home.formatCells", "xlsxBuiltinNumFmt must be a locale-dependent XLSX ID (5–8, 27–44 or 50–58) or null"));
+            };
             match fields.get("num_fmt").and_then(Json::as_str) {
-                Some("General") => {}
+                Some(code) if code == gridcraft_xlsx::builtin_format(id).unwrap_or("General") => {}
                 // A whole style returned by cell.get carries the old ID even when the
                 // caller changes its code. Keep that round trip independent of selection.
                 Some(_) if serde_json::from_value::<Style>(Json::Object(fields.clone())).is_ok() => {
                     fields.insert("xlsx_builtin_num_fmt".into(), Json::Null);
                 }
-                _ => return Err(bad("home.formatCells", "A partial style can set xlsxBuiltinNumFmt only together with numFmt set to General")),
+                _ => return Err(bad("home.formatCells", "A partial style can set xlsxBuiltinNumFmt only together with the numFmt it shows as")),
             }
         } else if fields.contains_key("num_fmt") {
             // A code-only edit replaces the retained ID, including when choosing General.

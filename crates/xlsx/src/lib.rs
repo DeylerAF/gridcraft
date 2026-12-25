@@ -68,6 +68,7 @@ pub use pivot_model::{
     ModelPivotRelationship, ModelPivotScalar, ModelPivotSpec, ModelPivotTable, ModelPivotValue, attach_model_pivot, read_kept_model_pivots,
     read_model_pivots, write_model_pivot,
 };
+pub use tables::builtin_format;
 pub use xls::{read_xls, read_xls_with};
 pub use xlsb::read_xlsb;
 

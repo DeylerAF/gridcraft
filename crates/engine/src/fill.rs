@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gridcraft_core::date::{MONTHS, WEEKDAYS, datetime_from_serial, days_in_month, serial_from_ymd};
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{Cell, Formula, Workbook};
+use gridcraft_model::{Cell, Formula, Sheet, Workbook};
 use gridcraft_numfmt::{FormatKind, NumberFormat};
 
 use crate::Result;
@@ -215,49 +215,13 @@ pub fn fill_except(
     if u64::from(lane_count).saturating_mul(u64::from(steps)) > MAX_FILL_CELLS {
         return Err(crate::EngineError::Other("The fill is too large.".into()));
     }
-    // Linear Trend and Growth Trend fit each lane's numbers.
-    let trends: Vec<Pattern> = match mode {
-        FillMode::LinearTrend | FillMode::GrowthTrend => {
-            let Some(lanes) = numeric_lanes(&cx.wb, sheet, src, target) else {
-                return Err(crate::EngineError::Other("Linear Trend and Growth Trend need a number in every source cell.".into()));
-            };
-            let fit = |nums: &Vec<f64>| if mode == FillMode::GrowthTrend { Pattern::growth(nums) } else { Some(Pattern::linear(nums)) };
-            let Some(trends) = lanes.iter().map(fit).collect() else {
-                return Err(crate::EngineError::Other("Growth Trend needs numbers that are all above zero or all below zero.".into()));
-            };
-            trends
-        }
-        _ => Vec::new(),
-    };
+    let trends = lane_trends(&cx.wb, sheet, src, target, mode)?;
     let lanes: Vec<u32> = if vertical { (src.start.col..=src.end.col).collect() } else { (src.start.row..=src.end.row).collect() };
-    let src_len = if vertical { src.height() } else { src.width() };
     let mut writes: Vec<(CellRef, Option<Cell>)> = Vec::new();
     let mut pictures = Vec::new();
     for (lane_i, lane) in lanes.into_iter().enumerate() {
-        let src_cells: Vec<(CellRef, Option<Cell>)> = (0..src_len)
-            .map(|i| {
-                let c = if vertical { CellRef::new(src.start.row + i, lane) } else { CellRef::new(lane, src.start.col + i) };
-                // A spilled value has no stored value (and maybe no stored cell, or only a style):
-                // seed from its displayed value, keeping the style, as a typed one would.
-                let mut seed = sh.cell(c).cloned();
-                if seed.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none() && matches!(x.value, Value::Empty)) {
-                    match sh.value(c) {
-                        Value::Empty => {}
-                        value => seed = Some(Cell { value, style: sh.style_id(c), ..seed.unwrap_or_default() }),
-                    }
-                }
-                (c, seed)
-            })
-            .collect();
-        let mut targets: Vec<CellRef> = if vertical {
-            let rows: Vec<u32> =
-                if forward { (src.end.row + 1..=target.end.row).collect() } else { (target.start.row..src.start.row).rev().collect() };
-            rows.into_iter().map(|r| CellRef::new(r, lane)).collect()
-        } else {
-            let cols: Vec<u32> =
-                if forward { (src.end.col + 1..=target.end.col).collect() } else { (target.start.col..src.start.col).rev().collect() };
-            cols.into_iter().map(|c| CellRef::new(lane, c)).collect()
-        };
+        let src_cells = lane_source(sh, src, lane, vertical);
+        let mut targets = lane_targets(src, target, lane, vertical, forward);
         targets.retain(|t| !skip_rows.contains(&t.row));
         let fmt = |c: &(CellRef, Option<Cell>)| cx.wb.styles.get(c.1.as_ref().map(|c| c.style).unwrap_or_default()).num_fmt.as_str();
         let pattern = if let Some(trend) = trends.get(lane_i) {
@@ -358,6 +322,53 @@ pub fn fill_except(
         }
     }
     Ok(())
+}
+
+/// The source cells in the column (or row) `lane`, as a fill continues them.
+fn lane_source(sh: &Sheet, src: RangeRef, lane: u32, vertical: bool) -> Vec<(CellRef, Option<Cell>)> {
+    let cells = if vertical { src.height() } else { src.width() };
+    (0..cells)
+        .map(|i| {
+            let c = if vertical { CellRef::new(src.start.row + i, lane) } else { CellRef::new(lane, src.start.col + i) };
+            // A spilled value has no stored value (and maybe no stored cell, or only a style):
+            // seed from its displayed value, keeping the style, as a typed one would.
+            let mut seed = sh.cell(c).cloned();
+            if seed.as_ref().is_none_or(|x| x.formula.is_none() && x.py.is_none() && matches!(x.value, Value::Empty)) {
+                match sh.value(c) {
+                    Value::Empty => {}
+                    value => seed = Some(Cell { value, style: sh.style_id(c), ..seed.unwrap_or_default() }),
+                }
+            }
+            (c, seed)
+        })
+        .collect()
+}
+
+/// The trend each lane's numbers follow, for Linear Trend and Growth Trend; none for the other fills.
+fn lane_trends(wb: &Workbook, sheet: usize, src: RangeRef, target: RangeRef, mode: FillMode) -> Result<Vec<Pattern>> {
+    if !matches!(mode, FillMode::LinearTrend | FillMode::GrowthTrend) {
+        return Ok(Vec::new());
+    }
+    let Some(lanes) = numeric_lanes(wb, sheet, src, target) else {
+        return Err(crate::EngineError::Other("Linear Trend and Growth Trend need a number in every source cell.".into()));
+    };
+    let fit = |nums: &Vec<f64>| if mode == FillMode::GrowthTrend { Pattern::growth(nums) } else { Some(Pattern::linear(nums)) };
+    lanes
+        .iter()
+        .map(fit)
+        .collect::<Option<_>>()
+        .ok_or_else(|| crate::EngineError::Other("Growth Trend needs numbers that are all above zero or all below zero.".into()))
+}
+
+/// The cells a fill writes in the column (or row) `lane`, from the one next to the source on.
+fn lane_targets(src: RangeRef, target: RangeRef, lane: u32, vertical: bool, forward: bool) -> Vec<CellRef> {
+    let (src_first, src_last, first, last) = if vertical {
+        (src.start.row, src.end.row, target.start.row, target.end.row)
+    } else {
+        (src.start.col, src.end.col, target.start.col, target.end.col)
+    };
+    let cell = |at: u32| if vertical { CellRef::new(at, lane) } else { CellRef::new(lane, at) };
+    if forward { (src_last + 1..=last).map(cell).collect() } else { (first..src_first).rev().map(cell).collect() }
 }
 
 /// The cells a fill from `src` to `target` writes beyond the source, with the tiles of the source

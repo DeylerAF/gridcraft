@@ -95,7 +95,7 @@ fn everything() -> Workbook {
         f2: Some("100".into()),
         ..Default::default()
     });
-    sales.autofilter = Some(AutoFilter { range: RangeRef::new(at("A1"), at("D4")), criteria: vec![] });
+    sales.autofilter = Some(AutoFilter { range: RangeRef::new(at("A1"), at("D4")), criteria: vec![], no_button: vec![] });
     sales.comments.insert(
         at("A2"),
         Comment {

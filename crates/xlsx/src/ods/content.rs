@@ -294,8 +294,8 @@ impl<'a> Reader<'a> {
                 self.conditional.push((index, conditional));
             }
             let mut sheet = state.sheet;
-            sheet.default_col_width = state.col_sizes.finish(&mut sheet.cols, &mut self.budget, &mut self.counts);
-            sheet.default_row_height = state.row_sizes.finish(&mut sheet.rows, &mut self.budget, &mut self.counts);
+            (sheet.default_col_width, _) = state.col_sizes.finish(&mut sheet.cols, &mut self.budget, &mut self.counts);
+            (sheet.default_row_height, sheet.hides_unused_rows) = state.row_sizes.finish(&mut sheet.rows, &mut self.budget, &mut self.counts);
             state.col_styles.finish(&mut sheet, state.row, &mut self.wb.styles, &mut self.budget, &mut self.counts);
             self.print_of(&mut sheet, state.print_ranges, state.title_rows, state.title_cols, state.breaks_dropped);
             self.wb.sheets.push(Arc::new(sheet));
@@ -779,7 +779,7 @@ impl Reader<'_> {
             self.report.warn(format!("{} named cell styles were left out: another style of the file has the same name.", named.repeated));
         }
         self.wb.cell_styles = named.styles;
-        database::apply(&mut self.wb, std::mem::take(&mut self.database), &mut self.counts.unread_blocks, &mut self.counts.hidden_buttons);
+        database::apply(&mut self.wb, std::mem::take(&mut self.database), &mut self.counts.unread_blocks);
         pivot::apply(&mut self.wb, std::mem::take(&mut self.pivots), &mut self.counts.unread_blocks);
         let c = &self.counts;
         if c.external > 0 {
@@ -825,12 +825,6 @@ impl Reader<'_> {
             self.report.warn(format!(
                 "{} sparkline groups have a date axis, and an ODS file does not say where its dates are: their values are read one after the other.",
                 c.sparkline_settings
-            ));
-        }
-        if c.hidden_buttons > 0 {
-            self.report.warn(format!(
-                "The filter buttons of {} AutoFilter(s) are hidden in the file; they are shown here and in a saved copy.",
-                c.hidden_buttons
             ));
         }
         if c.links_unread > 0 {

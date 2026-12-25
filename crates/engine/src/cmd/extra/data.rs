@@ -84,6 +84,7 @@ pub(super) fn table_resize(s: &mut Session, p: &Json) -> Result<Json> {
                     unique_name: None,
                     query_field_id,
                     xml: None,
+                    no_button: None,
                 },
             });
         }

@@ -10,12 +10,13 @@
 
 use craft_xml::esc_attr;
 use gridcraft_core::RangeRef;
-use gridcraft_model::{Color, FilterCriterion, Sheet, Workbook};
+use gridcraft_model::{Color, FilterCriterion, NoButton, Sheet, Workbook};
 
 use super::Ctx;
 use super::Losses;
 
 const ALTERNATIVES_BESIDE_OTHERS: &str = "filters with alternatives over several columns";
+const SOME_BUTTONS: &str = "filters without a button in some columns";
 
 /// The `table:database-ranges` of the workbook, or nothing when no sheet has a filter or a table.
 pub(super) fn ranges(ctx: &mut Ctx, wb: &Workbook) -> String {
@@ -23,16 +24,31 @@ pub(super) fn ranges(ctx: &mut Ctx, wb: &Workbook) -> String {
     for (index, sheet) in wb.sheets.iter().enumerate() {
         if let Some(af) = &sheet.autofilter {
             let filter = filter(&af.criteria, &mut ctx.losses);
-            let flags = Flags { buttons: true, header: true, footer: false };
+            let flags = Flags { buttons: buttons(af.range, &af.no_button, &mut ctx.losses), header: true, footer: false };
             out.push_str(&range(&format!("__Anonymous_Sheet_DB__{index}"), sheet, af.range, flags, filter.as_deref()));
         }
         for table in &sheet.tables {
             let filter = filter(&table.filter, &mut ctx.losses);
-            let flags = Flags { buttons: table.filter_button, header: table.header_row, footer: table.totals_row };
+            let shown = table.filter_button && buttons(table.range, &table.no_buttons(), &mut ctx.losses);
+            let flags = Flags { buttons: shown, header: table.header_row, footer: table.totals_row };
             out.push_str(&range(&table.name, sheet, table.range, flags, filter.as_deref()));
         }
     }
     if out.is_empty() { String::new() } else { format!("<table:database-ranges>{out}</table:database-ranges>") }
+}
+
+/// Whether the filter over `cells` shows its buttons. A database range has all of them or none, so that some columns have
+/// none is a loss.
+fn buttons(cells: RangeRef, no_button: &[(u32, NoButton)], losses: &mut Losses) -> bool {
+    let without = no_button.iter().filter(|(offset, _)| *offset < cells.width()).count();
+    if without == 0 {
+        return true;
+    }
+    let shown = without < cells.width() as usize;
+    if shown {
+        losses.features.insert(SOME_BUTTONS);
+    }
+    shown
 }
 
 /// What a database range says of its rows besides its address.

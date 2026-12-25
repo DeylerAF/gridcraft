@@ -74,6 +74,7 @@ pub(super) fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
         let si = cx.sheet_index();
         let sh = cx.sheet_mut(si)?;
         let before = outline::summary_before(sh, rows);
+        let usual = if rows { sh.usual_row_size() } else { None };
         let map = if rows { &mut sh.rows } else { &mut sh.cols };
         let all = outline::groups_with(map, before);
         let level_ok = |g: &outline::OutlineGroup| want.is_none_or(|l| g.level == l);
@@ -96,7 +97,7 @@ pub(super) fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
                 .collect();
             for i in g.start..=g.end {
                 if let Some(e) = map.get_mut(&i) {
-                    set_hidden(e, hide || inner.iter().any(|o| o.contains(i)));
+                    set_hidden(e, hide || inner.iter().any(|o| o.contains(i)), usual);
                 }
             }
             if !g.has_summary() {
@@ -115,11 +116,12 @@ pub(super) fn detail(s: &mut Session, p: &Json, hide: bool) -> Result<Json> {
 
 /// Hides or shows an outline line. A line shown with a zero size (files that hide columns as
 /// `width="0" hidden="1"`) gets the default size back, as Unhide does; otherwise + would mark the
-/// group expanded and leave it invisible (#1714).
-fn set_hidden(e: &mut LineInfo, hidden: bool) {
+/// group expanded and leave it invisible (#1714). `usual` is that size where lines without one are
+/// hidden ([`Sheet::usual_row_size`](gridcraft_model::Sheet::usual_row_size)).
+fn set_hidden(e: &mut LineInfo, hidden: bool, usual: Option<f32>) {
     e.hidden = hidden;
-    if !hidden && e.size == Some(0.0) {
-        e.set_size(None);
+    if !hidden && (e.size == Some(0.0) || (e.size.is_none() && usual.is_some())) {
+        e.set_size(usual);
     }
 }
 
@@ -144,11 +146,12 @@ pub(super) fn show_levels(s: &mut Session, p: &Json) -> Result<Json> {
         let si = cx.sheet_index();
         let sh = cx.sheet_mut(si)?;
         let before = (outline::summary_before(sh, true), outline::summary_before(sh, false));
-        for (map, n, before) in [(&mut sh.rows, rows, before.0), (&mut sh.cols, cols, before.1)] {
+        let usual = sh.usual_row_size();
+        for (map, n, before, usual) in [(&mut sh.rows, rows, before.0, usual), (&mut sh.cols, cols, before.1, None)] {
             let Some(n) = n else { continue };
             let groups = outline::groups_with(map, before);
             for e in map.values_mut().filter(|e| e.outline > 0) {
-                set_hidden(e, e.outline >= n);
+                set_hidden(e, e.outline >= n, usual);
             }
             // Inner groups come first, so a summary line shared with the group around it ends up
             // as that outer group says.

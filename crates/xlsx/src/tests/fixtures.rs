@@ -616,8 +616,8 @@ fn drawing_with_picture_and_chart() {
     assert_eq!(ch.kind, gridcraft_model::ChartKind::Combo);
     assert_eq!(ch.title.as_deref(), Some("Sales"));
     assert_eq!(ch.anchor.width, 480.0);
-    // A oneCellAnchor is "Move but don't size with cells".
-    assert_eq!(ch.anchor.mode, gridcraft_model::AnchorMode::MoveOnly);
+    // A oneCellAnchor is "Move but don't size with cells", in a size of its own.
+    assert_eq!(ch.anchor.mode, gridcraft_model::AnchorMode::OneCell);
     assert_eq!(ch.series.len(), 2);
     assert_eq!(ch.series[0].name.as_deref(), Some("Data!$B$1"));
     assert_eq!(ch.series[0].categories.as_deref(), Some("Data!$A$2:$A$5"));

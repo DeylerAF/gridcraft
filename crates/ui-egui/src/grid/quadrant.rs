@@ -9,6 +9,7 @@ use super::{
     CellRef, CfCache, CfLook, Color32, FontId, HAlign, MAX_COLS, Painter, Pos2, RangeRef, Rect, Sheet, Stroke, StrokeKind, Tokens, Underline, VAlign,
     Value, Workbook, pos2, theme, vec2,
 };
+use gridcraft_engine::model::RichRun;
 
 /// Mirror what the grid painted into `layer` (the shape indices in `range`) for a right-to-left
 /// sheet. Geometry is reflected; text and meshes (glyphs, pictures) keep their reading direction
@@ -400,6 +401,36 @@ fn number_fit_span(value: &Value, alignment: &gridcraft_engine::model::Alignment
     }
 }
 
+/// Where General puts a value: numbers at the right, logical values and errors in the middle, and
+/// text where it begins (`rtl_text`: right-to-left text on a sheet that isn't).
+fn general_halign(v: &Value, numeric: bool, rtl_text: bool) -> HAlign {
+    match v {
+        Value::Number(_) => HAlign::Right,
+        Value::Bool(_) | Value::Error(_) => HAlign::Center,
+        _ if numeric || rtl_text => HAlign::Right,
+        _ => HAlign::Left,
+    }
+}
+
+/// The runs of a rich text cell as a line that ignores the text's breaks lays them out: without them.
+fn runs_in_one_line(runs: &[RichRun]) -> Vec<RichRun> {
+    let line = |text: &str| text.chars().filter(|ch| !matches!(*ch, '\n' | '\r')).collect();
+    runs.iter().map(|r| RichRun { text: line(&r.text), font: r.font.clone() }).collect()
+}
+
+/// The layout job of a cell's text: each run in its own format (`wb` and `scale`, the zoom and how
+/// much the line shrinks, give their sizes), or the text in the cell's font without runs to follow.
+fn text_job(
+    runs: Option<&[RichRun]>,
+    text: String,
+    (wb, z, shrink): (&Workbook, f32, f32),
+    (font, color, slant): (&FontId, Color32, bool),
+    width: f32,
+) -> egui::text::LayoutJob {
+    let rich = runs.and_then(|r| rich_job(r, &text, wb, z, shrink, color, width));
+    rich.unwrap_or_else(|| cell_job(text, font.clone(), color, width, slant))
+}
+
 /// Paint one worksheet cell using its computed appearance and visible geometry.
 ///
 /// Handles text layout, wrapping, alignment, overflow into neighbouring cells,
@@ -461,13 +492,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     let color = ncolor.unwrap_or(lk.text_color);
     let direction = crate::text_direction::cell_direction(st.align.reading_order, &text);
     let halign = match st.align.h {
-        HAlign::General => match v {
-            Value::Number(_) => HAlign::Right,
-            Value::Bool(_) | Value::Error(_) => HAlign::Center,
-            _ if numeric => HAlign::Right,
-            _ if direction == egui::epaint::text::TextDirection::RightToLeft && !sh.right_to_left => HAlign::Right,
-            _ => HAlign::Left,
-        },
+        HAlign::General => general_halign(&v, numeric, direction == egui::epaint::text::TextDirection::RightToLeft && !sh.right_to_left),
         h => painted_halign(h, geo.rtl),
     };
     let indent = st.align.indent as f32 * 9.0 * z;
@@ -479,10 +504,7 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
     // Rotated text wraps along its own direction (below), not across the column width.
     if !rotated && can_wrap && (st.align.wrap || st.align.h == HAlign::Justify) {
         let wrap_w = (rect.width() - 2.0 * pad - indent).max(4.0);
-        let mut job = match runs.as_deref().and_then(|r| rich_job(r, &text, wb, z, 1.0, color, wrap_w)) {
-            Some(job) => job,
-            None => cell_job(text.clone(), font.clone(), color, wrap_w, slant),
-        };
+        let mut job = text_job(runs.as_deref(), text.clone(), (wb, z, 1.0), (&font, color, slant), wrap_w);
         job.direction = direction;
         job.halign_min_is_start = false;
         job.halign = match painted_halign(halign, geo.rtl) {
@@ -514,24 +536,13 @@ fn paint_cell(q: &mut QuadrantPaint<'_>, painted: &(CellRef, Rect, Look, Option<
         .then(|| shrink_font(p, &first_line, &font, avail_w - 2.0 * pad - indent))
         .flatten();
     let shrunk = small.is_some();
-    // The runs as this line lays them out: line breaks removed, as the text is.
-    let runs_line: Option<Vec<gridcraft_engine::model::RichRun>> = runs.as_ref().map(|rs| {
-        rs.iter()
-            .map(|r| gridcraft_engine::model::RichRun {
-                text: r.text.chars().filter(|ch| !matches!(*ch, '\n' | '\r')).collect(),
-                font: r.font.clone(),
-            })
-            .collect()
-    });
+    let runs_line = runs.as_deref().map(runs_in_one_line);
     let font = small.unwrap_or(font);
     // The shrunk size over the cell's own, so every run shrinks as the line does.
     let shrink_k = font.size / size.max(f32::MIN_POSITIVE);
     let layout = |text: String| {
-        let mut job =
-            match runs_line.as_deref().filter(|_| text == first_line).and_then(|r| rich_job(r, &text, wb, z, shrink_k, color, f32::INFINITY)) {
-                Some(job) => job,
-                None => cell_job(text, font.clone(), color, f32::INFINITY, slant),
-            };
+        let runs = runs_line.as_deref().filter(|_| text == first_line);
+        let mut job = text_job(runs, text, (wb, z, shrink_k), (&font, color, slant), f32::INFINITY);
         job.direction = direction;
         job.halign_min_is_start = false;
         p.layout_job(job)
@@ -749,7 +760,7 @@ fn paint_borders(q: &mut QuadrantPaint<'_>, looks: &[(CellRef, Rect, Look, Optio
             ));
         }
         // Background error checking: a number stored as text gets Excel's green corner (#1994).
-        if !sh.show_formulas && sh.cell(*c).and_then(gridcraft_engine::cmd::formulas::number_stored_as_text).is_some() {
+        if !sh.show_formulas && gridcraft_engine::cmd::formulas::marks_number_as_text(sh, *c) {
             let s = 6.0 * z.max(0.7);
             p.add(egui::Shape::convex_polygon(
                 vec![rect.left_top(), pos2(rect.left() + s, rect.top()), pos2(rect.left(), rect.top() + s)],
@@ -783,16 +794,14 @@ fn paint_filter_buttons(q: &QuadrantPaint<'_>, range: RangeRef) {
     // Filter buttons.
     let mut buttons: Vec<(CellRef, bool)> = Vec::new();
     if let Some(af) = &sh.autofilter {
-        for col in af.range.start.col..=af.range.end.col {
+        for col in (af.range.start.col..=af.range.end.col).filter(|col| af.has_button(*col)) {
             let active = af.criteria.iter().any(|(o, _)| af.range.start.col + o == col);
             buttons.push((CellRef::new(af.range.start.row, col), active));
         }
     }
     for tb in &sh.tables {
-        if tb.filter_button && tb.header_row {
-            for col in tb.range.start.col..=tb.range.end.col {
-                buttons.push((CellRef::new(tb.range.start.row, col), false));
-            }
+        for col in (tb.range.start.col..=tb.range.end.col).filter(|col| tb.has_button(*col)) {
+            buttons.push((CellRef::new(tb.range.start.row, col), false));
         }
     }
     for (c, active) in buttons {

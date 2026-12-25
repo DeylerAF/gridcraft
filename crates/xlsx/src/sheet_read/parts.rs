@@ -7,15 +7,15 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 
 use super::{
-    AutoFilter, CellRef, Comment, Ctx, DateGroup, DynamicKind, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoteBox, NoteCorner, RangeRef,
-    Sheet, Table, TableColumn, TotalsFn, XmlColumnPr, from_file, xml,
+    AutoFilter, CellRef, Comment, Ctx, DateGroup, DynamicKind, El, FilterCriterion, HashMap, MAX_COLS, MAX_ROWS, NoButton, NoteBox, NoteCorner,
+    RangeRef, Sheet, Table, TableColumn, TotalsFn, XmlColumnPr, from_file, xml,
 };
 use crate::write::NS_MAIN;
 
 /// `rels` maps relationship ids to relationships (the first of duplicate ids). `budget` counts the
 /// cells and bytes this sheet's hyperlinks have copied so far, across `<hyperlinks>` blocks.
 pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table {
-    let columns = t
+    let mut columns: Vec<TableColumn> = t
         .columns
         .iter()
         .map(|c| {
@@ -49,12 +49,23 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
                 unique_name: c.unique_name.clone(),
                 query_field_id: c.query_table_field_id,
                 xml,
+                no_button: None,
             }
         })
         .collect();
     let xml_table = t.table_type.as_deref() == Some("xml");
     let si = t.style.as_ref();
-    let filter = t.auto_filter.as_ref().and_then(|af| read_autofilter(cx, &super::from_craft_el(af))).map(|af| af.criteria).unwrap_or_default();
+    let filter = match t.auto_filter.as_ref().and_then(|af| read_autofilter(cx, &super::from_craft_el(af))) {
+        Some(af) => {
+            for (offset, why) in af.no_button {
+                if let Some(column) = columns.get_mut(offset as usize) {
+                    column.no_button = Some(why);
+                }
+            }
+            af.criteria
+        }
+        None => vec![],
+    };
     Table {
         id: t.id.unwrap_or(0),
         name: t.display_name.as_deref().or(t.name.as_deref()).unwrap_or("Table").to_string(),
@@ -78,30 +89,28 @@ pub(super) fn from_craft_table(cx: &mut Ctx<'_>, t: &craft_xlsx::Table) -> Table
 pub(super) fn apply_craft_comments(comments: &craft_xlsx::Comments, sheet: &mut Sheet) {
     for c in &comments.comments {
         let cell = CellRef::new(c.at.row, c.at.col);
-        let author = comments.author(c).unwrap_or("").to_string();
-        let mut text = c.text.text.to_string();
-        if !author.is_empty()
-            && let Some(rest) = text.strip_prefix(&format!("{author}:"))
-        {
-            text = rest.strip_prefix('\n').unwrap_or(rest).to_string();
-        }
-        let preserved_note_text = preserve_note_text(&c.text, &author, &text);
-        sheet.comments.insert(
-            cell,
-            Comment {
-                uid: Default::default(),
-                author,
-                text,
-                replies: vec![],
-                other_threads: vec![],
-                threaded: false,
-                resolved: false,
-                visible: false,
-                dates: vec![],
-                note_box: None,
-                preserved_note_text,
-            },
-        );
+        let mut comment = note(comments.author(c).unwrap_or_default().to_string(), &c.text.text);
+        comment.preserved_note_text = preserve_note_text(&c.text, &comment.author, &comment.text);
+        sheet.comments.insert(cell, comment);
+    }
+}
+
+/// A note with this text. Excel starts it with the name of its author, on a line of its own.
+pub(crate) fn note(author: String, text: &str) -> Comment {
+    let own = if author.is_empty() { None } else { text.strip_prefix(&format!("{author}:")) };
+    let text = own.map_or(text, |rest| rest.strip_prefix('\n').unwrap_or(rest)).to_string();
+    Comment {
+        uid: Default::default(),
+        author,
+        text,
+        replies: vec![],
+        other_threads: vec![],
+        threaded: false,
+        resolved: false,
+        visible: false,
+        dates: vec![],
+        note_box: None,
+        preserved_note_text: None,
     }
 }
 
@@ -126,20 +135,26 @@ pub(super) fn apply_craft_note_shapes(shapes: &[craft_xlsx::NoteShape], sheet: &
         if s.visible && !c.threaded {
             c.visible = true;
         }
-        if let Some([c1, dx1, r1, dy1, c2, dx2, r2, dy2]) = s.anchor
-            && c1.max(c2) < MAX_COLS
-            && r1.max(r2) < MAX_ROWS
-        {
-            let corner = |col: u32, col_px: u32, row: u32, row_px: u32| NoteCorner {
-                col: i64::from(col) - i64::from(cell.col),
-                col_px,
-                row: i64::from(row) - i64::from(cell.row),
-                row_px,
-            };
-            let nb = NoteBox { from: corner(c1, dx1, r1, dy1), to: corner(c2, dx2, r2, dy2), size_pt: s.size_pt };
-            c.note_box = (nb != crate::sheet_write::DEFAULT_NOTE_BOX).then_some(nb);
+        if let Some(anchor) = s.anchor {
+            place_note(c, cell, anchor, s.size_pt);
         }
     }
+}
+
+/// Puts the box of the note of `cell` where its anchor says: the column of its first corner and the pixels into it, the row and
+/// the pixels, then the same of its last one.
+pub(crate) fn place_note(note: &mut Comment, cell: CellRef, [c1, dx1, r1, dy1, c2, dx2, r2, dy2]: [u32; 8], size_pt: Option<(f64, f64)>) {
+    if c1.max(c2) >= MAX_COLS || r1.max(r2) >= MAX_ROWS {
+        return;
+    }
+    let corner = |col: u32, col_px: u32, row: u32, row_px: u32| NoteCorner {
+        col: i64::from(col) - i64::from(cell.col),
+        col_px,
+        row: i64::from(row) - i64::from(cell.row),
+        row_px,
+    };
+    let place = NoteBox { from: corner(c1, dx1, r1, dy1), to: corner(c2, dx2, r2, dy2), size_pt };
+    note.note_box = (place != crate::sheet_write::DEFAULT_NOTE_BOX).then_some(place);
 }
 
 fn filter_op(s: Option<&str>) -> &'static str {
@@ -174,8 +189,16 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
         }
     }
     let mut criteria = vec![];
+    let mut no_button = vec![];
     for fc in e.kids("filterColumn") {
         let Some(col) = fc.attr_u32("colId") else { continue };
+        if col < range.width() && !no_button.iter().any(|(other, _)| *other == col) {
+            if fc.flag("hiddenButton", false) {
+                no_button.push((col, NoButton::Hidden));
+            } else if !fc.flag("showButton", true) {
+                no_button.push((col, NoButton::NotShown));
+            }
+        }
         let crit = if let Some(f) = fc.child("filters") {
             FilterCriterion::Values {
                 values: f.kids("filter").filter_map(|x| x.attr("val")).map(str::to_string).collect(),
@@ -231,7 +254,7 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
         };
         criteria.push((col, crit));
     }
-    Some(AutoFilter { range, criteria })
+    Some(AutoFilter { range, criteria, no_button })
 }
 
 /// Most date-tree items one filter column keeps: one per row of a sheet, as Excel's sheets have at

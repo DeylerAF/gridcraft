@@ -79,21 +79,37 @@ impl Sizes {
         if let Some((run, held)) = self.last.take() {
             store(lines, run, &held, budget, counts);
         }
-        if info.size.is_some() && (LineInfo { size: info.size, custom: info.custom, ..LineInfo::default() }) == info {
+        let hidden = info.hidden && !self.by_hand;
+        if (info.size.is_some() || hidden) && (LineInfo { size: info.size, custom: info.custom, hidden, ..LineInfo::default() }) == info {
             self.last = Some((range, info));
         } else if info != LineInfo::default() {
             store(lines, range, &info, budget, counts);
         }
     }
 
-    /// The size of the lines the sheet does not store, once the whole sheet is read. The last run of lines gives it when
-    /// it reaches the end of the sheet and is most of it.
-    pub(super) fn finish(self, lines: &mut BTreeMap<u32, LineInfo>, budget: &mut Budget, counts: &mut Counts) -> f32 {
-        let Some((run, info)) = self.last else { return self.usual };
+    /// The size of the lines the sheet does not store, once the whole sheet is read, and whether they are hidden. The last
+    /// run of lines gives it when it reaches the end of the sheet and is most of it.
+    pub(super) fn finish(self, lines: &mut BTreeMap<u32, LineInfo>, budget: &mut Budget, counts: &mut Counts) -> (f32, bool) {
+        let Some((run, info)) = self.last else { return (self.usual, false) };
+        if info.hidden {
+            if run.end < self.all || run.len() <= run.start as usize {
+                store(lines, run, &info, budget, counts);
+                return (self.usual, false);
+            }
+            // The lines shown above have a size, or they would be hidden too.
+            let own = LineInfo { size: Some(self.usual), ..LineInfo::default() };
+            for n in self.plain.into_iter().flatten().take_while(|n| *n < run.start) {
+                match lines.get_mut(&n) {
+                    Some(line) => line.size = own.size,
+                    None => store(lines, n..n + 1, &own, budget, counts),
+                }
+            }
+            return (self.usual, true);
+        }
         let plain: usize = self.plain.iter().map(ExactSizeIterator::len).sum();
         let Some(size) = info.size.filter(|_| run.end >= self.all && run.len() > plain) else {
             store(lines, run, &info, budget, counts);
-            return self.usual;
+            return (self.usual, false);
         };
         // What was left out because it had the usual size has a size of its own now.
         let own = LineInfo { size: Some(self.usual), custom: self.by_hand, ..LineInfo::default() };
@@ -109,7 +125,7 @@ impl Sizes {
             }
             *line != LineInfo::default()
         });
-        size
+        (size, false)
     }
 }
 

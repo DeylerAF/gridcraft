@@ -115,6 +115,11 @@ pub(crate) fn input_to_cell_in(
     {
         style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
     }
+    // The file says that the apostrophe was there, or Excel makes a number of `'01` when somebody edits it.
+    let behind_apostrophe = input.starts_with('\'');
+    if wb.styles.get(style).quote_prefix != behind_apostrophe {
+        style = wb.styles.derive(style, |s| s.quote_prefix = behind_apostrophe);
+    }
     // Wrap text automatically when the input has line breaks (Alt+Enter).
     if input.contains('\n') && !wb.styles.get(style).align.wrap {
         style = wb.styles.derive(style, |s| s.align.wrap = true);

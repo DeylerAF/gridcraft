@@ -48,8 +48,12 @@ pub(crate) fn from_inline(runs: &[TextRun], text: &str, palette: &[u32]) -> Opti
 
 /// The rich text of `runs` when they join to `text` and keep a font of their own.
 fn joined_to(runs: Vec<RichRun>, text: &str) -> Option<Arc<RichText>> {
-    let rich = RichText::from_runs(runs)?;
-    rich.runs.iter().flat_map(|r| r.text.chars()).eq(text.chars()).then_some(rich)
+    RichText::from_runs(runs).filter(|rich| join_to(&rich.runs, text))
+}
+
+/// Whether the runs are those of `text`.
+pub(crate) fn join_to(runs: &[RichRun], text: &str) -> bool {
+    runs.iter().flat_map(|r| r.text.chars()).eq(text.chars())
 }
 
 /// The `<r>` runs of a rich text, for the body of a shared string item. `None` when the runs would

@@ -286,12 +286,8 @@ pub(super) fn autofit_rows(s: &mut Session, p: &Json) -> Result<Json> {
         for (a, b) in lines {
             let b = b.min(a + 100_000);
             if let Some(sh) = cx.wb.sheet_mut(si) {
-                for r in a..=b {
-                    if let Some(e) = sh.rows.get_mut(&r) {
-                        e.custom = false;
-                        e.hidden = false;
-                    }
-                }
+                sh.show_rows(a, b);
+                sh.rows.range_mut(a..=b).for_each(|(_, info)| info.custom = false);
             }
             cx.fit_rows.extend((a..=b).map(|r| (si, r)));
         }
@@ -319,6 +315,10 @@ pub(super) fn hide(s: &mut Session, p: &Json, rows: bool, on: bool) -> Result<Js
             // Unhiding a single selected line also reveals hidden neighbours (Excel needs the
             // lines on both sides selected; we're forgiving).
             let (a, b) = if !on && a == b { (a.saturating_sub(1), b + 1) } else { (a, b) };
+            if rows && !on {
+                sh.show_rows(a, b);
+                continue;
+            }
             for i in a..=b.min(a.saturating_add(1_048_575)) {
                 let map = if rows { &mut sh.rows } else { &mut sh.cols };
                 if on {

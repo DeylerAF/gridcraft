@@ -318,6 +318,7 @@ fn sample() -> Workbook {
             (2, FilterCriterion::Top10 { bottom: true, percent: false, count: 3 }),
             (3, FilterCriterion::FillColor(Color::Rgb(0xFF0000))),
         ],
+        no_button: vec![],
     });
     s.protection = Some(SheetProtection {
         format_cells: true,
@@ -384,6 +385,7 @@ fn sample() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "Amount".into(),
@@ -393,6 +395,7 @@ fn sample() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "Tax".into(),
@@ -402,6 +405,7 @@ fn sample() -> Workbook {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
         ],
         style: "TableStyleLight9".into(),
@@ -1036,6 +1040,7 @@ fn writing_repairs_invalid_models() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "x".into(),
@@ -1045,6 +1050,7 @@ fn writing_repairs_invalid_models() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
         ],
         style: String::new(),
@@ -1830,7 +1836,8 @@ fn scroll_position_round_trips_with_and_without_frozen_panes() {
     s.view_top_left = at("C40");
     let bytes = write_xlsx(&wb).unwrap();
     let (xml, _) = sheet1_xml(&bytes);
-    assert!(xml.contains(r#"<pane ySplit="1" topLeftCell="C40""#), "{xml}");
+    // The columns under frozen rows are scrolled for the whole sheet.
+    assert!(xml.contains(r#"topLeftCell="C1""#) && xml.contains(r#"<pane ySplit="1" topLeftCell="A40""#), "{xml}");
     let (back, _) = read_xlsx(&bytes).unwrap();
     assert_eq!(back.sheet(0).unwrap().view_top_left, at("C40"));
     assert_eq!(back.sheet(0).unwrap().freeze, Some((1, 0)));
@@ -1982,6 +1989,7 @@ fn table_newline_column_and_backslash_name_survive() {
         unique_name: None,
         query_field_id: None,
         xml: None,
+        no_button: None,
     };
     s.tables.push(Table {
         id: 1,
@@ -2023,6 +2031,7 @@ fn hidden_total_row_keeps_its_calculations() {
         unique_name: None,
         query_field_id: None,
         xml: None,
+        no_button: None,
     };
     let mut wb = Workbook::new();
     let s = wb.sheet_mut(0).unwrap();
@@ -2104,6 +2113,7 @@ fn header_and_totals_table_without_data_row_survives() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
             TableColumn {
                 name: "Amount".into(),
@@ -2113,6 +2123,7 @@ fn header_and_totals_table_without_data_row_survives() {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             },
         ],
         style: "TableStyleMedium2".into(),
@@ -2455,6 +2466,7 @@ fn a_table_filter_criteria_survive_a_round_trip() {
             unique_name: None,
             query_field_id: None,
             xml: None,
+            no_button: None,
         }],
         style: "TableStyleMedium2".into(),
         banded_rows: true,
@@ -2475,6 +2487,7 @@ fn a_table_filter_criteria_survive_a_round_trip() {
             0,
             FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
         )],
+        no_button: vec![],
     });
     s.rows.entry(1).or_default().hidden = true;
 
@@ -2506,6 +2519,7 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
         unique_name: None,
         query_field_id: None,
         xml: None,
+        no_button: None,
     };
     s.tables.push(Table {
         id: 1,
@@ -2531,6 +2545,7 @@ fn a_partial_sheet_filter_is_not_folded_into_a_table() {
             0,
             FilterCriterion::Values { values: vec!["East".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
         )],
+        no_button: vec![],
     });
 
     let (back, rep) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
@@ -2573,7 +2588,7 @@ fn workbook_view_settings_survive_a_round_trip() {
     let (wb, _) = read_xlsx(&bytes).unwrap();
     assert_eq!(
         wb.view,
-        WorkbookView { show_sheet_tabs: false, show_horizontal_scroll: false, show_vertical_scroll: false, tab_ratio: 250 },
+        WorkbookView { show_sheet_tabs: false, show_horizontal_scroll: false, show_vertical_scroll: false, tab_ratio: 250, first_tab: 0 },
         "the reader takes the view settings from <workbookView>"
     );
 
@@ -2621,6 +2636,19 @@ fn saved_workbook_view_xml(wb: &Workbook) -> String {
 }
 
 #[test]
+fn the_first_tab_the_bar_shows_is_kept() {
+    let (mut wb, _) = read_xlsx(&workbook_with_window_views(r#"<workbookView firstSheet="1" activeTab="2"/>"#)).unwrap();
+    assert_eq!(wb.view.first_tab, 1);
+    let xml = saved_workbook_view_xml(&wb);
+    assert!(xml.contains(r#"firstSheet="1""#), "{xml}");
+    assert_eq!(read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0.view, wb.view);
+    // A sheet that is gone is no first one.
+    wb.sheets.truncate(1);
+    wb.set_active_sheet(0);
+    assert!(!saved_workbook_view_xml(&wb).contains("firstSheet"));
+}
+
+#[test]
 fn workbook_view_attributes_round_trip_independently() {
     for (attribute, value, expected) in [
         ("showSheetTabs", "0", WorkbookView { show_sheet_tabs: false, ..Default::default() }),
@@ -2653,7 +2681,7 @@ fn workbook_view_selects_first_visible_window_consistently() {
         (
             r#"<workbookView visibility="hidden" activeTab="0" showSheetTabs="0" showHorizontalScroll="0" showVerticalScroll="0" tabRatio="111"/><workbookView visibility="veryHidden" activeTab="1" tabRatio="222"/><workbookView visibility="visible" activeTab="2" showSheetTabs="1" showHorizontalScroll="0" showVerticalScroll="1" tabRatio="750"/><workbookView visibility="visible" activeTab="0" tabRatio="250"/>"#,
             2,
-            WorkbookView { show_sheet_tabs: true, show_horizontal_scroll: false, show_vertical_scroll: true, tab_ratio: 750 },
+            WorkbookView { show_sheet_tabs: true, show_horizontal_scroll: false, show_vertical_scroll: true, tab_ratio: 750, first_tab: 0 },
         ),
         // Visibility defaults to visible, so this view takes precedence over a later explicit one.
         (

@@ -1760,6 +1760,7 @@ fn subtotal_skips_filtered_rows() {
             unique_name: None,
             query_field_id: None,
             xml: None,
+            no_button: None,
         }],
         style: String::new(),
         banded_rows: false,
@@ -1772,7 +1773,7 @@ fn subtotal_skips_filtered_rows() {
         connection_id: None,
         query_table: None,
     });
-    sh.autofilter = Some(AutoFilter { range: gridcraft_core::RangeRef::parse("C1:C7").unwrap(), criteria: crit() });
+    sh.autofilter = Some(AutoFilter { range: gridcraft_core::RangeRef::parse("C1:C7").unwrap(), criteria: crit(), no_button: vec![] });
     // Rows 3 and 5 are filtered out; row 9 (outside both filters) is hidden by hand.
     for row in [2, 4, 8] {
         sh.rows.insert(row, LineInfo { hidden: true, ..Default::default() });

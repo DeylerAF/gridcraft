@@ -403,6 +403,7 @@ fn workbook_xml(pkg: &mut Package<'_>, part: &str) -> Result<(El, Vec<u8>, Optio
 /// Read workbook-level settings before processing the individual sheets.
 fn read_workbook_properties(cx: &mut Ctx<'_>, wb: &mut Workbook, xml: &El) {
     if let Some(p) = xml.child("workbookPr") {
+        wb.code_name = p.attr("codeName").map(str::to_string);
         if p.flag("date1904", false) {
             cx.date_system = DateSystem::D1904;
         }
@@ -547,6 +548,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
             show_horizontal_scroll: v.flag("showHorizontalScroll", true),
             show_vertical_scroll: v.flag("showVerticalScroll", true),
             tab_ratio: v.attr_u32("tabRatio").unwrap_or(600).min(WorkbookView::MAX_TAB_RATIO),
+            first_tab: 0,
         };
     }
 
@@ -626,6 +628,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         wb.sheets.push(Arc::new(Sheet::new("Sheet1")));
     }
     wb.set_active_sheet(file_to_model.get(active_tab).copied().flatten().unwrap_or(0));
+    let first_tab = view_el.and_then(|v| v.attr_u32("firstSheet")).unwrap_or(0) as usize;
+    wb.view.first_tab = file_to_model.iter().skip(first_tab).copied().flatten().next().unwrap_or(0);
     // Defined names. Chartex parts refer to their data through hidden `_xlchart.*` names.
     let mut chart_names = Vec::new();
     // Written in one batch after the loop: each write parses the changed definitions.

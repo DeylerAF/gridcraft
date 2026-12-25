@@ -1730,7 +1730,8 @@ fn populated_runs_gives_up_only_past_the_limit_it_is_given() {
     }
     let sheet: gridcraft_model::Sheet = s.doc().unwrap().wb.sheet(0).unwrap().clone();
     let no_rows = std::collections::BTreeSet::new();
-    let runs = |max| paste_special::populated_runs(&sheet, RangeRef::parse("A1:A3").unwrap(), false, CellRef::new(0, 2), 0..=0, 0..=0, &no_rows, max);
+    let runs =
+        |max| paste_special::populated_runs(&sheet, RangeRef::parse("A1:A3").unwrap(), false, CellRef::new(0, 2), (0..=0, 0..=0), &no_rows, max);
     assert_eq!(runs(2), None, "three populated cells pass a limit of two");
     assert_eq!(runs(3), Some(vec![RangeRef::parse("C1:C3").unwrap()]));
     assert_eq!(runs(u64::MAX), Some(vec![RangeRef::parse("C1:C3").unwrap()]));

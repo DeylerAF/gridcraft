@@ -162,7 +162,7 @@ pub(super) fn attach(
         let Some(slot) = wb.sheets.get_mut(index) else { continue };
         let sheet = Arc::make_mut(slot);
         // The places of the lines are worked out once: a sheet can have a size of its own for each of its rows.
-        let rows = LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS);
+        let rows = LineIndex::new(&sheet.rows, sheet.usual_row_height(), MAX_ROWS);
         let cols = LineIndex::new(&sheet.cols, sheet.default_col_width, MAX_COLS);
         let mut next_id = 1u32;
         // (z-index, id) of each object kept: an object with none sorts above all the others.

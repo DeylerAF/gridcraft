@@ -1441,6 +1441,28 @@ fn xlsx_keeps_locale_builtin_style_ids_until_a_number_format_edit() {
 }
 
 #[test]
+fn a_style_sent_back_keeps_the_currency_of_the_locale() {
+    let mut s = crate::Session::new();
+    s.new_workbook();
+    let code = gridcraft_xlsx::builtin_format(44).unwrap();
+    let set = |s: &mut crate::Session, style: serde_json::Value| s.execute("home.formatCells", serde_json::json!({"range": "A1", "style": style}));
+    let style = |s: &mut crate::Session| s.execute("cell.get", serde_json::json!({"cell": "A1"})).unwrap()["style"].clone();
+    set(&mut s, serde_json::json!({"numFmt": code, "xlsxBuiltinNumFmt": 44})).unwrap();
+    let mut whole = style(&mut s);
+    assert_eq!((&whole["num_fmt"], &whole["xlsx_builtin_num_fmt"]), (&code.into(), &44.into()));
+    whole["font"]["bold"] = true.into();
+    set(&mut s, whole).unwrap();
+    let bold = style(&mut s);
+    assert_eq!((&bold["font"]["bold"], &bold["xlsx_builtin_num_fmt"]), (&true.into(), &44.into()));
+    for other in ["General", "0.00"] {
+        assert!(set(&mut s, serde_json::json!({"numFmt": other, "xlsxBuiltinNumFmt": 44})).is_err(), "{other} is not what the ID shows as");
+    }
+    // Typed as a code it is that code everywhere.
+    s.execute("home.numberFormat", serde_json::json!({"range": "A1", "code": code})).unwrap();
+    assert!(style(&mut s).get("xlsx_builtin_num_fmt").is_none());
+}
+
+#[test]
 fn a_web_page_saved_as_xls_opens_its_table() {
     // #3166: a web app's "Export to Excel" is an HTML table saved as .xls; it opened as lines of
     // markup. Excel opens the table: values read as typed, <th> bold and centred, <x:Name> names

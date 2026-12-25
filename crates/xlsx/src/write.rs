@@ -552,6 +552,9 @@ fn write_workbook_xml(
     w.push_str(if file_version.is_empty() { "<fileVersion appName=\"gridcraft\"/>" } else { &file_version });
     append_file_sharing(&mut w, wb);
     w.push_str("<workbookPr");
+    if let Some(name) = &wb.code_name {
+        let _ = write!(w, " codeName=\"{}\"", esc_attr(name));
+    }
     match wb.show_objects {
         ShowObjects::All => {}
         ShowObjects::Placeholders => w.push_str(" showObjects=\"placeholders\""),
@@ -570,6 +573,9 @@ fn write_workbook_xml(
     }
     let _ = write!(w, "<bookViews><workbookView activeTab=\"{}\"", kept.active_chart_tab.unwrap_or_else(|| kept.file_index(active)));
     w.push_str(&workbook_view_attrs(wb));
+    if (1..wb.sheets.len()).contains(&wb.view.first_tab) {
+        let _ = write!(w, " firstSheet=\"{}\"", kept.file_index(wb.view.first_tab));
+    }
     let _ = write!(w, "/></bookViews><sheets>{sheets_xml}</sheets>");
     w.push_str(&kept.elements);
     if !names.is_empty() {
@@ -714,6 +720,16 @@ fn write_defined_names(wb: &Workbook, kept: &crate::passthrough::WorkbookKept, c
                 "<definedName name=\"_xlnm.Print_Titles\" localSheetId=\"{}\">{}</definedName>",
                 kept.file_index(i),
                 esc(&titles.join(","))
+            );
+        }
+        // Excel gives the cells of a sheet's filter this name.
+        if let Some(af) = crate::sheet_write::written_filter(sheet) {
+            let _ = write!(
+                names,
+                "<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{}\" hidden=\"1\">{}!{}</definedName>",
+                kept.file_index(i),
+                esc(&q),
+                abs_range(&af.range)
             );
         }
     }

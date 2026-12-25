@@ -106,8 +106,10 @@ fn the_named_cell_styles_of_a_libreoffice_file_are_read_but_not_the_conditional_
 
 #[test]
 fn the_named_cell_styles_of_a_workbook_read_back_as_written() {
-    let heading = Style { font: Font { bold: true, size: 16.0, ..Font::default() }, ..Style::default() };
-    let quoted = Style { num_fmt: NumFmt::new("#,##0"), align: Alignment { h: HAlign::Center, ..Alignment::default() }, ..Style::default() };
+    let letters = Font { auto_color: true, ..Font::default() };
+    let heading = Style { font: Font { bold: true, size: 16.0, ..letters.clone() }, ..Style::default() };
+    let align = Alignment { h: HAlign::Center, ..Alignment::default() };
+    let quoted = Style { font: letters, num_fmt: NumFmt::new("#,##0"), align, ..Style::default() };
     let styles = vec![("Alert".to_string(), alert()), ("Heading 1".to_string(), heading), ("Quote \"x\" & <y>".to_string(), quoted)];
     let wb = workbook(styles, vec![top_ten()]);
     let (bytes, _) = write_ods_report(&wb, &|_, _| String::new()).expect("a writable workbook");

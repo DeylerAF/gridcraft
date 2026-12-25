@@ -709,6 +709,7 @@ fn grow_right(
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             });
             cx.rebuild_deps = true;
         }

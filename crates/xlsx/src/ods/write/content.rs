@@ -311,7 +311,7 @@ fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, S
     for row in all {
         if row > next {
             for (from, to) in split_at_title(next, row, title) {
-                push_item(&mut items, 0, false, blank.clone(), to - from, is_title(from));
+                push_item(&mut items, 0, sheet.hides_unused_rows, blank.clone(), to - from, is_title(from));
             }
         }
         let line = sheet.rows.get(&row);
@@ -321,12 +321,12 @@ fn row_groups(ctx: &mut Ctx, sheet: &Sheet, rows: &BTreeMap<u32, BTreeMap<u32, S
             ctx.losses.features.insert("repeated rows inside an outline group (written as plain rows)");
         }
         let xml = row_xml(ctx, sheet, styled, row, rows.get(&row), line, breaks.contains(&row));
-        push_item(&mut items, level, line.is_some_and(|l| l.hidden), xml, 1, header);
+        push_item(&mut items, level, sheet.is_row_hidden(row), xml, 1, header);
         next = row + 1;
     }
     // The rows below, when the file has something to say of them: their height, or the style of a column.
-    if next < MAX_ROWS && (styled > 0 || !same(sheet.default_row_height, ROW_HEIGHT)) {
-        push_item(&mut items, 0, false, blank, MAX_ROWS - next, false);
+    if next < MAX_ROWS && (styled > 0 || !same(sheet.default_row_height, ROW_HEIGHT) || sheet.hides_unused_rows) {
+        push_item(&mut items, 0, sheet.hides_unused_rows, blank, MAX_ROWS - next, false);
     }
     let mut out = String::new();
     grouped(&items, 0, &mut out, &ROWS);
@@ -445,7 +445,7 @@ fn row_xml(
         let name = ctx.autos.style("table-row", "", "", &format!("<style:table-row-properties{props}/>"));
         attrs.push_str(&format!(" table:style-name=\"{name}\""));
     }
-    if line.is_some_and(|l| l.hidden) {
+    if sheet.is_row_hidden(row) {
         // A row the sheet's filter hid says so, so the filter can show it again; any other is
         // collapsed by hand.
         let visibility = if sheet.is_row_filtered(row) { "filter" } else { "collapse" };
@@ -800,6 +800,7 @@ fn pt(px: f32) -> String {
 pub(super) fn sheet_losses(sheet: &Sheet, losses: &mut Losses) {
     let kinds = [
         (!sheet.cell_pictures.is_empty(), "pictures in cells"),
+        (!sheet.ignored_errors.is_empty(), "the errors marked to be ignored"),
         (!sheet.slicers.is_empty(), "slicers"),
         (!sheet.controls.is_empty(), "form controls"),
         (!sheet.kept_objects.is_empty(), "objects kept from the file"),

@@ -91,7 +91,8 @@ pub fn edit_text(wb: &Workbook, sheet: &Sheet, c: CellRef) -> String {
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
         && wb.styles.get(cell.style).num_fmt.as_str() != "@"
-        && (text_needs_quote_prefix(t, wb.date_system)
+        && (wb.styles.get(cell.style).quote_prefix
+            || text_needs_quote_prefix(t, wb.date_system)
             || gridcraft_core::parse::canonical_typed_input(t, wb.date_system, wb.region).is_some_and(|c| !c.starts_with('\'')))
     {
         return format!("'{raw}");
@@ -135,7 +136,7 @@ pub fn edit_text_in(wb: &Workbook, sheet: &Sheet, c: CellRef, region: &Region) -
     if let Value::Text(t) = &cell.value
         && cell.formula.is_none()
         && wb.styles.get(cell.style).num_fmt.as_str() != "@"
-        && text_needs_quote_prefix_in(t, wb.date_system, region)
+        && (wb.styles.get(cell.style).quote_prefix || text_needs_quote_prefix_in(t, wb.date_system, region))
     {
         return format!("'{raw}");
     }

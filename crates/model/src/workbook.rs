@@ -61,6 +61,13 @@ pub struct WorkbookView {
     pub show_vertical_scroll: bool,
     #[serde(default = "default_tab_ratio")]
     pub tab_ratio: u32,
+    /// The first sheet whose tab the bar shows, when somebody moved it past the ones before.
+    #[serde(default, skip_serializing_if = "is_first")]
+    pub first_tab: usize,
+}
+
+fn is_first(tab: &usize) -> bool {
+    *tab == 0
 }
 
 fn yes() -> bool {
@@ -73,7 +80,7 @@ fn default_tab_ratio() -> u32 {
 
 impl Default for WorkbookView {
     fn default() -> Self {
-        WorkbookView { show_sheet_tabs: true, show_horizontal_scroll: true, show_vertical_scroll: true, tab_ratio: default_tab_ratio() }
+        WorkbookView { show_sheet_tabs: true, show_horizontal_scroll: true, show_vertical_scroll: true, tab_ratio: default_tab_ratio(), first_tab: 0 }
     }
 }
 
@@ -503,6 +510,9 @@ pub struct Workbook {
     /// copy of the workbook (every edit's undo step) doesn't copy it.
     #[serde(default, with = "crate::b64::opt")]
     pub vba_project: Option<Arc<Vec<u8>>>,
+    /// The name those macros know the workbook by (`codeName`), as [`Sheet::code_name`] is for a sheet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_name: Option<String>,
     /// Field separator of the CSV this workbook was read from, so saving it as CSV writes the same
     /// separator back (a `;` file stays a `;` file). `None` = not read from CSV: CSV saves use `,`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -913,6 +923,7 @@ impl Workbook {
             preserved_table_styles: None,
             phonetics: vec![],
             vba_project: None,
+            code_name: None,
             csv_delimiter: None,
             text_form: None,
             picture_sources: BTreeMap::new(),

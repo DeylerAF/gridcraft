@@ -27,6 +27,7 @@ fn table(range: &str, cols: &[&str]) -> Table {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             })
             .collect(),
         style: String::new(),
@@ -63,6 +64,7 @@ fn filtered(af_range: &str, af_col: u32) -> Workbook {
             af_col,
             FilterCriterion::Values { values: vec!["a".into(), "c".into()], blanks: false, identities: vec![], dates: vec![], calendar_type: None },
         )],
+        no_button: vec![],
     });
     for row in [3, 5] {
         s.rows.entry(row).or_default().hidden = true;

@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gridcraft_core::{CellRef, DateSystem, Value};
+use gridcraft_core::{CellRef, DateSystem, MAX_ROWS, Value};
 use gridcraft_model::{CalcMode, Cell, Comment, DocProps, LineInfo, NumFmt, Sheet, SheetViewMode, StyleId, Workbook};
 
 use super::ods_write_tests::soffice;
@@ -235,7 +235,7 @@ fn dates_and_times_read_back_as_the_same_numbers() {
         let clock = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("[h]:mm:ss"));
         let second = 1.0 / 86_400.0;
         let days = [45_000.5, 45_000.0 + 1.0 / 3.0, 45_000.123_456_789, 45_000.0 + 7.0 * second, 61.999_999_999, 45_000.999_999_999_9];
-        let times = [0.5, 1.0 / 3.0, 0.1, 7.25 * second, second / 1000.0, 30.7, 0.999_999_999, 1234.567_8];
+        let times = [0.5, 1.0 / 3.0, 0.1, 7.25 * second, second / 1000.0, 30.7, 0.999_999_999, 1_234.567_8];
         let sheet = Arc::make_mut(&mut wb.sheets[0]);
         let mut put = |row: usize, value: f64, style| {
             sheet.cells.set(CellRef::new(row as u32, 0), Cell { value: Value::Number(value), formula: None, style, py: None, rich: None });
@@ -308,4 +308,24 @@ fn libreoffice_reads_the_calculation_settings_and_the_document_properties() {
     assert_eq!(back.date_system, DateSystem::D1904, "LibreOffice keeps the 1904 date system");
     assert_eq!(back.props.title, "Quarterly figures", "LibreOffice keeps the title");
     assert_eq!(back.props.author, "North Region", "LibreOffice keeps the author");
+}
+
+/// The rows below the last one somebody uses are hidden all together, and so are the ones between.
+#[test]
+fn the_rows_nobody_uses_stay_hidden() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).expect("a sheet");
+    sheet.set_value(at("A1"), Value::text("a form"));
+    sheet.hides_unused_rows = true;
+    sheet.show_rows(0, 5);
+    sheet.show_rows(8, 9);
+    sheet.rows.entry(3).or_default().hidden = true;
+    sheet.rows.entry(4).or_default().size = Some(44.0);
+    let shown = |sheet: &Sheet| (0..40).chain([MAX_ROWS - 1]).filter(|row| !sheet.is_row_hidden(*row)).collect::<Vec<_>>();
+    let (back, warnings) = round_trip(&wb);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(shown(&wb.sheets[0]), [0, 1, 2, 4, 5, 8, 9]);
+    assert_eq!(shown(&back.sheets[0]), shown(&wb.sheets[0]));
+    assert!(back.sheets[0].hides_unused_rows && back.sheets[0].rows.len() < 20, "{}", back.sheets[0].rows.len());
+    assert_eq!(back.sheets[0].row_height(4), 44.0);
 }

@@ -279,9 +279,10 @@ fn a_cell_takes_back_all_the_default_style_has() {
     full(&mut base);
     let mut wb = Workbook::new();
     wb.styles = StyleTable::with_default(base.clone());
-    let plain = wb.styles.intern(Style { font: Font { size: 9.0, ..Font::default() }, ..Style::default() });
-    let fill =
-        wb.styles.intern(Style { align: Alignment { h: HAlign::Fill, rotation: -30, upright: true, ..Alignment::default() }, ..Style::default() });
+    let letters = Font { auto_color: true, ..Font::default() };
+    let plain = wb.styles.intern(Style { font: Font { size: 9.0, ..letters.clone() }, ..Style::default() });
+    let align = Alignment { h: HAlign::Fill, rotation: -30, upright: true, ..Alignment::default() };
+    let fill = wb.styles.intern(Style { font: letters, align, ..Style::default() });
     let sheet = wb.sheet_mut(0).unwrap();
     for (col, style) in [(0, StyleId::DEFAULT), (1, plain), (2, fill)] {
         sheet.cells.set(CellRef::new(0, col), Cell { value: Value::Number(1.0), style, ..Cell::default() });

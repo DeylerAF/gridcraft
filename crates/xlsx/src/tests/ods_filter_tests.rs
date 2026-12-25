@@ -93,6 +93,7 @@ fn table(name: &str, range: RangeRef, columns: &[&str]) -> Table {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             })
             .collect(),
         style: String::new(),
@@ -392,7 +393,7 @@ fn put_grid(sheet: &mut Sheet) {
 fn autofilter_sheet(name: &str, criteria: Vec<(u32, FilterCriterion)>) -> Sheet {
     let mut sheet = Sheet::new(name);
     put_grid(&mut sheet);
-    sheet.autofilter = Some(gridcraft_model::AutoFilter { range: RangeRef::new(at(0, 0), at(5, 2)), criteria });
+    sheet.autofilter = Some(gridcraft_model::AutoFilter { range: RangeRef::new(at(0, 0), at(5, 2)), criteria, no_button: vec![] });
     sheet
 }
 
@@ -498,7 +499,8 @@ fn a_filter_ods_cannot_say_is_left_out_and_reported() {
     let font = FilterCriterion::FontColor(Color::Rgb(0xff0000));
     let average = FilterCriterion::AboveAverage(true);
     let mut sheet = autofilter_sheet("Lists", vec![(0, font)]);
-    sheet.autofilter = Some(gridcraft_model::AutoFilter { range: RangeRef::new(at(0, 0), at(5, 2)), criteria: vec![(0, average)] });
+    sheet.autofilter =
+        Some(gridcraft_model::AutoFilter { range: RangeRef::new(at(0, 0), at(5, 2)), criteria: vec![(0, average)], no_button: vec![] });
     wb.sheets.push(std::sync::Arc::new(sheet));
     let (bytes, warnings) = crate::write_ods_report(&wb, &|_, _| String::new()).expect("written");
     assert!(warnings.iter().any(|w| w.contains("average filters")), "{warnings:?}");
@@ -536,13 +538,31 @@ fn rows_hidden_by_a_filter_are_written_as_filtered_and_the_others_as_collapsed()
     assert!(lists.is_row_hidden(4), "and it stays hidden");
 }
 
+/// OpenDocument shows the buttons of a filter or hides them all, and a saved copy hides them too.
 #[test]
-fn an_autofilter_whose_buttons_are_hidden_is_named_as_read_with_them_shown() {
+fn an_autofilter_keeps_its_buttons_hidden() {
     let ranges = r#"<table:database-ranges><table:database-range table:name="__Anonymous_Sheet_DB__0" table:target-range-address="Lists.A1:Lists.C6" table:display-filter-buttons="false"><table:filter><table:filter-and><table:filter-condition table:value="North" table:operator="=" table:field-number="0"/></table:filter-and></table:filter></table:database-range></table:database-ranges>"#;
-    let (wb, warnings) = read(&lo_sheets(), ranges);
+    let (mut wb, warnings) = read(&lo_sheets(), ranges);
     let lists = sheet_named(&wb, "Lists").autofilter.clone().expect("the AutoFilter");
     assert_eq!(lists.criteria.len(), 1, "the criterion is kept");
-    assert!(warnings.iter().any(|w| w.contains("filter buttons") && w.contains("shown")), "{warnings:?}");
+    assert!((0..3).all(|col| !lists.has_button(col)), "{:?}", lists.no_button);
+    assert!(!warnings.iter().any(|w| w.contains("button")), "{warnings:?}");
+    let saved = |wb: &Workbook| {
+        let (bytes, warnings) = crate::write_ods_report(wb, &|_, _| String::new()).expect("written");
+        (read_ods(&bytes).expect("read").0, warnings)
+    };
+    let (back, warnings) = saved(&wb);
+    assert_eq!(sheet_named(&back, "Lists").autofilter, Some(lists), "a saved copy hides them too");
+    assert!(!warnings.iter().any(|w| w.contains("button")), "{warnings:?}");
+
+    // One of them hidden has no place in the file, which is said.
+    let sheet = wb.sheets.iter().position(|s| s.name == "Lists").expect("the sheet");
+    let filter = wb.sheet_mut(sheet).and_then(|sheet| sheet.autofilter.as_mut()).expect("the AutoFilter");
+    filter.no_button.truncate(1);
+    let (back, warnings) = saved(&wb);
+    let lists = sheet_named(&back, "Lists").autofilter.clone().expect("the AutoFilter");
+    assert!((0..3).all(|col| lists.has_button(col)), "{:?}", lists.no_button);
+    assert!(warnings.iter().any(|w| w.contains("without a button")), "{warnings:?}");
 }
 
 #[test]

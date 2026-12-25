@@ -178,7 +178,8 @@ fn colour_filters_keep_their_colours_through_a_save() {
         (3, FilterCriterion::FontColor(Color::Theme(4, 0))),
     ];
     let mut wb = Workbook::new();
-    wb.sheet_mut(0).unwrap().autofilter = Some(AutoFilter { range: RangeRef::parse("A1:D3").unwrap(), criteria: criteria.clone() });
+    wb.sheet_mut(0).unwrap().autofilter =
+        Some(AutoFilter { range: RangeRef::parse("A1:D3").unwrap(), criteria: criteria.clone(), no_button: vec![] });
     let saved = write_xlsx(&wb).unwrap();
     assert_eq!(sheet_criteria(&saved), criteria);
 }

@@ -102,7 +102,7 @@ type Frame = (usize, f64, (f64, f64, f64, f64));
 /// Option buttons outside every group box form one group of their own.
 pub fn option_groups(sh: &Sheet) -> Vec<Vec<usize>> {
     // The places of the lines are worked out once: a sheet can have a size of its own for each of its rows.
-    let rows = LineIndex::new(&sh.rows, sh.default_row_height, gridcraft_core::MAX_ROWS);
+    let rows = LineIndex::new(&sh.rows, sh.usual_row_height(), gridcraft_core::MAX_ROWS);
     let cols = LineIndex::new(&sh.cols, sh.default_col_width, gridcraft_core::MAX_COLS);
     // Group boxes with their frames, smallest first: the first frame that holds a button is its
     // innermost one.

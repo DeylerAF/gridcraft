@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use craft_xml::El;
 use gridcraft_core::{CellRef, RangeRef, Value};
-use gridcraft_model::{AutoFilter, Color, FilterCriterion, Sheet, Table, TableColumn, TotalsFn, Workbook};
+use gridcraft_model::{AutoFilter, Color, FilterCriterion, NoButton, Sheet, Table, TableColumn, TotalsFn, Workbook};
 
 use super::SheetMap;
 use super::xml::attr;
@@ -278,9 +278,8 @@ fn flag(el: &El, name: &str, default: bool) -> Result<bool, IoError> {
 }
 
 /// Puts the database ranges into the workbook: an anonymous range becomes the AutoFilter of its
-/// sheet, a named one a table. What does not fit is counted in `unread`, and an AutoFilter whose
-/// buttons were hidden in `hidden_buttons`.
-pub(super) fn apply(wb: &mut Workbook, ranges: Vec<Range>, unread: &mut u64, hidden_buttons: &mut u64) {
+/// sheet, a named one a table. What does not fit is counted in `unread`.
+pub(super) fn apply(wb: &mut Workbook, ranges: Vec<Range>, unread: &mut u64) {
     let mut names = Names::default();
     let mut next_id = 1u32;
     let (filters, tables): (Vec<Range>, Vec<Range>) = ranges.into_iter().partition(|r| r.name.starts_with(ANONYMOUS_PREFIX));
@@ -289,14 +288,13 @@ pub(super) fn apply(wb: &mut Workbook, ranges: Vec<Range>, unread: &mut u64, hid
     }
     // after the tables, whose cells have a filter of their own
     for r in filters {
-        set_autofilter(wb, r, unread, hidden_buttons);
+        set_autofilter(wb, r, unread);
     }
 }
 
 /// The AutoFilter of a sheet. A range with no buttons and no criteria is a sort range, which has
-/// nothing to show, so it is passed over. The model has no flag for hidden buttons, so an AutoFilter
-/// read with its buttons hidden is counted in `hidden_buttons`, and its buttons show again.
-fn set_autofilter(wb: &mut Workbook, r: Range, unread: &mut u64, hidden_buttons: &mut u64) {
+/// nothing to show, so it is passed over.
+fn set_autofilter(wb: &mut Workbook, r: Range, unread: &mut u64) {
     if !r.buttons && r.criteria.is_empty() {
         return;
     }
@@ -319,10 +317,8 @@ fn set_autofilter(wb: &mut Workbook, r: Range, unread: &mut u64, hidden_buttons:
         table.filter = r.criteria;
         return;
     }
-    if !r.buttons {
-        *hidden_buttons += 1;
-    }
-    sheet.autofilter = Some(AutoFilter { range: r.range, criteria: r.criteria });
+    let no_button = if r.buttons { vec![] } else { (0..r.range.width()).map(|offset| (offset, NoButton::Hidden)).collect() };
+    sheet.autofilter = Some(AutoFilter { range: r.range, criteria: r.criteria, no_button });
 }
 
 /// A table. LibreOffice's ranges may cover each other and may be all heading; a table has rows of data,
@@ -374,7 +370,16 @@ fn table_columns(sheet: &Sheet, r: &Range) -> Vec<TableColumn> {
             let col = r.range.start.col.saturating_add(i);
             let header = if r.header { header_text(sheet, r.range.start.row, col) } else { None };
             let name = names.column(header.unwrap_or_else(|| format!("Column{}", i.saturating_add(1))));
-            TableColumn { name, totals: TotalsFn::None, totals_label: None, formula: None, unique_name: None, query_field_id: None, xml: None }
+            TableColumn {
+                name,
+                totals: TotalsFn::None,
+                totals_label: None,
+                formula: None,
+                unique_name: None,
+                query_field_id: None,
+                xml: None,
+                no_button: None,
+            }
         })
         .collect()
 }

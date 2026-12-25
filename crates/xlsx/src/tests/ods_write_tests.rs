@@ -782,7 +782,7 @@ fn chars_with_fonts(runs: &[RichRun]) -> Vec<(char, Option<Font>)> {
 #[test]
 fn rich_text_is_written_with_spans_and_read_back_with_the_fonts_of_its_parts() {
     let runs = vec![
-        RichRun { text: "Bold".into(), font: Some(Font { name: "Arial".into(), size: 14.0, bold: true, ..Font::default() }) },
+        RichRun { text: "Bold".into(), font: Some(Font { name: "Arial".into(), size: 14.0, bold: true, auto_color: true, ..Font::default() }) },
         RichRun { text: " and ".into(), font: None },
         RichRun {
             text: "red\nline".into(),

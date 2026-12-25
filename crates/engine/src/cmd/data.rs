@@ -31,8 +31,8 @@ pub use filter::{
 };
 use filter::{clear_filter, filter_by, reapply, toggle_filter};
 pub(crate) use filter::{
-    grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, rows_hidden_by_filters, set_table_criterion, slicer_identity_token,
-    slicer_tile_text, sort_changes_filter,
+    grow_autofilter, migrate_loaded_autofilters, reapply_after_sort, rows_hidden_by_filters, set_table_criterion, show_buttons, show_rows_let_in,
+    slicer_identity_token, slicer_tile_text, sort_changes_filter,
 };
 use grouping::{detail, group, outline_settings, show_levels, subtotal};
 pub use sort::sort_context;

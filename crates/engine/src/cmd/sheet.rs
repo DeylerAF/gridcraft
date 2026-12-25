@@ -102,7 +102,7 @@ fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis,
     // A deleted anchor line collapses onto the line that takes its place.
     let nmain = map_line(main).unwrap_or(at);
     let (nr, nc) = if axis == Axis::Rows { (nmain, a.cell.col) } else { (a.cell.row, nmain) };
-    if a.mode == AnchorMode::MoveOnly {
+    if a.mode != AnchorMode::MoveAndSize {
         return Anchor { cell: CellRef::new(nr, nc), ..a };
     }
     // Move and size: re-fit to the lines the object lands on. A far edge whose line was deleted
@@ -116,6 +116,28 @@ fn shift_anchor(sh: &Sheet, a: Anchor, corner: (u32, u32, f32, f32), axis: Axis,
     let xn = sh.col_left(nbc) + tdx as f64;
     let yn = sh.row_top(nbr) + tdy as f64;
     Anchor { cell: CellRef::new(nr, nc), dx: a.dx, dy: a.dy, width: (xn - x1).max(0.0) as f32, height: (yn - y1).max(0.0) as f32, mode: a.mode }
+}
+
+/// What a filter says of its columns, by their offset in the filter, follows them when an edit moves the filter from `from` to
+/// `to` and the cells of its heading as `map` says. What it says of a column that leaves it goes with the column.
+fn follow_columns<T>(said: &mut Vec<(u32, T)>, from: RangeRef, to: RangeRef, map: impl Fn(CellRef) -> Option<CellRef>) {
+    said.retain_mut(|(offset, _)| {
+        let heading = CellRef::new(from.start.row, from.start.col.saturating_add(*offset));
+        let Some(moved) = map(heading).filter(|c| c.row == to.start.row && to.contains(*c)) else { return false };
+        *offset = moved.col - to.start.col;
+        true
+    });
+}
+
+/// Whether a filter of the sheet leaves rows out by a column of `areas` (first column, count).
+fn filters_on_columns(sh: &Sheet, areas: &[(u32, u32)]) -> bool {
+    let on = |start: u32, criteria: &[(u32, gridcraft_model::FilterCriterion)]| {
+        criteria.iter().any(|(offset, _)| {
+            let col = start.saturating_add(*offset);
+            areas.iter().any(|&(at, count)| col >= at && col - at < count)
+        })
+    };
+    sh.autofilter.as_ref().is_some_and(|af| on(af.range.start.col, &af.criteria)) || sh.tables.iter().any(|t| on(t.range.start.col, &t.filter))
 }
 
 /// Shifts everything that has a position on the sheet for an insert/delete.
@@ -163,6 +185,10 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         er.ranges = er.ranges.iter().filter_map(|r| map_range(*r)).collect();
     }
     sh.edit_ranges.retain(|er| !er.ranges.is_empty());
+    for ignored in sh.ignored_errors.iter_mut() {
+        ignored.ranges = ignored.ranges.iter().filter_map(|r| map_range(*r)).collect();
+    }
+    sh.ignored_errors.retain(|ignored| !ignored.ranges.is_empty());
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
         let before = std::mem::take(&mut dv.ranges);
@@ -175,6 +201,7 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
         if let Some(r) = map_range(t.range) {
             if axis == Axis::Cols {
                 shift_table_columns(t, at, count, insert);
+                follow_columns(&mut t.filter, t.range, r, map_cell);
             }
             t.range = r;
         } else {
@@ -184,7 +211,13 @@ fn shift_sheet_features(sh: &mut Sheet, axis: Axis, at: u32, count: u32, insert:
     sh.tables.retain(|t| t.range != RangeRef::default() && !t.columns.is_empty());
     if let Some(af) = sh.autofilter.as_mut() {
         match map_range(af.range) {
-            Some(r) => af.range = r,
+            Some(r) => {
+                if axis == Axis::Cols {
+                    follow_columns(&mut af.criteria, af.range, r, map_cell);
+                    follow_columns(&mut af.no_button, af.range, r, map_cell);
+                }
+                af.range = r;
+            }
             None => sh.autofilter = None,
         }
     }
@@ -267,6 +300,7 @@ fn cancel_copy_mode(s: &mut Session) {
 
 fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
     if at == 0 {
+        show_inserted(sh, axis, at, count);
         return;
     }
     let prev = if axis == Axis::Rows { sh.rows.get(&(at - 1)).copied() } else { sh.cols.get(&(at - 1)).copied() };
@@ -275,6 +309,14 @@ fn inherit_line_format(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
             let map = if axis == Axis::Rows { &mut sh.rows } else { &mut sh.cols };
             map.insert(i, gridcraft_model::LineInfo { hidden: false, outline: 0, collapsed: false, ..info });
         }
+    }
+    show_inserted(sh, axis, at, count);
+}
+
+/// Inserted rows are shown in a sheet that hides the ones nobody uses.
+fn show_inserted(sh: &mut Sheet, axis: Axis, at: u32, count: u32) {
+    if axis == Axis::Rows && sh.hides_unused_rows {
+        sh.show_rows(at, at.saturating_add(count - 1));
     }
 }
 
@@ -426,6 +468,8 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
         let name = cx.wb.sheet(sheet).map(|s| s.name.clone()).unwrap_or_default();
         cx.protection_checked = true;
         let mut areas = areas;
+        let filtered = axis == Axis::Cols && cx.wb.sheet(sheet).is_some_and(|sh| filters_on_columns(sh, &areas));
+        let left_out = filtered.then(|| crate::cmd::data::rows_hidden_by_filters(&cx.wb, sheet));
         {
             let sh = cx.sheet_mut(sheet)?;
             if axis == Axis::Rows && preserve_table_body {
@@ -464,6 +508,9 @@ fn delete_sheet_lines(s: &mut Session, p: &Json, axis: Axis, preserve_table_body
         }
         let edits: Vec<Edit> = areas.iter().map(|&(at, count)| Edit::Delete { axis, at, count }).collect();
         rewrite_many(cx, &name, &edits)?;
+        if let Some(rows) = left_out {
+            crate::cmd::data::show_rows_let_in(&mut cx.wb, sheet, &rows);
+        }
         cx.structural = true;
         Ok(Json::Null)
     })?;
@@ -990,6 +1037,8 @@ fn pre_image(e: &Edit, c: CellRef) -> CellRef {
 /// format, validation, table, filter and print-area ranges, notes, links and sparklines.
 pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
     let map_cell = |c: CellRef| map_range(RangeRef::cell(c), e).map(|r| r.start);
+    // Cells that move up or down stay in their columns.
+    let across = !matches!(e, Edit::InsertCells { axis: Axis::Rows, .. } | Edit::DeleteCells { axis: Axis::Rows, .. });
     sh.merges = sh.merges.iter().filter_map(|m| map_range(*m, e)).filter(|m| !m.is_single()).collect();
     for cf in sh.cond_formats.iter_mut() {
         let before = std::mem::take(&mut cf.ranges);
@@ -1001,6 +1050,10 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
         er.ranges = er.ranges.iter().filter_map(|r| map_range(*r, e)).collect();
     }
     sh.edit_ranges.retain(|er| !er.ranges.is_empty());
+    for ignored in sh.ignored_errors.iter_mut() {
+        ignored.ranges = ignored.ranges.iter().filter_map(|r| map_range(*r, e)).collect();
+    }
+    sh.ignored_errors.retain(|ignored| !ignored.ranges.is_empty());
     sh.cond_formats.retain(|cf| !cf.ranges.is_empty());
     for dv in sh.validations.iter_mut() {
         let before = std::mem::take(&mut dv.ranges);
@@ -1017,12 +1070,22 @@ pub(super) fn shift_cell_features(sh: &mut Sheet, e: &Edit) {
         {
             shift_table_columns(t, range.start.col, range.width(), matches!(e, Edit::InsertCells { .. }));
         }
-        t.range = map_range(t.range, e).unwrap_or_default();
+        let to = map_range(t.range, e).unwrap_or_default();
+        if across {
+            follow_columns(&mut t.filter, t.range, to, map_cell);
+        }
+        t.range = to;
     }
     sh.tables.retain(|t| t.range != RangeRef::default() && !t.columns.is_empty());
     if let Some(af) = sh.autofilter.as_mut() {
         match map_range(af.range, e) {
-            Some(r) => af.range = r,
+            Some(r) => {
+                if across {
+                    follow_columns(&mut af.criteria, af.range, r, map_cell);
+                    follow_columns(&mut af.no_button, af.range, r, map_cell);
+                }
+                af.range = r;
+            }
             None => sh.autofilter = None,
         }
     }
@@ -1063,6 +1126,7 @@ fn shift_table_columns(t: &mut gridcraft_model::Table, at: u32, count: u32, inse
                     unique_name: None,
                     query_field_id: None,
                     xml: None,
+                    no_button: None,
                 };
                 t.columns.insert((idx + k).min(t.columns.len()), col);
             }

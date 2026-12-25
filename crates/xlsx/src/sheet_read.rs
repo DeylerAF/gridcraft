@@ -11,25 +11,27 @@ use gridcraft_core::date::{serial_from_ymd, time_fraction};
 use gridcraft_core::{CellError, CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, DateGroup, DynamicKind, EditRange, ErrorStyle, FilterCriterion, Formula,
-    Hyperlink, LineInfo, NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis,
-    SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind,
-    XlsxDefaultRow, XmlColumnPr,
+    AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, DateGroup, DynamicKind, EditRange, ErrorCheck, ErrorStyle,
+    FilterCriterion, Formula, Hyperlink, IgnoredErrors, LineInfo, NoButton, NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash,
+    Sheet, SheetProtection, SheetViewMode, SheetViewZooms, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind,
+    SparklineLook, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind, XlsxDefaultRow, XmlColumnPr,
 };
 
-use crate::IoError;
 use crate::fmla::{from_file, mentions_dummy_function, unwrap_google_sheets};
 use crate::package::{Rel, craft_error, prefix};
 use crate::read::Ctx;
 use crate::styles::read_color;
 use crate::tables::{col_width_to_px, paper_name, pt_to_px, px_to_col_width};
 use crate::xml::{self, El};
+use crate::{IoError, ReadReport};
 
 mod parts;
 mod rules;
 
 pub use parts::read_autofilter;
 use parts::read_threaded;
+pub(crate) use parts::{note, place_note};
+pub(crate) use rules::text_rule;
 use rules::{read_cf, read_validation, read_x14_cf};
 
 struct Shared {
@@ -44,7 +46,7 @@ struct Shared {
 
 /// What one sheet's hyperlinks have copied so far, across all its `<hyperlinks>` blocks.
 #[derive(Default)]
-struct LinkBudget {
+pub(crate) struct LinkBudget {
     cells: u64,
     bytes: u64,
 }
@@ -187,9 +189,10 @@ const MAX_DYNAMIC_CELLS: u64 = 16_000_000;
 /// so adversarial range counts can't make each cell scan a long list (a real workbook has a
 /// handful of ranges).
 const MAX_DYNAMIC_CHECKS: u64 = 16_000_000;
-/// Most conditional-format range cells one sheet keeps, over all rules of an element: every
-/// rule copies its element's whole range list, so rules × ranges must stay bounded.
-const MAX_COND_CELLS: u64 = 4_000_000;
+/// Most ranges the conditional formats of one sheet keep, over all rules: every
+/// rule copies its element's whole range list, so rules × ranges must stay bounded. How many
+/// cells a range has costs nothing: rules over whole columns are common.
+const MAX_COND_RANGES: usize = 4_000_000;
 
 fn from_craft_el(e: &craft_xml::El) -> El {
     let name = e.name.split_once(':').map_or(e.name.as_str(), |(_, local)| local).to_string();
@@ -274,6 +277,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<(Sheet, cr
         cx.warn(format!("sheet \"{name}\" is damaged: more than {} merge cells", crate::xml::MAX_XML_NODES));
     }
     st.inline_items = inline_items_to_read_again(cx, part, name, &rows);
+    read_sheet_format(&sheet_part, &mut sheet);
     for row in &rows {
         read_craft_row(cx, &mut sheet, &mut st, row).map_err(craft_error)?;
     }
@@ -322,6 +326,54 @@ fn keep_plain_cells(cx: &mut Ctx<'_>, rows: &[CraftRow], sheet: &mut Sheet) {
     }
 }
 
+fn read_sheet_format(sp: &CraftSheetPart, sheet: &mut Sheet) {
+    let Some(fmt) = &sp.features.format else { return };
+    let sizes = DefaultSizes {
+        hides_unused_rows: fmt.zero_height == Some(true),
+        row: fmt.default_row_height.map(|points| XlsxDefaultRow { points, custom: fmt.custom_height == Some(true) }),
+        col: fmt.default_col_width,
+        base_col: fmt.base_col_width,
+    };
+    sizes.apply(sheet);
+}
+
+/// The size of the rows and columns a sheet says nothing about. It comes before what the sheet says of the others: a height is
+/// one of its own when it is not this one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct DefaultSizes {
+    pub(crate) hides_unused_rows: bool,
+    pub(crate) row: Option<XlsxDefaultRow>,
+    /// In characters, with the room at the sides of a cell.
+    pub(crate) col: Option<f64>,
+    /// In characters alone, for a sheet that does not say the other.
+    pub(crate) base_col: Option<u32>,
+}
+
+impl DefaultSizes {
+    pub(crate) fn apply(self, sheet: &mut Sheet) {
+        sheet.hides_unused_rows = self.hides_unused_rows;
+        if let Some(row) = self.row {
+            let px = pt_to_px(row.points);
+            if px > 0.0 {
+                sheet.default_row_height = px;
+                sheet.xlsx_default_row = Some(row);
+            }
+        }
+        if let Some(w) = self.col {
+            let px = col_width_to_px(w);
+            if px > 0.0 {
+                sheet.default_col_width = px;
+                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                    sheet.xlsx_default_col_width = Some(w);
+                }
+            }
+        } else if let Some(b) = self.base_col {
+            let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
+            sheet.default_col_width = px as f32;
+        }
+    }
+}
+
 fn apply_craft_sheet_part(
     cx: &mut Ctx<'_>,
     sp: &CraftSheetPart,
@@ -333,27 +385,6 @@ fn apply_craft_sheet_part(
     let mut rel_by_id: HashMap<&str, &Rel> = HashMap::with_capacity(rels.len());
     for r in rels {
         rel_by_id.entry(r.id.as_str()).or_insert(r);
-    }
-    if let Some(fmt) = &sp.features.format {
-        if let Some(h) = fmt.default_row_height {
-            let px = pt_to_px(h);
-            if px > 0.0 {
-                sheet.default_row_height = px;
-                sheet.xlsx_default_row = Some(XlsxDefaultRow { points: h, custom: fmt.custom_height == Some(true) });
-            }
-        }
-        if let Some(w) = fmt.default_col_width {
-            let px = col_width_to_px(w);
-            if px > 0.0 {
-                sheet.default_col_width = px;
-                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
-                    sheet.xlsx_default_col_width = Some(w);
-                }
-            }
-        } else if let Some(b) = fmt.base_col_width {
-            let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
-            sheet.default_col_width = px as f32;
-        }
     }
     let cols_blocks = sp.root.children.iter().filter(|n| matches!(n, craft_xml::Node::El(e) if e.name == "cols")).count();
     if cols_blocks > 1 {
@@ -372,10 +403,10 @@ fn apply_craft_sheet_part(
         apply_craft_view(v, sheet);
     }
     let mut fit_to_page = false;
-    let mut cf_kept_cells = 0u64;
+    let mut cf_kept = 0;
     cx.cf_ext_ids.clear();
     for cf in &sp.features.conditional_formats {
-        read_cf(cx, &from_craft_el(&cf.to_el()), sheet, &mut cf_kept_cells);
+        read_cf(cx, &from_craft_el(&cf.to_el()), sheet, &mut cf_kept);
     }
     if let Some(vals) = &sp.features.validations {
         for v in &vals.items {
@@ -389,6 +420,7 @@ fn apply_craft_sheet_part(
         match child.name.as_str() {
             "sheetPr" => {
                 let e = from_craft_el(child);
+                sheet.code_name = e.attr("codeName").map(str::to_string);
                 if let Some(t) = e.child("tabColor") {
                     sheet.tab_color = Some(read_color(t, &cx.palette));
                 }
@@ -423,7 +455,15 @@ fn apply_craft_sheet_part(
             }
             "protectedRanges" => read_protected_ranges(&from_craft_el(child), sheet),
             "autoFilter" => sheet.autofilter = read_autofilter(cx, &from_craft_el(child)),
-            "extLst" => read_ext(cx, &from_craft_el(child), sheet, &mut cf_kept_cells),
+            "ignoredErrors" => {
+                let ignored = from_craft_el(child);
+                sheet.ignored_errors.extend(ignored.kids("ignoredError").filter_map(|e| {
+                    let checks: Vec<ErrorCheck> = ErrorCheck::ALL.into_iter().filter(|check| e.flag(check.id(), false)).collect();
+                    let ranges = parse_sqref(e.attr("sqref"));
+                    (!checks.is_empty() && !ranges.is_empty()).then_some(IgnoredErrors { ranges, checks })
+                }));
+            }
+            "extLst" => read_ext(cx, &from_craft_el(child), sheet, &mut cf_kept),
             _ => {}
         }
     }
@@ -497,6 +537,31 @@ struct RawCol {
     style: Option<u32>,
 }
 
+/// Gives a column the width a file has for it, where the others are `usual` wide.
+pub(crate) fn set_col_width(info: &mut LineInfo, width: f64, custom: bool, best_fit: bool, usual: f32) {
+    let px = col_width_to_px(width);
+    // Excel writes customWidth for every width it stores, and bestFit as well for one that
+    // AutoFit or a number format sized: only customWidth without bestFit was set by hand.
+    info.custom = custom && !best_fit;
+    if custom || px != usual {
+        info.size = Some(px);
+        // Canonical widths need no extra metadata: the existing conversion already retains them.
+        if (0.0..=255.0).contains(&width) && px_to_col_width(px) != width {
+            info.xlsx_width = Some(width);
+        }
+    }
+}
+
+/// Gives a shown or hidden row the height a file has for it, in points.
+pub(crate) fn set_row_height(info: &mut LineInfo, points: f64, custom: bool, usual: f32) {
+    let px = pt_to_px(points);
+    info.custom = custom;
+    // Points have two decimals in a file: less than that is no difference.
+    if custom || (px - usual).abs() > 0.01 {
+        info.size = Some(px);
+    }
+}
+
 fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut Sheet) -> Result<(), IoError> {
     let min = c.min;
     let max = c.max.min(MAX_COLS);
@@ -505,17 +570,7 @@ fn apply_col_entry(cx: &Ctx<'_>, c: RawCol, remaining: &mut u64, sheet: &mut She
     }
     let mut info = LineInfo::default();
     if let Some(w) = c.width {
-        let px = col_width_to_px(w);
-        // Excel writes customWidth for every width it stores, and bestFit as well for one that
-        // AutoFit or a number format sized: only customWidth without bestFit was set by hand.
-        info.custom = c.custom_width && !c.best_fit;
-        if c.custom_width || px != sheet.default_col_width {
-            info.size = Some(px);
-            // Canonical widths need no extra metadata: the existing conversion already retains them.
-            if (0.0..=255.0).contains(&w) && px_to_col_width(px) != w {
-                info.xlsx_width = Some(w);
-            }
-        }
+        set_col_width(&mut info, w, c.custom_width, c.best_fit, sheet.default_col_width);
     }
     info.hidden = c.hidden;
     info.outline = c.outline_level.min(7);
@@ -583,6 +638,17 @@ fn apply_xml_cols(cx: &Ctx<'_>, sp: &CraftSheetPart, sheet: &mut Sheet) -> Resul
     Ok(())
 }
 
+/// Gives a sheet the zoom of the view it is in, and the ones a file remembers for each view.
+pub(crate) fn set_zooms(sheet: &mut Sheet, saved: SheetViewZooms, current: Option<u16>) {
+    use SheetViewMode::{Normal, PageBreakPreview, PageLayout};
+    sheet.zoom = current.or_else(|| saved.get(sheet.view)).unwrap_or(100);
+    sheet.view_zooms = saved;
+    if [Normal, PageLayout, PageBreakPreview].into_iter().any(|mode| mode != sheet.view && saved.get(mode).is_some()) {
+        // The active view's zoom is also needed when switching back from a remembered view.
+        sheet.view_zooms.remember(sheet.view, sheet.zoom);
+    }
+}
+
 fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     sheet.show_gridlines = v.show_grid_lines.unwrap_or(true);
     sheet.show_headings = v.show_row_col_headers.unwrap_or(true);
@@ -590,20 +656,16 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
     sheet.show_zeros = v.show_zeros.unwrap_or(true);
     sheet.show_outline_symbols = v.show_outline_symbols.unwrap_or(true);
     sheet.right_to_left = v.right_to_left.unwrap_or(false);
-    sheet.view = v.view.as_deref().and_then(gridcraft_model::SheetViewMode::parse).unwrap_or_default();
+    sheet.view = v.view.as_deref().and_then(SheetViewMode::parse).unwrap_or_default();
     let saved_percent = |percent: Option<u32>| percent.filter(|z| (10..=400).contains(z)).map(|z| z as u16);
-    sheet.view_zooms = gridcraft_model::SheetViewZooms {
+    let saved = SheetViewZooms {
         normal: saved_percent(v.zoom_scale_normal),
         page_layout: saved_percent(v.zoom_scale_page_layout_view),
         page_break_preview: saved_percent(v.zoom_scale_sheet_layout_view),
     };
-    sheet.zoom = v.zoom_scale.map(|z| z.clamp(10, 400) as u16).or_else(|| sheet.view_zooms.get(sheet.view)).unwrap_or(100);
-    use gridcraft_model::SheetViewMode::{Normal, PageBreakPreview, PageLayout};
-    if [Normal, PageLayout, PageBreakPreview].into_iter().any(|mode| mode != sheet.view && sheet.view_zooms.get(mode).is_some()) {
-        // The active view's zoom is also needed when switching back from a remembered view.
-        sheet.view_zooms.remember(sheet.view, sheet.zoom);
-    }
-    if let Some(c) = v.top_left_cell.as_deref().and_then(CellRef::parse) {
+    set_zooms(sheet, saved, v.zoom_scale.map(|z| z.clamp(10, 400) as u16));
+    let first = v.top_left_cell.as_deref().and_then(CellRef::parse);
+    if let Some(c) = first {
         sheet.view_top_left = c;
     }
     let mut active_pane = None;
@@ -614,7 +676,10 @@ fn apply_craft_view(v: &craft_xlsx::SheetView, sheet: &mut Sheet) {
             if rows > 0 || cols > 0 {
                 sheet.freeze = Some((rows, cols));
                 if let Some(c) = p.top_left_cell.as_deref().and_then(CellRef::parse) {
-                    sheet.view_top_left = c;
+                    // Rows that are not frozen are scrolled for the whole sheet, so the sheet says how far and not the pane.
+                    let whole = first.unwrap_or_default();
+                    let row = if rows == 0 { c.row.max(whole.row) } else { c.row };
+                    sheet.view_top_left = CellRef::new(row, if cols == 0 { c.col.max(whole.col) } else { c.col });
                 }
             }
         } else if matches!(p.state.as_deref(), None | Some("split")) {
@@ -670,7 +735,7 @@ fn apply_craft_print(print: &craft_xlsx::Print, fit_to_page: bool, sheet: &mut S
             sheet.print.orientation = Orientation::Landscape;
         }
         sheet.print.page_order = ps.page_order.as_deref().and_then(PageOrder::parse).unwrap_or_default();
-        sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number } else { None };
+        sheet.print.first_page_number = if ps.use_first_page_number.unwrap_or(false) { ps.first_page_number.or(Some(1)) } else { None };
         sheet.print.black_and_white = ps.black_and_white;
         let dimensions = ps
             .paper_width
@@ -727,33 +792,46 @@ struct RawHyperlink<'a> {
 
 fn push_hyperlink(cx: &mut Ctx<'_>, name: &str, h: RawHyperlink<'_>, rels: &HashMap<&str, &Rel>, sheet: &mut Sheet, budget: &mut LinkBudget) -> bool {
     let rel_target = h.rel_id.and_then(|id| rels.get(id)).map(|r| r.target.as_str()).unwrap_or("");
-    let location = h.location.filter(|l| !l.is_empty());
-    if rel_target.len().saturating_add(location.map_or(0, str::len)) > MAX_HYPERLINK_TARGET {
-        cx.warn(format!("sheet \"{name}\": hyperlinks longer than {MAX_HYPERLINK_TARGET} characters were dropped"));
+    let link = CellLink { range: h.range, target: rel_target, location: h.location.unwrap_or_default(), tooltip: h.tooltip };
+    push_link(&mut cx.report, name, link, sheet, budget)
+}
+
+/// A link of some cells as a file has it: where it goes outside the workbook, and the place in there or, without a target, in the
+/// workbook itself.
+pub(crate) struct CellLink<'a> {
+    pub(crate) range: RangeRef,
+    pub(crate) target: &'a str,
+    pub(crate) location: &'a str,
+    pub(crate) tooltip: Option<&'a str>,
+}
+
+/// Gives the cells of `link` the link. `false` when the sheet has as many as are kept.
+pub(crate) fn push_link(report: &mut ReadReport, name: &str, link: CellLink<'_>, sheet: &mut Sheet, budget: &mut LinkBudget) -> bool {
+    let CellLink { range, target, location, tooltip } = link;
+    if target.len().saturating_add(location.len()) > MAX_HYPERLINK_TARGET {
+        report.warn(format!("sheet \"{name}\": hyperlinks longer than {MAX_HYPERLINK_TARGET} characters were dropped"));
         return true;
     }
-    let mut target = rel_target.to_string();
     let external = !target.is_empty();
-    if let Some(loc) = location {
-        if target.is_empty() {
-            target = loc.trim_start_matches('#').to_string();
-        } else {
-            target = format!("{target}#{loc}");
-        }
-    }
+    let target = match (target, location) {
+        ("", "") => return true,
+        ("", place) => place.trim_start_matches('#').to_string(),
+        (file, "") => file.to_string(),
+        (file, place) => format!("{file}#{place}"),
+    };
     if target.is_empty() {
         return true;
     }
-    let tooltip = h.tooltip.map(|t| truncate_chars(t, MAX_TOOLTIP_CHARS));
+    let tooltip = tooltip.map(|t| truncate_chars(t, MAX_TOOLTIP_CHARS));
     let link_bytes = (target.len() + tooltip.as_ref().map_or(0, String::len)) as u64;
     let link = Hyperlink { target, tooltip, external, auto_pasted: false };
-    for c in h.range.iter() {
+    for c in range.iter() {
         if budget.cells >= MAX_HYPERLINK_CELLS {
-            cx.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));
+            report.warn(format!("sheet \"{name}\": hyperlinks past the first {MAX_HYPERLINK_CELLS} cells were dropped"));
             return false;
         }
         if budget.bytes.saturating_add(link_bytes) > MAX_HYPERLINK_BYTES {
-            cx.warn(format!("sheet \"{name}\": hyperlink targets past {MAX_HYPERLINK_BYTES} bytes were dropped"));
+            report.warn(format!("sheet \"{name}\": hyperlink targets past {MAX_HYPERLINK_BYTES} bytes were dropped"));
             return false;
         }
         budget.cells += 1;
@@ -877,17 +955,16 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
     let r = row.index;
     let mut info = LineInfo::default();
     if let Some(ht) = row.height {
-        info.custom = row.custom_height;
-        // Points have two decimals in a file: less than that is no difference.
-        if info.custom || (pt_to_px(ht) - sheet.default_row_height).abs() > 0.01 {
-            info.size = Some(pt_to_px(ht));
-        }
+        set_row_height(&mut info, ht, row.custom_height, sheet.default_row_height);
     } else if !row.cells.is_empty() && !row.attrs.iter().any(|(name, _)| name.rsplit(':').next() == Some("dyDescent")) {
         // Excel gives every row it measured the depth of its letters below the line, and a height only when it is not the
         // default one.
         cx.report.leave_height(cx.sheet, r, r);
     }
     info.hidden = row.hidden;
+    if !row.hidden {
+        info.size = info.size.or(sheet.usual_row_size());
+    }
     info.outline = row.outline_level.min(7);
     info.collapsed = row.collapsed;
     if let Some(s) = row.style {
@@ -1465,7 +1542,7 @@ fn read_sparkline_group(cx: &Ctx<'_>, group: &El, sheet: &mut Sheet) {
 }
 
 /// Worksheet extensions: x14 data validations and sparklines.
-fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64) {
+fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept: &mut usize) {
     for ext in e.kids("ext") {
         crate::extlist::read_sheet_ext(cx, ext);
         for c in &ext.children {
@@ -1482,7 +1559,7 @@ fn read_ext(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, cf_kept_cells: &mut u64
                         read_sparkline_group(cx, group, sheet);
                     }
                 }
-                "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept_cells),
+                "conditionalFormattings" => read_x14_cf(cx, c, sheet, cf_kept),
                 _ => {}
             }
         }

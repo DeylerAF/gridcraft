@@ -157,6 +157,7 @@ impl CellStyles {
                 VertAlign::Baseline
             };
         }
+        font.auto_color = font.color == Color::Auto;
         Some(font)
     }
 
@@ -238,6 +239,8 @@ impl CellStyles {
         if nearest(TEXT, ("style:use-window-font-color", "true"), "fo:color") == Some(true) {
             style.font.color = Color::Auto;
         }
+        // Light on a dark fill, and not in the text colour of the theme.
+        style.font.auto_color = style.font.color == Color::Auto;
         let by_value = chain.iter().find_map(|s| match s.properties.get(CELL_PROPS, "style:text-align-source") {
             Some(source) => Some(source == "value-type"),
             None => s.properties.get(PARA, "fo:text-align").map(|_| false),

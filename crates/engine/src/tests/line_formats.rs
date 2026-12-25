@@ -62,7 +62,8 @@ fn a_cell_of_a_filled_column_can_have_no_fill() {
 #[test]
 fn a_cell_that_looked_plain_still_does_when_it_is_emptied() {
     let mut s = s();
-    let ways: [(&str, fn(&mut Session)); 2] = [
+    type Way = fn(&mut Session);
+    let ways: [(&str, Way); 2] = [
         ("Delete", |s| run(s, "edit.clearContents", json!({"range": "B2"}))),
         ("typing nothing", |s| run(s, "cell.set", json!({"cell": "B2", "input": ""}))),
     ];
@@ -260,7 +261,7 @@ fn rows_of_the_workbooks_own_letters_keep_the_height_made_for_them() {
 
 #[test]
 fn a_height_the_file_worked_out_stays() {
-    // 14 points in rows of 23 and of 12 pixels, neither set by hand, among rows of 11 points.
+    // 14 points in rows of 23 and of 12 pixels, neither set by hand, among rows of 11 points. Excel shows the second one so low too.
     let mut wb = Workbook::new();
     let large = wb.styles.derive(StyleId::DEFAULT, |style| style.font.size = 14.0);
     let sheet = wb.sheet_mut(0).unwrap();
@@ -272,5 +273,5 @@ fn a_height_the_file_worked_out_stays() {
     let s = opened(&gridcraft_xlsx::write_xlsx(&wb).unwrap());
     let sheet = s.doc().unwrap().wb.active().unwrap();
     assert!((sheet.row_height(0) - 23.0).abs() < 0.1, "{}", sheet.row_height(0));
-    assert!(sheet.row_height(1) > 23.0, "{}", sheet.row_height(1));
+    assert!((sheet.row_height(1) - 12.0).abs() < 0.1, "{}", sheet.row_height(1));
 }

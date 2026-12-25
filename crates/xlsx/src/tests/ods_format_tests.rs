@@ -38,6 +38,20 @@ fn framed(style: BorderStyle) -> Borders {
     Borders { left: line, right: line, top: line, bottom: line, ..Borders::default() }
 }
 
+/// LibreOffice shows it light on a dark fill, and one in the text colour of the theme as it is.
+#[test]
+fn a_text_without_a_colour_has_none_in_an_xlsx_either() {
+    let coloured = Style { font: Font { color: Color::Rgb(0x1F_4E79), ..Font::default() }, ..Style::default() };
+    let (read, _) = there_and_back(&[Style::default(), coloured]);
+    let fonts: Vec<_> = read.iter().map(|style| (style.font.color, style.font.auto_color)).collect();
+    assert_eq!(fonts, [(Color::Auto, true), (Color::Rgb(0x1F_4E79), false)]);
+    let mut wb = Workbook::new();
+    wb.styles = gridcraft_model::StyleTable::with_default(read[0].clone());
+    let styles = String::from_utf8(parts_of(&crate::write_xlsx(&wb).unwrap())["xl/styles.xml"].clone()).unwrap();
+    let fonts = &styles[styles.find("<fonts").unwrap()..styles.find("</fonts>").unwrap()];
+    assert!(!fonts.contains("<color"), "{fonts}");
+}
+
 #[test]
 fn the_place_of_a_text_in_its_cell_reads_back() {
     let plain = Alignment::default;
@@ -134,7 +148,7 @@ fn raised_letters_are_a_part_of_the_text_too() {
     let mut wb = Workbook::new();
     let ids = [VertAlign::Superscript, VertAlign::Subscript, VertAlign::Baseline].map(|vert| wb.styles.intern(with(vert)));
     let part = |text: &str, font: Option<Font>| RichRun { text: text.into(), font };
-    let italic = Font { italic: true, ..Font::default() };
+    let italic = Font { italic: true, auto_color: true, ..Font::default() };
     let sheet = Arc::make_mut(&mut wb.sheets[0]);
     for (col, id) in (0..).zip(ids) {
         sheet.cells.set(CellRef::new(0, col), Cell { value: Value::text("2 below"), style: id, ..Cell::default() });

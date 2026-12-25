@@ -92,7 +92,7 @@ fn bad_sizes_are_not_read_as_lines() {
 
 #[test]
 fn repeats_past_the_grid_are_clipped_and_the_line_limit_is_reported() {
-    let table = r##"<table:table table:name="S"><table:table-column table:visibility="collapse" table:number-columns-repeated="4294967295"/><table:table-row table:visibility="collapse" table:number-rows-repeated="1048576"/></table:table>"##;
+    let table = r##"<table:table table:name="S"><table:table-column table:visibility="collapse" table:number-columns-repeated="4294967295"/><table:table-row-group><table:table-row table:visibility="collapse" table:number-rows-repeated="1048576"/></table:table-row-group></table:table>"##;
     let automatic = "";
     let (wb, report) = read_ods(&package(automatic, table)).unwrap();
     assert_eq!(wb.sheets[0].cols.len(), 16_384, "columns stop at the grid's edge");

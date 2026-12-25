@@ -101,9 +101,12 @@ pub(super) fn displayed_text(el: &El, max: usize) -> Result<(String, usize), IoE
     Ok((value, paragraphs))
 }
 
+/// The stretches of a text, each with the name of its style.
+pub(super) type StyledRuns = Vec<(Option<String>, String)>;
+
 /// [`displayed_text`] with its runs: the text of each stretch written in one style, in order. A stretch is in
 /// the style of the `text:span` (with a `text:style-name`) it is written in, and `None` outside any such span.
-pub(super) fn displayed_runs(el: &El, max: usize) -> Result<(String, usize, Vec<(Option<String>, String)>), IoError> {
+pub(super) fn displayed_runs(el: &El, max: usize) -> Result<(String, usize, StyledRuns), IoError> {
     let mut out =
         Text { value: String::new(), paragraphs: 0, max, pending: false, at_start: true, style: None, pending_style: None, starts: Vec::new() };
     out.inline(el)?;

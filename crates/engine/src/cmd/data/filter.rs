@@ -39,11 +39,13 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
             let filtered: Vec<u32> = sh.rows.keys().copied().filter(|r| sh.is_row_filtered(*r)).collect();
             let mut cleared = false;
             if let Some(t) = sh.tables.iter_mut().find(|t| t.name == name) {
-                t.filter_button = !t.filter_button;
-                if !t.filter_button {
+                if t.filter_button {
+                    t.filter_button = false;
                     t.filter.clear();
                     // The sheet AutoFilter hosted on this table's header row is the table's filter too.
                     cleared = sh.autofilter.as_ref().is_some_and(|af| af.range.start.row == t.range.start.row && af.range.intersects(&t.range));
+                } else {
+                    show_buttons(t);
                 }
             }
             if cleared {
@@ -61,7 +63,7 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
                 let mut excluded: std::collections::HashSet<u32> = std::collections::HashSet::new();
                 for (range, criteria) in others {
                     if let Some(sh) = cx.wb.sheet_mut(sheet) {
-                        sh.autofilter = Some(AutoFilter { range, criteria });
+                        sh.autofilter = Some(AutoFilter { range, criteria, no_button: vec![] });
                     }
                     apply_filter(&mut cx.wb, sheet);
                     if let Some(sh) = cx.wb.sheet(sheet) {
@@ -95,6 +97,14 @@ pub(super) fn toggle_filter(s: &mut Session, p: &Json) -> Result<Json> {
         });
     }
     install_filter(s, p)
+}
+
+/// Turns the filter buttons of a table on, in every column of it.
+pub(crate) fn show_buttons(t: &mut gridcraft_model::Table) {
+    t.filter_button = true;
+    for column in &mut t.columns {
+        column.no_button = None;
+    }
 }
 
 /// Turn a sheet AutoFilter on over `p.range`, or over the data range of the selection.
@@ -145,11 +155,11 @@ fn install_filter(s: &mut Session, p: &Json) -> Result<Json> {
         let mut criteria = vec![];
         if let Some(t) = host.and_then(|i| sh.tables.get_mut(i)) {
             // The criteria are saved with the table only while its filter buttons are on.
-            t.filter_button = true;
+            show_buttons(t);
             let shift = r.start.col.saturating_sub(t.range.start.col);
             criteria = std::mem::take(&mut t.filter).into_iter().filter_map(|(o, c)| Some((o.checked_sub(shift)?, c))).collect();
         }
-        sh.autofilter = Some(AutoFilter { range: r, criteria });
+        sh.autofilter = Some(AutoFilter { range: r, criteria, no_button: vec![] });
         Ok(json!({"filter": true, "range": r.a1()}))
     })
 }
@@ -1035,7 +1045,7 @@ pub(crate) fn set_table_criterion(wb: &mut Workbook, sheet: usize, table: &str, 
     };
     // What the slicer filters is saved with the table only while its filter buttons are on.
     t.filter_button = true;
-    let af = sh.autofilter.get_or_insert_with(|| AutoFilter { range, criteria: std::mem::take(&mut t.filter) });
+    let af = sh.autofilter.get_or_insert_with(|| AutoFilter { range, criteria: std::mem::take(&mut t.filter), no_button: t.no_buttons() });
     let col = t.range.start.col.saturating_add(at);
     if (af.range.start.row, af.range.end.row) == (range.start.row, range.end.row) && col >= af.range.start.col {
         set(&mut af.criteria, col - af.range.start.col);
@@ -1189,6 +1199,18 @@ pub(crate) fn rows_hidden_by_filters(wb: &Workbook, sheet: usize) -> std::collec
         hidden.extend((prepared.range.start.row.saturating_add(1)..=prepared.range.end.row).filter(|row| !prepared.row_passes(wb, sh, *row, false)));
     }
     hidden
+}
+
+/// Shows the rows of `left_out`, which [`rows_hidden_by_filters`] gave before an edit, that no filter of the sheet leaves out
+/// now: the column a filter was about may be gone, and nothing else would say why its rows are hidden.
+pub(crate) fn show_rows_let_in(wb: &mut Workbook, sheet: usize, left_out: &std::collections::HashSet<u32>) {
+    let still = rows_hidden_by_filters(wb, sheet);
+    let Some(sh) = wb.sheet_mut(sheet) else { return };
+    for row in left_out.difference(&still) {
+        if let Some(info) = sh.rows.get_mut(row) {
+            info.hidden = false;
+        }
+    }
 }
 
 /// Reapply the filters a sort of `body` changed, once the sort's formulas have recalculated, so the
@@ -1948,6 +1970,7 @@ mod unicode_filter_tests {
                     calendar_type: None,
                 },
             )],
+            no_button: vec![],
         });
         s.execute("data.reapply", json!({})).unwrap();
         assert!(!is_hidden(&s, 1), "legacy identity must keep its row visible");
@@ -1978,6 +2001,7 @@ mod unicode_filter_tests {
                     calendar_type: None,
                 },
             )],
+            no_button: vec![],
         });
         s.execute("data.reapply", json!({})).unwrap();
         assert!(!is_hidden(&s, 1) && !is_hidden(&s, 2), "both case variants share the checked entry");

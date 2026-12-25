@@ -85,13 +85,10 @@ fn the_runs_are_written_in_excels_property_order() -> Result<(), Box<dyn std::er
     let (wb, _) = read_xlsx(&package(RICH_BODY, RICH_SST))?;
     let sst = part(&write_xlsx(&wb)?, "xl/sharedStrings.xml");
     // The plain run has no rPr. The bold run lists b, sz, color, rFont, family; the superscript run
-    // vertAlign, sz, color, rFont, family: Excel's order of CT_RPrElt children.
+    // vertAlign, sz, rFont, family: Excel's order of CT_RPrElt children, and no colour, as in the file.
     assert!(sst.contains("<r><t xml:space=\"preserve\">Plain </t></r>"), "{sst}");
     assert!(in_order(&sst, &["<rPr><b/>", "<sz val=\"12\"/>", "<color theme=\"4\"", "<rFont val=\"Arial\"/>", "<family"]), "{sst}");
-    assert!(
-        in_order(&sst, &["<rPr><vertAlign val=\"superscript\"/>", "<sz val=\"9\"/>", "<color theme=\"1\"/>", "<rFont val=\"Calibri\"/>"]),
-        "{sst}"
-    );
+    assert!(sst.contains(r#"<rPr><vertAlign val="superscript"/><sz val="9"/><rFont val="Calibri"/>"#), "{sst}");
     assert!(sst.contains(r#"<t xml:space="preserve"> boldA </t>"#), "{sst}");
     Ok(())
 }
@@ -270,9 +267,12 @@ fn bold_of_runs(runs: &[RichRun]) -> Vec<(String, bool)> {
     runs.iter().map(|r| (r.text.clone(), r.font.as_ref().is_some_and(|f| f.bold))).collect()
 }
 
+/// The parts of a text, and whether each is bold.
+type Parts = Vec<(String, bool)>;
+
 /// Saves a cell with `text` and the `(text, bold)` runs, reads the file back, and returns the
 /// cell's value and its runs as read.
-fn save_and_read_runs(text: &str, parts: &[(&str, bool)]) -> Result<(Value, Option<Vec<(String, bool)>>), Box<dyn std::error::Error>> {
+fn save_and_read_runs(text: &str, parts: &[(&str, bool)]) -> Result<(Value, Option<Parts>), Box<dyn std::error::Error>> {
     let mut wb = Workbook::new();
     let mut cell = Cell::value(Value::text(text));
     cell.rich = RichText::from_runs(parts.iter().map(|(t, b)| RichRun { text: t.to_string(), font: b.then(bold).flatten() }).collect());
@@ -320,6 +320,7 @@ fn table(columns: &[&str], range: &str) -> Table {
                 unique_name: None,
                 query_field_id: None,
                 xml: None,
+                no_button: None,
             })
             .collect(),
         style: "TableStyleLight1".into(),

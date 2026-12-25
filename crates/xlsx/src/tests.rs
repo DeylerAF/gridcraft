@@ -4,6 +4,7 @@
 pub(crate) static LIBREOFFICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod array_export;
+mod as_opened;
 mod cellmetadata;
 mod chart_book_names;
 mod chart_bool_default;
@@ -76,7 +77,10 @@ mod sparkline_looks;
 mod table_styles;
 mod tablefilter;
 mod trendline_roundtrip;
+mod xls_drawing_tests;
 mod xls_dv_tests;
+mod xls_look_tests;
+mod xls_sheet_tests;
 mod xls_style_tests;
 mod xls_tests;
 mod xlsb_tests;

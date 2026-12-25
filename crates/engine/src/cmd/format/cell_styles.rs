@@ -190,7 +190,7 @@ fn over_normal(name: &str, mut style: Style, normal: &Style) -> Style {
     if style.font.size == plain.font.size {
         style.font.size = normal.font.size;
     }
-    style.align = normal.align.clone();
+    style.align = normal.align;
     style.protection = normal.protection;
     style
 }
