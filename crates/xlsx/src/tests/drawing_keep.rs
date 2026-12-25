@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::sync::Arc;
 
-use gridcraft_model::{Color, PathFill, ShapeKind, Sheet};
+use gridcraft_model::{Anchor, Color, PathFill, ShapeKind, Sheet};
 
 use super::minimal;
 use crate::xml;
@@ -450,6 +450,93 @@ fn a_freeform_keeps_its_outlines_when_it_is_edited() {
     let again = read_xlsx(&saved).unwrap().0;
     assert_eq!(again.sheets[0].shapes[0].geometry.as_ref(), Some(&read));
     assert_eq!(again.sheets[0].shapes[0].text, "Page");
+}
+
+/// A rectangle that is higher than it is wide, turned by so many degrees. Its size in the file is not the one of its anchor.
+fn turned(degrees: u32) -> String {
+    let rot = degrees * 60_000;
+    format!(
+        r#"<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="9" name="Turned"/><xdr:cNvSpPr/></xdr:nvSpPr><xdr:spPr><a:xfrm rot="{rot}"><a:off x="0" y="0"/><a:ext cx="9525" cy="19050"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:sp>"#
+    )
+}
+
+/// The middle of a box on a sheet, and its width and height.
+pub(super) fn middle_and_size(sheet: &Sheet, a: &Anchor) -> [f64; 4] {
+    let (w, h) = (f64::from(a.width), f64::from(a.height));
+    let (x, y) = (sheet.col_left(a.cell.col) + f64::from(a.dx), sheet.row_top(a.cell.row) + f64::from(a.dy));
+    [x + w / 2.0, y + h / 2.0, w, h]
+}
+
+pub(super) fn close(a: [f64; 4], b: [f64; 4]) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
+}
+
+/// The anchors of a drawing: what each says of its place.
+fn places(bytes: &[u8]) -> Vec<String> {
+    let xml = part(bytes, "xl/drawings/drawing1.xml");
+    let starts =
+        xml.match_indices("Anchor><xdr:from>").map(|(i, _)| i).chain(xml.match_indices(r#"Anchor editAs="oneCell"><xdr:from>"#).map(|(i, _)| i));
+    starts.filter_map(|i| Some(xml[i..i + xml[i..].find("<xdr:sp ")?].to_string())).collect()
+}
+
+/// The anchor of a shape on its side is the box of what is seen, not the box that is turned: half way between a shape that stands
+/// and one that lies, the anchor of a file turns with it.
+#[test]
+fn a_shape_on_its_side_is_read_from_where_it_is_seen() {
+    let read = |degrees: u32| {
+        let wb = read_xlsx(&package(&[anchored(3, 10, &turned(degrees))], DRAWING_RELS)).unwrap().0;
+        let shape = &wb.sheets[0].shapes[0];
+        assert_eq!(shape.rotation, degrees as f32);
+        middle_and_size(&wb.sheets[0], &shape.anchor)
+    };
+    let upright = read(0);
+    assert!(upright[2] > upright[3] * 2.0, "the anchor is wider than it is high: {upright:?}");
+    for degrees in [1, 44, 135, 180, 224, 315, 359] {
+        assert!(close(read(degrees), upright), "{degrees}: {:?}", read(degrees));
+    }
+    let [x, y, w, h] = upright;
+    for degrees in [45, 90, 134, 225, 270, 314] {
+        assert!(close(read(degrees), [x, y, h, w]), "{degrees}: {:?}", read(degrees));
+    }
+}
+
+#[test]
+fn a_shape_on_its_side_is_saved_where_it_is_seen() {
+    let one_cell = |object: &str| {
+        format!(
+            r#"<xdr:oneCellAnchor><xdr:from><xdr:col>1</xdr:col><xdr:colOff>9525</xdr:colOff><xdr:row>0</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:ext cx="1905000" cy="190500"/>{object}<xdr:clientData/></xdr:oneCellAnchor>"#
+        )
+    };
+    // The second one is turned around the first row: the box that is turned starts above the sheet.
+    let bytes = package(&[anchored(3, 10, &turned(90)), one_cell(&turned(270))], DRAWING_RELS);
+    let mut wb = read_xlsx(&bytes).unwrap().0;
+    let read: Vec<[f64; 4]> = wb.sheets[0].shapes.iter().map(|s| middle_and_size(&wb.sheets[0], &s.anchor)).collect();
+    let above = wb.sheets[0].shapes[1].anchor;
+    assert!(above.cell.row == 0 && above.dy < 0.0 && above.height > above.width, "{above:?}");
+    // As it was read, then written from the model.
+    for text in ["", "Now"] {
+        for shape in &mut sheet_mut(&mut wb).shapes {
+            shape.text = text.into();
+        }
+        let saved = write_xlsx(&wb).unwrap();
+        super::package_check::assert_consistent(&saved);
+        assert_eq!(places(&saved), places(&bytes), "{text}");
+        let again = read_xlsx(&saved).unwrap().0;
+        for (shape, read) in again.sheets[0].shapes.iter().zip(&read) {
+            assert!(close(middle_and_size(&again.sheets[0], &shape.anchor), *read), "{text}: {:?}", shape.anchor);
+        }
+    }
+    // The size beside the turn is the one of the box that is turned.
+    let xml = part(&write_xlsx(&wb).unwrap(), "xl/drawings/drawing1.xml");
+    let sizes: Vec<(f64, f64)> = xml
+        .match_indices("<a:ext ")
+        .filter_map(|(i, _)| Some((attr_value(&xml[i..], " cx=\"")?.parse().ok()?, attr_value(&xml[i..], " cy=\"")?.parse().ok()?)))
+        .collect();
+    assert_eq!(sizes, read.iter().map(|r| (r[2] * 9525.0, r[3] * 9525.0)).collect::<Vec<_>>());
+    // Turned back, a shape has the anchor of its box.
+    sheet_mut(&mut wb).shapes[0].rotation = 0.0;
+    let again = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap().0;
+    assert!(close(middle_and_size(&again.sheets[0], &again.sheets[0].shapes[0].anchor), read[0]), "{:?}", again.sheets[0].shapes[0].anchor);
 }
 
 #[test]

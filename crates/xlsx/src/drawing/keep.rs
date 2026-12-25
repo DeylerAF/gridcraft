@@ -352,12 +352,12 @@ pub(crate) fn element(k: &PreservedObject, anchor: &Anchor, id: usize, next_id: 
     let moved = read.cell != anchor.cell || read.dx != anchor.dx || read.dy != anchor.dy;
     let resized = read.width != anchor.width || read.height != anchor.height;
     let emu = |px: f64| (px * EMU_PER_PX).round() as i64;
-    let x = emu(sheet.col_left(anchor.cell.col) + f64::from(anchor.dx));
-    let y = emu(sheet.row_top(anchor.cell.row) + f64::from(anchor.dy));
-    let cx = emu(f64::from(anchor.width.max(0.0)));
-    let cy = emu(f64::from(anchor.height.max(0.0)));
+    let place = |a: &Anchor| (emu(sheet.col_left(a.cell.col) + f64::from(a.dx)), emu(sheet.row_top(a.cell.row) + f64::from(a.dy)));
+    let size = |a: &Anchor| (emu(f64::from(a.width.max(0.0))), emu(f64::from(a.height.max(0.0))));
+    let ((mut x, mut y), (mut cx, mut cy)) = (place(anchor), size(anchor));
+    let is_group = matches!(k.object, DrawingObject::Kept(_));
     let prefixes = rel_prefixes(&k.xml);
-    let (mut cnv_seen, mut off_seen, mut ext_seen) = (false, false, false);
+    let (mut cnv_seen, mut xfrm_seen, mut off_seen, mut ext_seen) = (false, false, false, false);
     rewrite_attrs(&k.xml, |local, attrs| {
         let mut edits: Vec<(usize, String)> = vec![];
         let index = |name: &str| attrs.iter().position(|(n, _)| *n == name);
@@ -371,6 +371,14 @@ pub(crate) fn element(k: &PreservedObject, anchor: &Anchor, id: usize, next_id: 
                         id as u32
                     };
                     edits.push((i, new.to_string()));
+                }
+            }
+            // The box of a group that lies on its side is not the one of its anchor.
+            "xfrm" if !std::mem::replace(&mut xfrm_seen, true) && is_group => {
+                let rot = index("rot").and_then(|i| attrs.get(i)).and_then(|(_, rot)| rot.parse::<f64>().ok()).unwrap_or(0.0);
+                if super::lies_on_its_side(rot / 60000.0) {
+                    let own = super::on_its_side(anchor, sheet);
+                    ((x, y), (cx, cy)) = (place(&own), size(&own));
                 }
             }
             // An `a:ext` of an extension list has no `cx`, so it is not the object's size.

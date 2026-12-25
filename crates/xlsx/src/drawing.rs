@@ -73,7 +73,7 @@ fn placement_to_anchor(p: &CraftPlacement, sheet: &Sheet) -> Anchor {
         }
         CraftPlacement::OneCell { from, cx, cy } => {
             let (cell, dx, dy) = craft_marker(*from);
-            Anchor { cell, dx, dy, width: emu_to_px(*cx).max(0.0), height: emu_to_px(*cy).max(0.0), mode: AnchorMode::MoveOnly }
+            Anchor { cell, dx, dy, width: emu_to_px(*cx).max(0.0), height: emu_to_px(*cy).max(0.0), mode: AnchorMode::OneCell }
         }
         CraftPlacement::Absolute { x, y, cx, cy } => {
             let x = emu_to_px(*x).max(0.0) as f64;
@@ -90,6 +90,28 @@ fn placement_to_anchor(p: &CraftPlacement, sheet: &Sheet) -> Anchor {
             }
         }
     }
+}
+
+/// The degrees an `xfrm` turns what it is about, clockwise.
+fn turn(xfrm: Option<&El>) -> f64 {
+    let turn = xfrm.and_then(|x| x.attr("rot")).and_then(|r| r.parse::<f64>().ok()).filter(|r| r.is_finite());
+    turn.map_or(0.0, |r| (r / 60000.0).rem_euclid(360.0))
+}
+
+/// Whether what is turned by so many degrees lies on its side. Excel does not give it the anchor of the box that is turned, but of
+/// that box turned a quarter around its middle: after a quarter of a turn, the cells it is seen on.
+pub(crate) fn lies_on_its_side(degrees: f64) -> bool {
+    matches!(degrees.rem_euclid(360.0), 45.0..135.0 | 225.0..315.0)
+}
+
+/// `anchor` turned a quarter around its middle. It can start before the first row or column: its offsets are below zero then.
+pub(crate) fn on_its_side(anchor: &Anchor, sheet: &Sheet) -> Anchor {
+    let (width, height) = (anchor.height, anchor.width);
+    let left = sheet.col_left(anchor.cell.col) + f64::from(anchor.dx) + f64::from(anchor.width - width) / 2.0;
+    let top = sheet.row_top(anchor.cell.row) + f64::from(anchor.dy) + f64::from(anchor.height - height) / 2.0;
+    let cell = CellRef::new(sheet.row_at(top.max(0.0)).min(MAX_ROWS - 1), sheet.col_at(left.max(0.0)).min(MAX_COLS - 1));
+    let (dx, dy) = (left - sheet.col_left(cell.col), top - sheet.row_top(cell.row));
+    Anchor { cell, dx: dx as f32, dy: dy as f32, width, height, mode: anchor.mode }
 }
 
 fn from_craft_el(e: &craft_xml::El) -> El {
@@ -309,6 +331,8 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     }
                 }
                 "sp" | "cxnSp" => {
+                    let turned = lies_on_its_side(turn(obj.path(&["spPr", "xfrm"])));
+                    let anchor = if turned { on_its_side(&anchor, sheet) } else { anchor };
                     if let Some(s) = read_shape(obj, anchor, cx.shape_outline_theme.as_ref()) {
                         let id = cx.next_object_id();
                         let shape = Shape { id, ..s };
@@ -454,12 +478,7 @@ fn read_shape(obj: &El, anchor: Anchor, theme: Option<&OutlineTheme>) -> Option<
     format.no_fill = no_fill;
     format.no_line = outline.no_line;
     format.line_width_pt = outline.width_pt;
-    let rotation = sp
-        .child("xfrm")
-        .and_then(|x| x.attr("rot"))
-        .and_then(|r| r.parse::<f64>().ok())
-        .filter(|r| r.is_finite())
-        .map_or(0.0, |r| ((r / 60000.0).rem_euclid(360.0)) as f32);
+    let rotation = turn(sp.child("xfrm")) as f32;
     let geometry = read_geometry(sp, prst, kind, &anchor);
     Some(Shape { id: 0, kind, anchor, fill, line: outline.color, text, format, rotation, geometry, math: Default::default() })
 }
@@ -869,6 +888,7 @@ fn holds_written_text(tb: &El, src: &str) -> bool {
 
 fn to_placement(sheet: &Sheet, a: &Anchor) -> CraftPlacement {
     let px = |v: f64| ((v.max(0.0)) * EMU_PER_PX).round() as i64;
+    let from = CraftMarker { col: a.cell.col, col_off: px(a.dx as f64), row: a.cell.row, row_off: px(a.dy as f64) };
     let x1 = sheet.col_left(a.cell.col) + a.dx as f64;
     let y1 = sheet.row_top(a.cell.row) + a.dy as f64;
     let x2 = x1 + a.width.max(0.0) as f64;
@@ -878,15 +898,17 @@ fn to_placement(sheet: &Sheet, a: &Anchor) -> CraftPlacement {
     let tdx = x2 - sheet.col_left(tc);
     let tdy = y2 - sheet.row_top(tr);
     let edit_as = match a.mode {
+        AnchorMode::OneCell => return CraftPlacement::OneCell { from, cx: px(a.width as f64), cy: px(a.height as f64) },
         AnchorMode::MoveAndSize => None,
         AnchorMode::MoveOnly => Some("oneCell".to_string()),
         AnchorMode::Absolute => Some("absolute".to_string()),
     };
-    CraftPlacement::TwoCell {
-        from: CraftMarker { col: a.cell.col, col_off: px(a.dx as f64), row: a.cell.row, row_off: px(a.dy as f64) },
-        to: CraftMarker { col: tc, col_off: px(tdx), row: tr, row_off: px(tdy) },
-        edit_as,
-    }
+    CraftPlacement::TwoCell { from, to: CraftMarker { col: tc, col_off: px(tdx), row: tr, row_off: px(tdy) }, edit_as }
+}
+
+/// Where a file has the box of a shape that is turned.
+fn shape_placement(sheet: &Sheet, a: &Anchor, degrees: f32) -> CraftPlacement {
+    if lies_on_its_side(f64::from(degrees)) { to_placement(sheet, &on_its_side(a, sheet)) } else { to_placement(sheet, a) }
 }
 
 fn parse_craft_fragment(xml: &str) -> Option<craft_xml::El> {
@@ -958,11 +980,11 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 let name = format!("gc-kept-{i}");
                 let body = keep::element(k.object, k.anchor, id, &mut piece_id, &k.rels, sheet);
                 kept.push((format!("<{name}/>"), body));
-                items.push(CraftItem::Anchor(CraftAnchor {
-                    placement: to_placement(sheet, k.anchor),
-                    object: craft_xml::El::new(name),
-                    client_data: None,
-                }));
+                let placement = match &k.object.object {
+                    DrawingObject::Shape(sh) => shape_placement(sheet, k.anchor, sh.rotation),
+                    _ => to_placement(sheet, k.anchor),
+                };
+                items.push(CraftItem::Anchor(CraftAnchor { placement, object: craft_xml::El::new(name), client_data: None }));
             }
             Obj::Image(img, rid) => {
                 let placement = to_placement(sheet, &img.anchor);
@@ -1013,7 +1035,7 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>]) -> String {
                 }
             }
             Obj::Shape(sh) => {
-                let placement = to_placement(sheet, &sh.anchor);
+                let placement = shape_placement(sheet, &sh.anchor, sh.rotation);
                 let xml = if let Some(xml) = ink::write(sh, theme, id) {
                     xml
                 } else {

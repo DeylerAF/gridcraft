@@ -25,9 +25,10 @@ const MAX_PIECES: usize = 4096;
 const MAX_DEPTH: usize = 16;
 /// The picture bytes one kept object shows, each picture part counted once.
 const MAX_PICTURE_BYTES: usize = 32 * 1024 * 1024;
-/// The fractions a piece's box may take: a little beyond the object's box is allowed.
-const FRACTION_MIN: f64 = -2.0;
-const FRACTION_MAX: f64 = 3.0;
+/// The fractions a piece's box may take. It can reach out of the object's box: the box of a long, thin piece on its side is as
+/// many times wider than what is seen of it as the piece is longer than it is wide.
+const FRACTION_MIN: f64 = -50.0;
+const FRACTION_MAX: f64 = 51.0;
 
 /// A kept object as read: the object, and the relationship ids of its drawing beyond its XML (the
 /// SmartArt drawing part, which the diagram's data part names), which are kept with it.
@@ -374,9 +375,15 @@ impl<'x, 'c> Walk<'x, 'c> {
             (centre, size, rot) = level.map(centre, size, rot);
         }
         let Some(top) = self.levels.first().copied() else { return };
-        let (w, h) = (top.ext.0.max(1.0), top.ext.1.max(1.0));
-        let x = (centre.0 - size.0 / 2.0 - top.off.0) / w;
-        let y = (centre.1 - size.1 / 2.0 - top.off.1) / h;
+        let (mut off, (mut w, mut h)) = (top.off, top.ext);
+        if super::lies_on_its_side(top.rot) {
+            // The object's box is where its own one is after a quarter of a turn.
+            off = (off.0 + (w - h) / 2.0, off.1 + (h - w) / 2.0);
+            (w, h) = (h, w);
+        }
+        let (w, h) = (w.max(1.0), h.max(1.0));
+        let x = (centre.0 - size.0 / 2.0 - off.0) / w;
+        let y = (centre.1 - size.1 / 2.0 - off.1) / h;
         let rect = [x, y, size.0 / w, size.1 / h].map(|v| if v.is_finite() { v.clamp(FRACTION_MIN, FRACTION_MAX) as f32 } else { 0.0 });
         self.pieces.push(KeptPart { rect, rotation: rot.rem_euclid(360.0) as f32, body });
     }

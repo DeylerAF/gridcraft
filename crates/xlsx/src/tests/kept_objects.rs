@@ -8,7 +8,7 @@ use std::io::Read;
 
 use gridcraft_model::{Color, Image, KeptBody, KeptKind, ObjKind, ObjRef, Sheet};
 
-use super::drawing_keep::{attr_value, masked_geometry, normalized, number_of, part, sheet_mut, targets};
+use super::drawing_keep::{attr_value, close, masked_geometry, middle_and_size, normalized, number_of, part, sheet_mut, targets};
 use super::{ROOT_RELS, make_zip};
 use crate::xml;
 use crate::{read_xlsx, write_xlsx};
@@ -516,6 +516,38 @@ fn group_without_a_transform_is_shown_in_its_anchor_with_a_warning() {
     assert_eq!(pieces.len(), 2, "the pieces still show: {pieces:?}");
     assert!(pieces.iter().all(|p| p.rect.iter().all(|v| v.is_finite())));
     assert!(report.warnings.iter().any(|w| w.contains("transform")), "{:?}", report.warnings);
+}
+
+/// A quarter of a turn puts the left half of a group on top. The object's box is the one of what is seen, and in the file the size
+/// beside the turn stays the one of the group that is turned.
+#[test]
+fn a_group_on_its_side_is_shown_and_saved_where_it_is_seen() {
+    let group = GROUP.replace(r#"rot="1800000""#, r#"rot="5400000""#);
+    let bytes = package(&at(1, 1, &group), &drawing_rels(false), parts(false), content_types(false));
+    let mut wb = read_xlsx(&bytes).unwrap().0;
+    let read = wb.sheets[0].kept_objects[0].clone();
+    let picture = &read.drawing[0];
+    assert_eq!(picture.rotation, 90.0);
+    // The group is twice as wide as it is high, and the picture a square of that height.
+    for (part, whole) in picture.rect.iter().zip([0.0, 0.0, 1.0, 0.5]) {
+        assert!((part - whole).abs() < 1e-4, "{:?}", picture.rect);
+    }
+    // Moved and made larger, the element says where its own box is now.
+    let anchor = &mut sheet_mut(&mut wb).kept_objects[0].anchor;
+    anchor.cell.col += 1;
+    (anchor.width, anchor.height) = (100.0, 300.0);
+    let saved = write_xlsx(&wb).unwrap();
+    super::package_check::assert_consistent(&saved);
+    let again = read_xlsx(&saved).unwrap().0;
+    let (sheet, now) = (&again.sheets[0], &again.sheets[0].kept_objects[0]);
+    assert!(close(middle_and_size(sheet, &now.anchor), middle_and_size(&wb.sheets[0], &wb.sheets[0].kept_objects[0].anchor)), "{:?}", now.anchor);
+    let own = part(&saved, "xl/drawings/drawing1.xml");
+    let own = &own[own.find("<a:xfrm rot=").unwrap()..];
+    let number = |key: &str| attr_value(own, key).unwrap().parse::<f64>().unwrap() / EMU_PER_PX;
+    let (x, y, w, h) = (number(" x=\""), number(" y=\""), number(" cx=\""), number(" cy=\""));
+    assert_eq!((w, h), (300.0, 100.0));
+    let seen = middle_and_size(sheet, &now.anchor);
+    assert!(close([x + w / 2.0, y + h / 2.0, h, w], seen), "{x} {y} beside {seen:?}");
 }
 
 /// A picture with a crop (`srcRect`), a turn of 30 degrees and the name `Logo`.
