@@ -4,7 +4,7 @@
 
 use craft_drawingml::custgeom;
 use craft_drawingml::preset::{self, FillMode};
-use gridcraft_model::{PathFill, Shape, ShapeGeometry, ShapePath};
+use gridcraft_model::{PathFill, Shape, ShapeGeometry, ShapeKind, ShapePath};
 pub use gridcraft_pdf::Step;
 use kurbo::{Affine, BezPath, ParamCurve, ParamCurveArclen, PathEl, PathSeg, Point, Rect, Shape as _, Vec2};
 
@@ -67,11 +67,34 @@ impl Outline {
 /// Most steps an outline is drawn with.
 const MAX_STEPS: usize = 100_000;
 
-/// The outline of `shape` in a box of `width` by `height`, or `None` when it is drawn by its kind.
-/// `line` is how wide its line is and `point` how long a point is, in the units of the box: they size
-/// the arrow heads.
+/// The room between a shape's text and the sides of the area it goes in, and above and below it, in points: a file that says nothing means these.
+pub const TEXT_MARGINS: (f32, f32) = (7.2, 3.6);
+
+/// Where the text of a shape without an [`outline`] goes in its box of `width` by `height`: left, top, width and height. An ellipse and a triangle keep
+/// it off their sides.
+pub fn text_area(shape: &Shape, width: f32, height: f32) -> [f32; 4] {
+    let whole = [0.0, 0.0, width, height];
+    if !(width.is_finite() && height.is_finite()) {
+        return whole;
+    }
+    let preset = shape.kind.preset();
+    let built = preset::build(preset, f64::from(width.max(0.0)), f64::from(height.max(0.0)), preset::adjust_defaults(preset));
+    built.map_or(whole, |built| [built.text_rect.x0, built.text_rect.y0, built.text_rect.width(), built.text_rect.height()].map(|v| v as f32))
+}
+
+/// The outline of `shape` in a box of `width` by `height`, or `None` when it is drawn by its kind: a
+/// rounded rectangle always has one, the preset's, for its corners. `line` is how wide its line is and
+/// `point` how long a point is, in the units of the box: they size the arrow heads.
 pub fn outline(shape: &Shape, width: f32, height: f32, line: f32, point: f32) -> Option<Outline> {
-    let geometry = shape.own_geometry()?;
+    let rounded;
+    let geometry = match shape.own_geometry() {
+        Some(geometry) => geometry,
+        None if shape.kind == ShapeKind::RoundedRectangle => {
+            rounded = ShapeGeometry { preset: shape.kind.preset().into(), ..ShapeGeometry::default() };
+            &rounded
+        }
+        None => return None,
+    };
     if ![width, height, line, point].iter().all(|v| v.is_finite()) {
         return None;
     }

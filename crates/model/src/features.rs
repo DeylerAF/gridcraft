@@ -665,11 +665,11 @@ pub struct Series {
     /// cache of every level; a PivotChart reads that back with this flag set again.
     #[serde(default)]
     pub innermost_categories: bool,
-}
     /// The points of a scatter chart's line have no marks.
     #[serde(default)]
     pub unmarked: bool,
 
+}
 /// Regression a trendline fits (`c:trendlineType`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrendlineKind {

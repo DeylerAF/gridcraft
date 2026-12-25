@@ -373,6 +373,16 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
                 pg.outline(&steps, part.paint.color(fill, line.map(|l| l.0)), line.filter(|_| part.stroke), part.even_odd);
             }
         }
+        ShapeKind::Ink => {
+            use crate::cmd::draw::{ink_points, ink_width};
+            // The points are the sheet's own pixels, as the width is; over 8 of them it is a highlighter, which is seen through.
+            let width = ink_width(shp);
+            let ink = line.map_or([0, 0, 0], |(c, _)| c);
+            let ink = if width > 8.0 { ink.map(|v| (255.0 - (255.0 - f32::from(v)) * 0.45) as u8) } else { ink };
+            let points: Vec<_> = ink_points(shp).into_iter().map(|[px, py]| turn([x + px * b.k, y + py * b.k])).collect();
+            pg.polyline(&points, width * b.k, ink, &[]);
+            return;
+        }
         ShapeKind::Ellipse => {
             let pts: Vec<[f32; 2]> = (0..72)
                 .map(|i| {
@@ -408,33 +418,33 @@ fn draw_shape(pg: &mut Page, wb: &Workbook, shp: &gridcraft_model::Shape, b: &Bl
         return;
     }
     use gridcraft_model::{ShapeTextAlign, ShapeTextAnchor};
-    // The text of a shape with a geometry of its own goes in the box its preset gives it, upside down
-    // when the shape is mirrored top to bottom.
+    // The text goes in the area its preset gives it, upside down when the shape is mirrored top to
+    // bottom.
     let upside_down = own.as_ref().is_some_and(|own| own.text_turned);
-    let (x, y, w, h) = own.map_or((x, y, w, h), |own| (x + own.text[0], y + own.text[1], own.text[2], own.text[3]));
+    let [left, top, w, h] = own.map_or_else(|| crate::shapes::text_area(shp, w, h), |own| own.text);
+    let (x, y) = (x + left, y + top);
     let (mx, my) = (x + w / 2.0, y + h / 2.0);
     let turn = |[px, py]: [f32; 2]| turn(if upside_down { [2.0 * mx - px, 2.0 * my - py] } else { [px, py] });
     let angle = if upside_down { angle + std::f32::consts::PI } else { angle };
     let fm = &shp.format;
-    let text_box = shp.kind == ShapeKind::TextBox;
     let size = fm.font_size.unwrap_or(11.0).clamp(1.0, 4000.0) * b.scale;
-    let font = b.fonts.font(fm.font.as_deref().unwrap_or(""), fm.bold, fm.italic);
+    let font = b.fonts.font(fm.font.as_deref().unwrap_or(&wb.theme.minor_font), fm.bold, fm.italic);
     let color = fm.text_color.and_then(|c| rgb_of(c, wb)).unwrap_or([0, 0, 0]);
-    let align = fm.align.unwrap_or(if text_box { ShapeTextAlign::Left } else { ShapeTextAlign::Center });
-    let anchor = fm.anchor.unwrap_or(if text_box { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle });
-    let lines = wrap_lines(&shp.text, font, size, (w - 4.0 * b.k).max(size), TextDirection::Auto);
+    let (align, anchor) = (fm.align.unwrap_or(ShapeTextAlign::Left), fm.anchor.unwrap_or(ShapeTextAnchor::Top));
+    let (side, end) = (crate::shapes::TEXT_MARGINS.0 * b.scale, crate::shapes::TEXT_MARGINS.1 * b.scale);
+    let lines = wrap_lines(&shp.text, font, size, (w - 2.0 * side).max(size), TextDirection::Auto);
     let block_h = lines.len().min(500) as f32 * size * 1.2;
     let mut yy = match anchor {
-        ShapeTextAnchor::Top => y + 2.0 * b.k,
+        ShapeTextAnchor::Top => y + end,
         ShapeTextAnchor::Middle => y + (h - block_h) / 2.0,
-        ShapeTextAnchor::Bottom => y + h - 2.0 * b.k - block_h,
-    } + size * 0.8;
+        ShapeTextAnchor::Bottom => y + h - end - block_h,
+    } + size * 0.95;
     for l in lines.iter().take(500) {
         let lw = gridcraft_pdf::text_width_with_direction(font, size, &l.text, l.direction);
         let lx = match align {
-            ShapeTextAlign::Left => x + 2.0 * b.k,
+            ShapeTextAlign::Left => x + side,
             ShapeTextAlign::Center => x + (w - lw) / 2.0,
-            ShapeTextAlign::Right => x + w - 2.0 * b.k - lw,
+            ShapeTextAlign::Right => x + w - side - lw,
         };
         // WordArt's drop shadow: the line again, offset, in the shadow colour (under the text).
         if let Some(sc) = fm.text_shadow.and_then(|c| rgb_of(c, wb)) {

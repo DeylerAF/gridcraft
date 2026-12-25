@@ -320,6 +320,65 @@ fn pdf_export_draws_the_outline_of_a_preset() {
     assert!(up.contains("0 0 1 rg"), "its head is of its colour: {up}");
 }
 
+/// The corners of a rounded rectangle are printed round, with no geometry of its own to say so.
+#[test]
+fn pdf_export_rounds_the_corners_of_a_rounded_rectangle() {
+    let page = |kind: &str| {
+        let mut s = s();
+        s.execute("insert.shape", json!({"kind": kind, "at": "A1", "width": 100, "height": 60, "fill": "#FF0000"})).unwrap();
+        s.doc_mut().map(|doc| std::sync::Arc::make_mut(&mut doc.wb)).unwrap().sheet_mut(0).unwrap().shapes[0].geometry = None;
+        pdf_pages(&mut s).remove(0)
+    };
+    let red = |page: String| page.split("1 0 0 rg").nth(1).expect("the red fill").to_string();
+    let curves = |page: String| red(page).split(['f', 'B']).next().unwrap().matches(" c ").count();
+    assert_eq!((curves(page("rectangle")), curves(page("roundedRectangle"))), (0, 4));
+}
+
+/// A stroke of the pen is printed as a line through its points, in its colour and as wide as it is.
+#[test]
+fn pdf_export_draws_the_strokes_of_the_pen() {
+    let page = |width: u32| {
+        let mut s = s();
+        let points = json!([[10, 10], [40, 60], [90, 20], [120, 70]]);
+        s.execute("draw.stroke", json!({"points": points, "color": "#C00000", "width": width})).unwrap();
+        pdf_pages(&mut s).remove(0)
+    };
+    // The width of the stroke drawn with the red `ink`, and how many lines it has.
+    let stroke = |page: &str, ink: &str| {
+        let path = page.split(&format!("{ink} RG\n")).nth(1).unwrap_or_else(|| panic!("a stroke in {ink}: {page}")).to_string();
+        let wide = path.lines().find_map(|l| l.strip_suffix(" w")).and_then(|w| w.split(' ').next_back()?.parse::<f32>().ok()).unwrap();
+        (wide, path[..path.find('S').unwrap()].matches(" l").count())
+    };
+    let (thin, thick) = (page(2), page(6));
+    let ((thin, lines), (thick, _)) = (stroke(&thin, "0.753 0 0"), stroke(&thick, "0.753 0 0"));
+    assert_eq!(lines, 3, "a line between every two points");
+    assert!((thick / thin - 3.0).abs() < 0.02, "{thin} {thick}");
+    assert!(!page(2).contains("0.753 0 0 rg"), "nothing is filled");
+    assert!(!page(20).contains("0.753 0 0 RG"), "what is under a highlighter is seen through it");
+}
+
+/// The text of a shape begins at its top left corner, a margin away from the sides, when the shape does not say where it goes; an ellipse keeps it
+/// off its curve.
+#[test]
+fn the_text_of_a_shape_begins_at_its_top_left_corner() {
+    let place = |kind: &str, height: u32| {
+        let mut s = s();
+        s.execute("insert.shape", json!({"kind": kind, "at": "A1", "width": 200, "height": height, "text": "WORDS"})).unwrap();
+        let format = &mut std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).sheet_mut(0).unwrap().shapes[0].format;
+        (format.align, format.anchor) = (None, None);
+        let (pdf, _) = pdf_of(&mut s, json!({}));
+        (text_at(&pdf, "WORDS").unwrap().0, text_y(&pdf, "WORDS").unwrap())
+    };
+    let (low, tall) = (place("rectangle", 60), place("rectangle", 160));
+    assert_eq!(low, tall, "the height moves nothing");
+    let ellipse = place("ellipse", 160);
+    assert!(ellipse.0 > tall.0 + 10.0 && ellipse.1 < tall.1 - 10.0, "{ellipse:?} {tall:?}");
+    let mut s = s();
+    s.execute("insert.shape", json!({"kind": "triangle", "at": "A1"})).unwrap();
+    let [left, top, width, height] = crate::shapes::text_area(&s.doc().unwrap().wb.sheet(0).unwrap().shapes[0], 100.0, 80.0);
+    assert!(left > 0.0 && top > 0.0 && left + width < 100.0 && top + height <= 80.0);
+}
+
 #[test]
 fn pdf_export_omits_no_outline_line_and_arrow_paths() {
     for kind in ["line", "arrow"] {
@@ -642,7 +701,8 @@ fn rtl_sheet_pdf_mirrors_cells_merges_headings_and_object_anchors() {
         let left = exported_text_x(&ltr, label);
         let right = exported_text_x(&rtl, label);
         let font_size = if ["A", "B", "C", "D", "1", "2"].contains(&label) { 9.0 } else { 11.0 };
-        let width = gridcraft_pdf::text_width(Font::Helvetica, font_size, label);
+        // The words of a shape begin at its left side in both: it is their room that is mirrored.
+        let width = if label == "OBJECT" { 128.0 * 0.75 - 2.0 * 7.2 } else { gridcraft_pdf::text_width(Font::Helvetica, font_size, label) };
         assert!((left + right + width - 612.0).abs() < 0.01, "{label}: {left}, {right}, {width}");
     }
     assert!(exported_text_x(&ltr, "FIRST") < exported_text_x(&ltr, "SECOND"));
