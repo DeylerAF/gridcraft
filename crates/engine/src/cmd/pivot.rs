@@ -9,7 +9,7 @@ use std::sync::Arc;
 use gridcraft_core::{CellRef, RangeRef};
 use gridcraft_model::{
     Anchor, Cell, Chart, ChartKind, LegendPos, NumFmt, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotShowAs,
-    PivotSort, PivotTable, PivotValue, StyleId, Workbook,
+    PivotSort, PivotStyleOptions, PivotTable, PivotValue, StyleId, Workbook,
 };
 use serde_json::{Value as Json, json};
 
@@ -150,7 +150,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "PivotTable Layout",
             ["PivotTable Design", "Layout"],
             None,
-            "{pivot?, layout?: compact|outline|tabular, grandTotalsRows?: bool, grandTotalsCols?: bool, subtotals?: bool|top|bottom|none, style?: \"PivotStyleLight16\", showHeaders?: bool, replace?}",
+            "{pivot?, layout?: compact|outline|tabular, grandTotalsRows?: bool, grandTotalsCols?: bool, subtotals?: bool|top|bottom|none, style?: \"PivotStyleLight16\", rowHeaders?: bool, colHeaders?: bool, bandedRows?: bool, bandedCols?: bool, showHeaders?: bool, replace?}",
             has_doc,
             layout
         ),
@@ -181,7 +181,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "PivotTable Styles",
             ["PivotTable Design", "PivotTable Styles"],
             None,
-            "{pivot?, style: \"PivotStyleMedium9\"}",
+            "{pivot?, style: \"PivotStyleMedium9\", rowHeaders?: bool, colHeaders?: bool, bandedRows?: bool, bandedCols?: bool}",
             has_doc,
             layout
         ),

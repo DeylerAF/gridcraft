@@ -29,10 +29,7 @@ pub(super) fn center_across_end(start: u32, limit: u32, continues: impl Fn(u32) 
 }
 
 pub(super) fn look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut CfCache) -> (Look, Option<CfLook>) {
-    let mut style = wb.styles.get(sh.style_id(c)).clone();
-    if let Some(t) = sh.table_at(c) {
-        style = gridcraft_engine::tables::table_cell_shown_style(wb, si, t, cf.table_edges(sh, t), c);
-    }
+    let mut style = gridcraft_engine::table_looks::shown_style(wb, si, sh, c, cf);
     let cfl = cf.look(wb, si, c);
     if let Some(l) = &cfl
         && let Some(st) = &l.style

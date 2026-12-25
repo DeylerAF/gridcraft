@@ -199,6 +199,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
         // Keyed by style and boldness: a table's style can make a cell bold (its header row).
         let mut measured: std::collections::HashMap<(StyleId, bool), std::collections::HashMap<String, f32>> = Default::default();
         let mut distinct = 0usize;
+        let mut looks = crate::cf::CfCache::new();
         // Selected columns, then one pass over the populated cells (the store is row-oriented, so a
         // scan per column would revisit every row for each selected column, empty or not).
         let cols: std::collections::BTreeSet<u32> = lines.iter().flat_map(|&(a, b)| a..=b.min(a + 16383)).collect();
@@ -233,7 +234,7 @@ pub(super) fn autofit_cols(s: &mut Session, p: &Json) -> Result<Json> {
                     let st = cx.wb.styles.get(id);
                     // The font as the grid draws the cell: in a table, the table style's (a bold
                     // header row), not only the cell's own.
-                    let table_font = sh.table_at(cell).map(|t| crate::tables::table_cell_style(&cx.wb, si, t, cell).font);
+                    let table_font = looks.dress(&cx.wb, si, sh, cell).map(|dress| dress.font(cell, &st.font));
                     let font = table_font.as_ref().unwrap_or(&st.font);
                     let text = crate::display::cell_text(&cx.wb, sh, cell);
                     let runs = stored.rich.as_ref().and_then(|_| crate::display::rich_runs(&cx.wb, sh, cell, None));

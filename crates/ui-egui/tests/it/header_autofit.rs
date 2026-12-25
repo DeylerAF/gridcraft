@@ -291,8 +291,8 @@ fn table_filter_autofit_works_through_command_and_header_double_click() {
             // machine). The app installs them before AutoFit runs; AutoFit without them, on the
             // engine's estimate, is `autofit_filter_buttons` in the engine's tests.
             let wb = &app.session.active().unwrap().wb;
-            let table = sheet.table_at(cell).expect("A1 is the table's header");
-            let font = gridcraft_engine::tables::table_cell_style(wb, wb.active_sheet(), table, cell).font;
+            assert!(sheet.table_at(cell).is_some(), "A1 is the table's header");
+            let font = gridcraft_engine::table_looks::shown_style(wb, wb.active_sheet(), sheet, cell, &mut Default::default()).font;
             assert!(font.bold, "the table style draws its header bold");
             let measure = app.session.text_width.as_ref().expect("the app measures text with its fonts");
             let text_width = measure("Quarterly Revenue", &font, true) * geo.z;

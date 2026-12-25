@@ -210,9 +210,21 @@ pub struct PreservedTableStyles {
     /// XML for each referenced differential format, with its resolved number format if stated.
     /// A locale-dependent built-in number format without a code has none: its XML is written as is.
     pub dxfs: Vec<(String, Option<crate::NumFmt>)>,
+    /// What each of `dxfs` says, in the same order: how the tables in these styles are drawn.
+    pub formats: Vec<TablePartFormat>,
     /// Prefixed namespace declarations inherited from the source style sheet and DXF list.
     pub dxf_namespaces: Vec<(String, String)>,
     pub indexed_colors: Vec<u32>,
+}
+
+/// What a table style says of one part of a table.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TablePartFormat {
+    /// Its fill, its letters and the lines around it.
+    pub style: crate::Style,
+    /// The lines between its rows and between its columns.
+    pub horizontal: crate::BorderLine,
+    pub vertical: crate::BorderLine,
 }
 
 #[derive(Clone, Debug, PartialEq)]

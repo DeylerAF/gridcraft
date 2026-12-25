@@ -2,12 +2,15 @@
 //! gets.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef, Value, compare};
 use gridcraft_model::{
-    BarAxis, BarDirection, BarLook, CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Table, Underline, Workbook,
+    BarAxis, BarDirection, BarLook, CfOperator, CfRule, CfValueKind, Color, CondFormat, PatternType, Sheet, Style, Underline, Workbook,
     default_icon_thresholds,
 };
+
+use crate::table_looks::Dress;
 
 /// The conditional look of one cell.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -22,12 +25,12 @@ pub struct CfLook {
     pub hide_value: bool,
 }
 
-/// Precomputed statistics per rule (min/max/percentiles/top-N thresholds/duplicates), and each
-/// table's visible edges. The grid and print keep one per paint.
+/// Precomputed statistics per rule (min/max/percentiles/top-N thresholds/duplicates), and what the
+/// style of each table and PivotTable gives its cells. The grid and print keep one per paint.
 #[derive(Default)]
 pub struct CfCache {
     stats: HashMap<usize, RuleStats>,
-    table_edges: HashMap<RangeRef, crate::tables::ShownEdges>,
+    dresses: HashMap<(usize, RangeRef), Option<Arc<Dress>>>,
 }
 
 #[derive(Default, Clone)]
@@ -345,9 +348,14 @@ impl CfCache {
         Self::default()
     }
 
-    /// [`crate::tables::shown_edges`] of `t`, found once per cache.
-    pub fn table_edges(&mut self, sh: &Sheet, t: &Table) -> crate::tables::ShownEdges {
-        *self.table_edges.entry(t.range).or_insert_with(|| crate::tables::shown_edges(sh, t))
+    /// What the style of the table or of the PivotTable cell `c` of sheet `si` is in gives it,
+    /// made once per table and cache.
+    pub fn dress(&mut self, wb: &Workbook, si: usize, sh: &Sheet, c: CellRef) -> Option<Arc<Dress>> {
+        if let Some(t) = sh.table_at(c) {
+            return self.dresses.entry((si, t.range)).or_insert_with(|| Dress::of_table(wb, sh, t).map(Arc::new)).clone();
+        }
+        let pt = sh.pivots.iter().find(|p| p.last_range.is_some_and(|r| r.contains(c)))?;
+        self.dresses.entry((si, pt.last_range?)).or_insert_with(|| Dress::of_report(wb, si, pt).map(Arc::new)).clone()
     }
 
     /// Conditional look of `c`, or `None` when no rule applies.

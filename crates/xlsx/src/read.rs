@@ -353,7 +353,9 @@ fn read_workbook_styles(cx: &mut Ctx<'_>, wb: &mut Workbook, wb_rels: &[Rel]) ->
         if let Some((x, bytes)) = cx.optional_part(&r.target, part)? {
             let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes, &wb.theme.minor_font);
             if x.child("tableStyles").and_then(|styles| styles.child("tableStyle")).is_some() {
-                match crate::table_styles::read(&bytes, &palette) {
+                let formats = x.child("dxfs").into_iter().flat_map(|d| d.kids("dxf")).zip(&dxfs);
+                let formats: Vec<_> = formats.map(|(x, style)| crate::styles::table_part(x, style, &palette)).collect();
+                match crate::table_styles::read(&bytes, &palette, &formats) {
                     Ok(styles) => wb.preserved_table_styles = styles.map(Arc::new),
                     Err(e) => cx.warn(format!("skipped custom table styles in {}: {e}", r.target)),
                 }

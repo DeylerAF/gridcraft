@@ -1001,7 +1001,17 @@ fn table_xml(pt: &PivotTable, idx: usize, cache_id: u32, c: &Cache, fmt_id: &dyn
     if !pt.style.is_empty() {
         let _ = write!(s, " name=\"{}\"", esc_attr(&pt.style));
     }
-    s.push_str(" showRowHeaders=\"1\" showColHeaders=\"1\" showRowStripes=\"0\" showColStripes=\"0\" showLastColumn=\"1\"/>");
+    let options = &pt.style_options;
+    for (name, on) in [
+        ("showRowHeaders", options.row_headers),
+        ("showColHeaders", options.column_headers),
+        ("showRowStripes", options.banded_rows),
+        ("showColStripes", options.banded_columns),
+        ("showLastColumn", options.last_column),
+    ] {
+        let _ = write!(s, " {name}=\"{}\"", u8::from(on));
+    }
+    s.push_str("/>");
     let overridden = pt.rows.iter().chain(&pt.columns).any(|f| f.subtotal.is_some_and(|own| own != pt.subtotals));
     if !pt.show_values_row || overridden {
         s.push_str("<extLst>");

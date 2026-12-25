@@ -183,6 +183,8 @@ pub struct PivotTable {
     /// Subtotals at the top of each group (Compact/Outline); otherwise below it.
     pub subtotals_top: bool,
     pub style: String,
+    /// Which parts of the report the style dresses.
+    pub style_options: PivotStyleOptions,
     pub show_headers: bool,
     /// Area written by the last refresh.
     pub last_range: Option<RangeRef>,
@@ -209,12 +211,92 @@ pub struct PivotTable {
     /// with the report, so a reopened unrefreshed pivot still reads the report it stored. Only a
     /// pivot loaded without one (XLSX) builds it on first use, checked against the stored report.
     pub data_index: PivotLookup,
+    /// The rows and columns of the report as it stands on the sheet, which its style dresses.
+    /// Shared and set like `data_index`, by a refresh or on first use; never saved.
+    #[serde(skip)]
+    pub shape: PivotShapeCell,
     /// The Σ Values pseudo-field (it exists with two or more value fields) sits in Rows rather
     /// than Columns (Excel's "values on rows").
     pub values_on_rows: bool,
     /// Position of Σ Values among the row fields (`None` = after the last). Only used with
     /// `values_on_rows`: in Columns Σ Values always comes after the last column field.
     pub values_position: Option<usize>,
+}
+
+/// Which parts of a report its style dresses: the PivotTable Style Options.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PivotStyleOptions {
+    /// The labels of the rows and those of the columns.
+    pub row_headers: bool,
+    pub column_headers: bool,
+    pub banded_rows: bool,
+    pub banded_columns: bool,
+    /// The column of grand totals.
+    pub last_column: bool,
+}
+
+impl Default for PivotStyleOptions {
+    fn default() -> Self {
+        PivotStyleOptions { row_headers: true, column_headers: true, banded_rows: false, banded_columns: false, last_column: true }
+    }
+}
+
+/// What a row or a column of a report holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PivotLineKind {
+    #[default]
+    Item,
+    Subtotal,
+    Grand,
+    /// The empty line after an item.
+    Blank,
+}
+
+/// A row below the headers of a report, or a column beside the labels of its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PivotLine {
+    pub kind: PivotLineKind,
+    /// The outermost field with an item that begins in this line, and the innermost field with an
+    /// item in it; the outermost of all is 0.
+    pub from: u32,
+    pub to: u32,
+}
+
+/// The rows and columns of a report, without the report filters above it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PivotShape {
+    /// Rows with the headers of the columns, and columns with the labels of the rows.
+    pub header_rows: u32,
+    pub label_cols: u32,
+    /// How many fields its rows and its columns have, Σ Values among them.
+    pub row_fields: u32,
+    pub col_fields: u32,
+    pub rows: Vec<PivotLine>,
+    pub cols: Vec<PivotLine>,
+}
+
+/// The shape of a report. Copies of a workbook share it, and it is set once: by the refresh that
+/// writes the report, by the file it came in, or when somebody first asks. `None` when it cannot be known.
+#[derive(Clone, Debug, Default)]
+pub struct PivotShapeCell(std::sync::Arc<std::sync::OnceLock<Option<std::sync::Arc<PivotShape>>>>);
+
+impl PivotShapeCell {
+    pub fn new(shape: PivotShape) -> Self {
+        PivotShapeCell(std::sync::Arc::new(std::sync::OnceLock::from(Some(std::sync::Arc::new(shape)))))
+    }
+
+    /// The shape, found with `find` when nobody has set it.
+    pub fn get_or_find(&self, find: impl FnOnce() -> Option<PivotShape>) -> Option<std::sync::Arc<PivotShape>> {
+        self.0.get_or_init(|| find().map(std::sync::Arc::new)).clone()
+    }
+}
+
+/// Not a part of what a PivotTable is, as its `data_index` is not.
+impl PartialEq for PivotShapeCell {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// A calculated field: a formula over other fields (`=Sales*0.1`, `='Unit Price'*Units`). As in
@@ -382,6 +464,7 @@ impl Default for PivotTable {
             subtotals: true,
             subtotals_top: true,
             style: "PivotStyleLight16".into(),
+            style_options: PivotStyleOptions::default(),
             show_headers: true,
             last_range: None,
             row_header_caption: None,
@@ -393,6 +476,7 @@ impl Default for PivotTable {
             classic_layout: false,
             calculated_fields: vec![],
             data_index: PivotLookup::default(),
+            shape: PivotShapeCell::default(),
             values_on_rows: false,
             values_position: None,
         }

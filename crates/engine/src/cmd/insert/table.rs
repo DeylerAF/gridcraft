@@ -413,7 +413,10 @@ pub(super) fn table_convert(s: &mut Session, p: &Json) -> Result<Json> {
         }
         // Apply the table look as plain formatting, then drop the table.
         let wb = &mut cx.wb;
-        let looks: Vec<(CellRef, Style)> = t.range.iter().map(|c| (c, crate::tables::table_cell_style(wb, si, &t, c))).collect();
+        let looks: Vec<(CellRef, Style)> = match (crate::table_looks::Dress::of_whole_table(wb, &t), wb.sheet(si)) {
+            (Some(dress), Some(sh)) => t.range.iter().map(|c| (c, dress.over(wb, sh, c, wb.styles.get(sh.style_id(c))))).collect(),
+            _ => Vec::new(),
+        };
         for (c, st) in looks {
             let id = wb.styles.intern(st);
             if let Some(sh) = wb.sheet_mut(si) {

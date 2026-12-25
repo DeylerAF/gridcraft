@@ -12,8 +12,9 @@ use gridcraft_core::date::datetime_from_serial;
 pub use gridcraft_core::quote_sheet;
 use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, number_to_text, split_sheet};
 use gridcraft_model::{
-    BorderLine, BorderStyle, Cell, Chart, Color, DefinedName, Fill, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter,
-    PivotFunc, PivotItemRef, PivotLayout, PivotLookup, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId, Workbook,
+    Cell, Chart, Color, DefinedName, HAlign, NumFmt, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout,
+    PivotLine, PivotLineKind, PivotLookup, PivotShape, PivotShapeCell, PivotShowAs, PivotSort, PivotTable, PivotValue, Series, Style, StyleId,
+    Workbook,
 };
 
 use crate::pivot_calc::CalcSet;
@@ -29,10 +30,10 @@ use compute::compute_from;
 pub use compute::{NOT_A_VALUE_CELL, detail_cells, detail_records};
 pub use items::{distinct_labels, func_caption, item_label};
 pub(crate) use items::{in_item_order, number_item, number_key};
+use output::cell_style;
 #[cfg(test)]
 use output::data_cols_exceed_sheet;
 pub use output::{CellKind, OutCell, Output, RowKind};
-use output::{cell_style, look};
 /// Largest source block read (cells).
 pub const MAX_SOURCE_CELLS: u64 = 10_000_000;
 /// Largest report written (cells).
@@ -336,11 +337,11 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
             ));
         }
     }
-    // Styles first (the style table is workbook-wide).
-    let lk = look(&pt.style);
-    let header_last = out.row_kinds.iter().rposition(|k| *k == RowKind::Header);
+    // Styles first (the style table is workbook-wide). What the PivotTable's own style gives its
+    // cells is not theirs, as in Excel: it is drawn over them.
     let mut cache: HashMap<Style, StyleId> = HashMap::new();
-    let mut cells: Vec<(CellRef, Cell)> = Vec::new();
+    // Each with whether it may be drawn in bold letters, which are wider.
+    let mut cells: Vec<(CellRef, Cell, bool)> = Vec::new();
     for (ri, row) in out.grid.iter().enumerate() {
         let rk = out.row_kinds.get(ri).copied().unwrap_or(RowKind::Blank);
         if rk == RowKind::Blank {
@@ -353,12 +354,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
             if rk == RowKind::Placeholder && oc.value.is_empty() {
                 continue;
             }
-            let flag = match rk {
-                RowKind::Header => Some(ri) == header_last,
-                RowKind::Filter => ci == 0,
-                _ => false,
-            };
-            let st = cell_style(&lk, rk, oc, flag);
+            let st = cell_style(rk, oc);
             let id = match cache.get(&st) {
                 Some(id) => *id,
                 None => {
@@ -373,18 +369,19 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
             cells.push((
                 CellRef::new(origin.row + ri as u32, origin.col + ci as u32),
                 Cell { value: oc.value.clone(), formula: None, style: id, py: None, rich: None },
+                !matches!(rk, RowKind::Item(false)),
             ));
         }
     }
     // Column widths that fit the labels.
     let mut widths: HashMap<u32, f32> = HashMap::new();
-    for (c, cell) in &cells {
+    for (c, cell, bold) in &cells {
         if cell.value.is_empty() {
             continue;
         }
         let st = wb.styles.get(cell.style);
         let text = crate::display::format(&cell.value, st.num_fmt.as_str(), wb).text;
-        let wpt = crate::cmd::format::approx_text_width(&text, st.font.size, st.font.bold) + st.align.indent as f32 * 9.0 + 14.0;
+        let wpt = crate::cmd::format::approx_text_width(&text, st.font.size, *bold) + st.align.indent as f32 * 9.0 + 14.0;
         let e = widths.entry(c.col).or_insert(0.0);
         *e = e.max(wpt.min(320.0));
     }
@@ -393,7 +390,7 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         shm.take_cells(old);
     }
     shm.take_cells(area);
-    for (c, cell) in cells {
+    for (c, cell, _) in cells {
         shm.set_cell(c, cell);
     }
     for (col, wpt) in widths {
@@ -411,8 +408,17 @@ pub fn refresh(wb: &mut Workbook, sheet: usize, idx: usize, replace: bool) -> Re
         let index = PivotLookup::default();
         index.set_cells(out.data);
         p.data_index = index;
+        p.shape = PivotShapeCell::new(out.shape);
     }
     Ok(area)
+}
+
+/// The rows and columns of a report that came without them, as its source gives them. `None` when
+/// the source is gone, or gives a report of another size than the one on the sheet.
+pub(crate) fn find_shape(wb: &Workbook, sheet: usize, pt: &PivotTable) -> Option<PivotShape> {
+    let report = pt.last_range?;
+    let out = compute(wb, pt, sheet).ok()?;
+    (out.height().max(1) == report.height() && out.width.max(1) == report.width()).then_some(out.shape)
 }
 
 /// The value cells of a PivotTable's report, for GETPIVOTDATA when a refresh did not set the

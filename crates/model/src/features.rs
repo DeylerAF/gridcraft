@@ -19,7 +19,8 @@ pub use print::ErrorPrintMode;
 
 pub use pivot::{
     PIVOT_INDEXER, PivotCalcField, PivotDataCell, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotIndexer, PivotItemRef, PivotLayout,
-    PivotLookup, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue, pivot_key,
+    PivotLine, PivotLineKind, PivotLookup, PivotScopeItem, PivotShape, PivotShapeCell, PivotShowAs, PivotSort, PivotStyleOptions, PivotTable,
+    PivotValue, pivot_key,
 };
 pub use print::{EditRange, HfPage, LineInfo, NotePrintMode, Orientation, PageOrder, PrintSettings, SheetProtection, password_hash};
 pub use sparkline::{Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook};
@@ -668,8 +669,8 @@ pub struct Series {
     /// The points of a scatter chart's line have no marks.
     #[serde(default)]
     pub unmarked: bool,
-
 }
+
 /// Regression a trendline fits (`c:trendlineType`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrendlineKind {
@@ -1732,9 +1733,9 @@ pub struct ShapeFormat {
     pub text_outline: Option<(Color, f32)>,
     /// Text drop shadow colour (`a:rPr/a:effectLst/a:outerShdw`); `None` is no shadow.
     pub text_shadow: Option<Color>,
-    /// `None`: the shape's default (left for text boxes, centred for other shapes).
+    /// `None`, like a file that does not say: left.
     pub align: Option<ShapeTextAlign>,
-    /// `None`: the shape's default (top for text boxes, middle for other shapes).
+    /// `None`, like a file that does not say: the top.
     pub anchor: Option<ShapeTextAnchor>,
     /// Paragraphs run right to left (`a:pPr rtl`).
     pub rtl: bool,

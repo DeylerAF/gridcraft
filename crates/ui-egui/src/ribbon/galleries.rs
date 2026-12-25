@@ -31,15 +31,13 @@ pub(super) fn table_gallery(app: &mut SheetApp, ui: &mut Ui, cmd: &str) {
 /// the same look the grid uses.
 pub(super) fn paint_table_swatch(ui: &Ui, r: Rect, wb: &gridcraft_engine::model::Workbook, style: &str) {
     use egui::emath::GuiRounding;
-    use gridcraft_engine::tables::{TableParts, cell_look, look};
-    let lk = look(style);
-    let parts = TableParts { header_row: true, totals_row: false, banded_rows: true, banded_cols: false, first_col: false, last_col: false };
     let res = |c: gridcraft_engine::model::Color| c.resolve(&wb.theme).map(theme::color32);
     let p = ui.painter();
     let t = Tokens::get(ui.ctx());
     p.rect_filled(r, 0.0, t.grid_bg);
     let line = |l: gridcraft_engine::model::BorderLine| if l.is_none() { None } else { Some(res(l.color).unwrap_or(t.cell_text)) };
     let n = 5u32;
+    let looks = gridcraft_engine::table_looks::sample(wb, style, n, n);
     let (cw, rh) = (r.width() / n as f32, r.height() / n as f32);
     // Cell edges on whole pixels keep the lines crisp and the rows evenly spaced.
     let ppp = ui.pixels_per_point();
@@ -48,8 +46,8 @@ pub(super) fn paint_table_swatch(ui: &Ui, r: Rect, wb: &gridcraft_engine::model:
         for col in 0..n {
             let (x0, x1) = (at(r.left(), cw, col), at(r.left(), cw, col + 1));
             let cr = Rect::from_min_max(pos2(x0, at(r.top(), rh, row)), pos2(x1, at(r.top(), rh, row + 1)));
-            let cl = cell_look(&lk, parts, row, col, n, n);
-            if let Some(f) = cl.fill.and_then(res) {
+            let Some(cl) = looks.get(row as usize).and_then(|row| row.get(col as usize)) else { continue };
+            if let Some(f) = cl.fill.as_ref().and_then(|fill| res(fill.fg)) {
                 p.rect_filled(cr, 0.0, f);
             }
             let b = cl.borders;
@@ -63,7 +61,7 @@ pub(super) fn paint_table_swatch(ui: &Ui, r: Rect, wb: &gridcraft_engine::model:
             let top = ((inner.center().y - 0.5) * ppp).floor() / ppp;
             let (mid, half) = (inner.center().x, cw * 0.26);
             let dash = Rect::from_min_max(pos2((mid - half).round_to_pixels(ppp), top), pos2((mid + half).round_to_pixels(ppp), top + 1.0));
-            p.rect_filled(dash, 0.0, res(cl.font).unwrap_or(t.cell_text));
+            p.rect_filled(dash, 0.0, cl.font.and_then(res).unwrap_or(t.cell_text));
             for (side, edge) in [
                 (b.top, Rect::from_min_max(cr.left_top(), pos2(cr.right(), cr.top() + 1.0))),
                 (b.bottom, Rect::from_min_max(pos2(cr.left(), cr.bottom() - 1.0), cr.right_bottom())),

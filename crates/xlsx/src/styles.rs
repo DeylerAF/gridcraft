@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
+use gridcraft_model::preserved::TablePartFormat;
 use gridcraft_model::style::{DxfStated, GradientFill, GradientKind, GradientStop, MAX_GRADIENT_STOPS, Protection};
 use gridcraft_model::{
     Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, ReadingOrder, Style, Underline, VAlign, VertAlign,
@@ -263,6 +264,13 @@ pub fn read_border(e: &El, palette: &[u32]) -> Borders {
         diag_down: if e.flag("diagonalDown", false) { diag } else { BorderLine::default() },
         diag_up: if e.flag("diagonalUp", false) { diag } else { BorderLine::default() },
     }
+}
+
+/// What a table style that uses the differential format `x`, read as `style`, says of a part of a
+/// table: a cell has no lines between its rows and columns, and a part has.
+pub(crate) fn table_part(x: &El, style: &Style, palette: &[u32]) -> TablePartFormat {
+    let line = |name: &str| read_line(x.child("border").and_then(|b| b.child(name)), palette);
+    TablePartFormat { style: style.clone(), horizontal: line("horizontal"), vertical: line("vertical") }
 }
 
 fn read_alignment(a: &El) -> Alignment {

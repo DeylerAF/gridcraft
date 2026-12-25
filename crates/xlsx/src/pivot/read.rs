@@ -1,7 +1,8 @@
 use super::{
     CUSTOM_SUBTOTALS, CellRef, Ctx, DateSystem, EXT_GC_DATA_FIELD, EXT_X14_FIELD, EXT_X14_TABLE, EXT_XPDL_TABLE, El, HashMap, IoError, MAX_FIELDS,
-    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotScopeItem, PivotShowAs, PivotSort, PivotTable, PivotValue,
-    RangeRef, VALUES_FIELD, abs_range, func_caption, func_from, number_to_text, quote_sheet, serial_from_iso_ymd,
+    PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotLayout, PivotLine, PivotLineKind, PivotScopeItem, PivotShape,
+    PivotShapeCell, PivotShowAs, PivotSort, PivotStyleOptions, PivotTable, PivotValue, RangeRef, VALUES_FIELD, abs_range, func_caption, func_from,
+    number_to_text, quote_sheet, serial_from_iso_ymd,
 };
 
 /// A cache field as read.
@@ -437,7 +438,18 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     pt.grand_totals_cols = x.flag("rowGrandTotals", true);
     pt.show_headers = x.flag("showHeaders", true);
     pt.enable_show_details = x.flag("enableDrill", true);
-    pt.style = x.child("pivotTableStyleInfo").and_then(|s| s.attr("name")).unwrap_or("").to_string();
+    let style = x.child("pivotTableStyleInfo");
+    pt.style = style.and_then(|s| s.attr("name")).unwrap_or("").to_string();
+    pt.style_options = style.map_or_else(PivotStyleOptions::default, |s| PivotStyleOptions {
+        row_headers: s.flag("showRowHeaders", false),
+        column_headers: s.flag("showColHeaders", false),
+        banded_rows: s.flag("showRowStripes", false),
+        banded_columns: s.flag("showColStripes", false),
+        last_column: s.flag("showLastColumn", false),
+    });
+    if let Some(shape) = read_shape(x, loc) {
+        pt.shape = PivotShapeCell::new(shape);
+    }
     let caption = |a: &str| x.attr(a).filter(|c| !c.is_empty()).map(str::to_string);
     pt.row_header_caption = caption("rowHeaderCaption");
     pt.col_header_caption = caption("colHeaderCaption");
@@ -668,6 +680,41 @@ fn read_table(cx: &mut Ctx<'_>, x: &El, cache: &CacheIn, id: u32) -> Option<Pivo
     let above = if pages.is_empty() { 0 } else { pages.len() as u32 + 1 };
     pt.last_range = Some(RangeRef::new(CellRef::new(loc.start.row.saturating_sub(above), loc.start.col), loc.end));
     Some(pt)
+}
+
+/// The rows and columns of the report at `at`, as the file lists them. `None` when it does not, or
+/// lists others than the report has.
+fn read_shape(x: &El, at: RangeRef) -> Option<PivotShape> {
+    let place = x.child("location")?;
+    let (header_rows, label_cols) = (place.attr_u32("firstDataRow")?, place.attr_u32("firstDataCol")?);
+    let fields = |list: &str| x.child(list).map_or(0, |f| u32::try_from(f.children.len()).unwrap_or(u32::MAX));
+    // A line repeats the first `r` items of the line above it, and an `x` stands for each other item.
+    let lines = |list: &str, count: u32| -> Option<Vec<PivotLine>> {
+        let list = x.child(list)?;
+        if u32::try_from(list.kids("i").count()) != Ok(count) {
+            return None;
+        }
+        let line = |i: &El| {
+            let from = i.attr_u32("r").unwrap_or(0).min(u32::from(u8::MAX));
+            let own = u32::try_from(i.kids("x").count()).unwrap_or(0).min(u32::from(u8::MAX));
+            let kind = match i.attr("t") {
+                None | Some("data") => PivotLineKind::Item,
+                Some("grand") => PivotLineKind::Grand,
+                Some("blank") => PivotLineKind::Blank,
+                Some(_) => PivotLineKind::Subtotal,
+            };
+            PivotLine { kind, from, to: (from + own).saturating_sub(1) }
+        };
+        Some(list.kids("i").map(line).collect())
+    };
+    Some(PivotShape {
+        header_rows,
+        label_cols,
+        row_fields: fields("rowFields"),
+        col_fields: fields("colFields"),
+        rows: lines("rowItems", at.height().checked_sub(header_rows)?)?,
+        cols: lines("colItems", at.width().checked_sub(label_cols)?)?,
+    })
 }
 
 /// The first [`MAX_FIELDS`] items; sets `truncated` when there were more.

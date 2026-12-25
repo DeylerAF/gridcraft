@@ -40,6 +40,11 @@ fn text(s: &Session, a: &str) -> String {
 fn pt(s: &Session) -> gridcraft_model::PivotTable {
     s.doc().unwrap().wb.active().unwrap().pivots.last().unwrap().clone()
 }
+/// The look a cell is shown in, with that of the style of its report.
+fn look_at(s: &Session, a: &str) -> gridcraft_model::Style {
+    let wb = &s.doc().unwrap().wb;
+    crate::table_looks::shown_style(wb, wb.active_sheet(), wb.active().unwrap(), CellRef::parse(a).unwrap(), &mut Default::default())
+}
 /// Finds the row (0-based) whose first report column holds `label`.
 fn find_row(s: &Session, label: &str) -> Option<u32> {
     let p = pt(s);
@@ -191,11 +196,9 @@ fn region_by_product_sum_of_sales() {
     let rows: f64 = ["E5", "E6", "E7"].iter().map(|a| val(&s, a).as_f64().unwrap()).sum();
     assert_eq!(rows, TOTAL);
     // Styles: header bold, grand total bold with a top border.
-    let d = s.doc().unwrap();
-    let sh = d.wb.active().unwrap();
-    assert!(d.wb.styles.get(sh.style_id(CellRef::parse("A4").unwrap())).font.bold);
-    let g = d.wb.styles.get(sh.style_id(CellRef::parse("B8").unwrap()));
-    assert!(g.font.bold && !g.borders.top.is_none());
+    assert!(look_at(&s, "A4").font.bold);
+    let total = look_at(&s, "B8");
+    assert!(total.font.bold && !total.borders.top.is_none());
     // Listing.
     let l = s.execute("pivot.list", json!({})).unwrap();
     assert_eq!(l[0]["values"][0]["name"], "Sum of Sales");
@@ -359,7 +362,7 @@ fn compact_vs_tabular_shapes() {
     let d = s.doc().unwrap();
     let sh = d.wb.active().unwrap();
     assert_eq!(d.wb.styles.get(sh.style_id(CellRef::parse("A5").unwrap())).align.indent, 1);
-    assert!(d.wb.styles.get(sh.style_id(CellRef::parse("A4").unwrap())).font.bold);
+    assert!(look_at(&s, "A4").font.bold);
     // Outline: one column per field.
     s.execute("pivot.layout", json!({"layout": "outline"})).unwrap();
     let r = pt(&s).last_range.unwrap();

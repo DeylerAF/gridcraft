@@ -141,6 +141,8 @@ fn workbook() -> Workbook {
         subtotals: false,
         subtotals_top: false,
         style: "PivotStyleMedium9".into(),
+        style_options: PivotStyleOptions { row_headers: false, banded_rows: true, ..PivotStyleOptions::default() },
+        shape: Default::default(),
         show_headers: false,
         last_range: Some(rr("A2:H12")),
         row_header_caption: Some("Vehicle".into()),

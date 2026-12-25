@@ -4,7 +4,8 @@ use super::output::{
 };
 use super::{
     CalcSet, CellError, CellRef, HashMap, HashSet, MAX_AXIS_FIELDS, MAX_COLS, MAX_INDEXED_CELLS, MAX_VALUE_FIELDS, PivotDataCell, PivotDateGroup,
-    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotShowAs, PivotTable, PivotValue, Source, Value, Workbook, read_source,
+    PivotField, PivotFilter, PivotFunc, PivotItemRef, PivotLayout, PivotLine, PivotLineKind, PivotShape, PivotShowAs, PivotTable, PivotValue, Source,
+    Value, Workbook, read_source,
 };
 
 /// Why Show Details turns a cell down when it isn't a value cell of a PivotTable (the front end
@@ -764,6 +765,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
             chart_cols: vec![],
             label_col: None,
             data: vec![],
+            shape: PivotShape::default(),
         });
     }
 
@@ -792,6 +794,7 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
             show_values_row: pt.show_values_row,
         },
     )?;
+    let body_start = g.rows.len() as u32;
     let val_name = |vi: usize| vals.get(vi).map(|(_, value)| value.name.clone()).unwrap_or_default();
 
     // ---- body
@@ -889,7 +892,61 @@ pub(super) fn compute_from(wb: &Workbook, pt: &PivotTable, src: &Source, mut pro
             &mut data,
         )?;
     }
-    Ok(Output { width: g.width as u32, grid: g.rows, row_kinds: g.kinds, body_offset, chart_rows, chart_cols, label_col, data })
+    let shape = PivotShape {
+        header_rows: body_start.saturating_sub(body_offset),
+        label_cols: l as u32,
+        row_fields: row_levels as u32,
+        col_fields: (cols.len() + usize::from(k > 1 && !on_rows)) as u32,
+        rows: row_lines(&lines, vpos),
+        cols: col_lines(&data_cols, &specs, k > 1 && !on_rows),
+    };
+    Ok(Output { width: g.width as u32, grid: g.rows, row_kinds: g.kinds, body_offset, chart_rows, chart_cols, label_col, data, shape })
+}
+
+/// The lines of a report's rows. `vpos` is where Σ Values stands among the row fields.
+fn row_lines(lines: &[Line], vpos: Option<usize>) -> Vec<PivotLine> {
+    let mut above = Vec::new();
+    let line = |line: &Line| {
+        let kind = match line.kind {
+            LineKind::Item(_) => PivotLineKind::Item,
+            LineKind::Subtotal => PivotLineKind::Subtotal,
+            LineKind::Grand => PivotLineKind::Grand,
+        };
+        let mut path = line.path.clone();
+        // The totals of a group for each value field are of the group, not of Σ Values below it.
+        if let (Some(at), Some(vi)) = (vpos, line.vi)
+            && (path.len() > at || (path.len() == at && kind == PivotLineKind::Item))
+        {
+            path.insert(at, vi as u32);
+        }
+        place_line(kind, path, &mut above)
+    };
+    lines.iter().map(line).collect()
+}
+
+/// The lines of its columns; `values`: Σ Values is the last of the column fields.
+fn col_lines(data_cols: &[(usize, Option<usize>)], specs: &[ColSpec], values: bool) -> Vec<PivotLine> {
+    let mut before = Vec::new();
+    let line = |(si, vi): &(usize, Option<usize>)| {
+        let (kind, mut path) = match specs.get(*si) {
+            Some(ColSpec { kind: ColKind::Leaf, path }) => (PivotLineKind::Item, path.clone()),
+            Some(ColSpec { kind: ColKind::Subtotal, path }) => (PivotLineKind::Subtotal, path.clone()),
+            Some(ColSpec { kind: ColKind::Grand, .. }) | None => (PivotLineKind::Grand, Vec::new()),
+        };
+        if values && kind == PivotLineKind::Item {
+            path.extend(vi.map(|vi| vi as u32));
+        }
+        place_line(kind, path, &mut before)
+    };
+    data_cols.iter().map(line).collect()
+}
+
+/// A line with the items of `path`, those it shares with the line `before` it not being its own.
+fn place_line(kind: PivotLineKind, path: Vec<u32>, before: &mut Vec<u32>) -> PivotLine {
+    let to = path.len().saturating_sub(1);
+    let same = path.iter().zip(before.iter()).take_while(|(a, b)| a == b).count();
+    *before = path;
+    PivotLine { kind, from: same.min(to) as u32, to: to as u32 }
 }
 
 #[allow(clippy::too_many_arguments)]

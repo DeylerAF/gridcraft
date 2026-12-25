@@ -173,10 +173,7 @@ pub(crate) struct Look {
 }
 
 pub(crate) fn cell_look(wb: &Workbook, si: usize, sh: &Sheet, c: CellRef, cf: &mut crate::cf::CfCache) -> Look {
-    let mut style = match sh.table_at(c) {
-        Some(t) => crate::tables::table_cell_shown_style(wb, si, t, cf.table_edges(sh, t), c),
-        None => wb.styles.get(sh.style_id(c)).clone(),
-    };
+    let mut style = crate::table_looks::shown_style(wb, si, sh, c, cf);
     let cfl = cf.look(wb, si, c);
     if let Some(st) = cfl.as_ref().and_then(|l| l.style.as_ref()) {
         if st.align.reading_order.is_some() {

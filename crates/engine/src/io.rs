@@ -708,7 +708,9 @@ pub fn ods_warnings(wb: &Workbook) -> Result<Vec<String>> {
 }
 
 /// The ODS file of `wb` and its warnings. A cell's text is the one the program displays, as in CSV.
+/// The format has no styles of tables and PivotTables, so what they give is written in the cells.
 fn ods_report(wb: &Workbook) -> Result<(Vec<u8>, Vec<String>)> {
+    let wb = &*crate::table_looks::in_cells(wb);
     gridcraft_xlsx::write_ods_report_with(wb, &|sh, c| crate::display::value_text(wb, sh, c), XLSX_FUNCTIONS)
         .map_err(|e| EngineError::Other(e.to_string()))
 }

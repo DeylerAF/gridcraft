@@ -2,8 +2,8 @@ use super::create::source_param;
 use super::fields::{canonical, in_axes, shift_values, stored_name, update};
 use super::params::{group_param, layout_name};
 use super::{
-    Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotTable, Result, Session, bad, bool_param, edit, find_pivot,
-    json, other, pv, str_param,
+    Chart, Json, PivotDateGroup, PivotField, PivotFilter, PivotLayout, PivotSort, PivotStyleOptions, PivotTable, Result, Session, bad, bool_param,
+    edit, find_pivot, json, other, pv, str_param,
 };
 
 pub(super) fn filter(s: &mut Session, p: &Json) -> Result<Json> {
@@ -175,7 +175,12 @@ pub(super) fn layout(s: &mut Session, p: &Json) -> Result<Json> {
     let gr = bool_param(p, "grandTotalsRows");
     let gc = bool_param(p, "grandTotalsCols");
     let hd = bool_param(p, "showHeaders");
+    let options = ["rowHeaders", "colHeaders", "bandedRows", "bandedCols"].map(|name| bool_param(p, name));
     update(s, p, |pt, _, _| {
+        let PivotStyleOptions { row_headers, column_headers, banded_rows, banded_columns, .. } = &mut pt.style_options;
+        for (option, on) in [row_headers, column_headers, banded_rows, banded_columns].into_iter().zip(options) {
+            *option = on.unwrap_or(*option);
+        }
         if let Some(l) = lay {
             pt.layout = l;
             if l == PivotLayout::Tabular {

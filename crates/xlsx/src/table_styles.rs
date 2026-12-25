@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use craft_xlsx::ns::{MAIN, MAIN_STRICT};
 use craft_xml::{El, Node};
 use gridcraft_model::NumFmt;
-use gridcraft_model::preserved::{PreservedTableStyle, PreservedTableStyleElement, PreservedTableStyles};
+use gridcraft_model::preserved::{PreservedTableStyle, PreservedTableStyleElement, PreservedTableStyles, TablePartFormat};
 
 use crate::styles::NumFmts;
 use crate::tables::{INDEXED, builtin_format, is_locale_format};
@@ -38,7 +38,8 @@ fn normalize_dxf_namespaces(element: &mut El) {
     }
 }
 
-pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTableStyles>, craft_xml::Error> {
+/// `formats` is what each differential format of the file says, in its order.
+pub(super) fn read(bytes: &[u8], palette: &[u32], formats: &[TablePartFormat]) -> Result<Option<PreservedTableStyles>, craft_xml::Error> {
     // The ordinary style reader strips prefixes. Preserve qualified names and declarations here.
     let root = craft_xml::parse(bytes)?;
     let root_ns = |prefix: &str| namespace(&root, prefix);
@@ -96,6 +97,7 @@ pub(super) fn read(bytes: &[u8], palette: &[u32]) -> Result<Option<PreservedTabl
                         }
                         let local = kept.dxfs.len();
                         kept.dxfs.push((fragment.to_xml(), number_format));
+                        kept.formats.push(formats.get(id as usize).cloned().unwrap_or_default());
                         local
                     }))
                 }
