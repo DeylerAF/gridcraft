@@ -1,5 +1,5 @@
 use super::frame::Bx;
-use super::{Ctx, MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba, WHITE};
+use super::{Ctx, HAIRLINE, MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -222,13 +222,14 @@ pub(super) fn draw_markers(ctx: &mut Ctx, pts: impl Iterator<Item = [f32; 2]>, r
             break;
         }
         if seen.insert(((p[0] * 0.5) as i32, (p[1] * 0.5) as i32)) {
-            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(color), stroke: Some((WHITE, 0.75)) });
+            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r, fill: Some(color), stroke: Some((color, HAIRLINE)) });
         }
     }
 }
 
 #[cfg(test)]
 mod smooth_tests {
+    use super::super::WHITE;
     use super::*;
 
     #[test]

@@ -2,8 +2,8 @@ use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::lines::{decimate_area, draw_markers, draw_runs, joined};
 use super::trend::{draw_trend_labels, draw_trendlines, max_backward, max_forward, max_forward_slots, supports_trendline};
 use super::{
-    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, NO_FILL, Prim, Region,
-    Rgba, Scale, SeriesData, SparklineEmpty, TEXT, VAlign, WHITE, clean, nice_scale,
+    Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, MARKER, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_POINTS, MIN_BAR_PX, NO_FILL, PT,
+    Prim, Region, Rgba, Scale, SeriesData, SparklineEmpty, TEXT, VAlign, WHITE, clean, nice_scale,
 };
 
 // ---------------------------------------------------------------- cartesian (column/bar/line/area/combo)
@@ -57,13 +57,14 @@ fn has_markers(k: ChartKind) -> bool {
     matches!(k, ChartKind::LineMarkers | ChartKind::LineStacked100Markers)
 }
 
-/// Stroke widths for explicitly selected Excel chart styles.
+/// Stroke widths for explicitly selected Excel chart styles, in pixels.
 fn line_style_width(style: u32) -> f32 {
-    match style {
+    let points = match style {
         1 => 3.0,
         9 => 5.0,
         _ => 2.25,
-    }
+    };
+    points * PT
 }
 
 /// Bars that fall into one pixel column, merged: extent along the category axis (`a0..=a1`, the
@@ -463,9 +464,9 @@ pub(super) fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
                     draw_runs(ctx, &line, s.color, line_style_width(chart.style), s.smooth.then_some(plot));
                     let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
                     if has_markers(k) && cw >= 3.0 {
-                        draw_markers(ctx, pts.iter().flatten().copied(), 3.5, s.color);
+                        draw_markers(ctx, pts.iter().flatten().copied(), MARKER, s.color);
                         for (j, color) in &s.points {
-                            draw_markers(ctx, pts.get(*j).copied().flatten().into_iter(), 3.5, *color);
+                            draw_markers(ctx, pts.get(*j).copied().flatten().into_iter(), MARKER, *color);
                         }
                     }
                     if labels_on {
@@ -543,27 +544,24 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     }
     let map = |(x, y): (f64, f64)| [plot.x + xs.frac(x) * plot.w, plot.bottom() - ys.frac(y) * plot.h];
     let bubble = chart.kind == ChartKind::Bubble;
-    let rmax = plot.w.min(plot.h) * 0.12;
+    // The largest bubble of the whole chart takes a quarter of the plot's shorter side; a series without sizes has bubbles of size 1.
+    let rmax = plot.w.min(plot.h) / 8.0;
+    let sizes_of = |s: &SeriesData, j: usize| s.sizes.as_deref().filter(|own| !own.is_empty()).map_or(Some(1.0), |own| own.get(j).copied().flatten());
+    let smax = data.series.iter().flat_map(|s| (0..s.values.len()).filter_map(move |j| sizes_of(s, j))).fold(f64::MIN_POSITIVE, f64::max);
     for (s, pts) in data.series.iter().zip(&all) {
         let px: Vec<Option<[f32; 2]>> = pts.iter().map(|p| p.map(map)).collect();
         if bubble {
-            let sizes = s.sizes.as_deref().unwrap_or(&[]);
-            let smax = sizes.iter().flatten().fold(0.0f64, |a, b| a.max(*b));
             let mut bubbles: Vec<([f32; 2], f64, Rgba)> = px
                 .iter()
                 .enumerate()
-                .filter_map(|(j, p)| {
-                    let sz = if sizes.is_empty() { Some(1.0) } else { sizes.get(j).copied().flatten() };
-                    match (p, sz) {
-                        (Some(p), Some(sz)) if sz > 0.0 => Some((*p, sz, s.point(j).unwrap_or(s.color))),
-                        _ => None,
-                    }
+                .filter_map(|(j, p)| match (p, sizes_of(s, j)) {
+                    (Some(p), Some(sz)) if sz > 0.0 => Some((*p, sz, s.point(j).unwrap_or(s.color))),
+                    _ => None,
                 })
                 .filter(|(_, _, color)| *color != NO_FILL)
                 .take(MAX_MARKERS)
                 .collect();
             bubbles.sort_by(|a, b| b.1.total_cmp(&a.1));
-            let smax = if sizes.is_empty() { 1.0 } else { smax };
             for (p, sz, [red, green, blue, _]) in bubbles {
                 let fill = [red, green, blue, 0xC0];
                 let r = ((sz / smax).sqrt() as f32 * rmax).max(1.0);
@@ -572,12 +570,18 @@ pub(super) fn scatter(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         } else {
             let lines = s.kind == ChartKind::ScatterLines;
             if lines {
-                draw_runs(ctx, &joined(&px, chart.plotted.blanks == SparklineEmpty::Span), s.color, 2.0, s.smooth.then_some(plot));
+                draw_runs(
+                    ctx,
+                    &joined(&px, chart.plotted.blanks == SparklineEmpty::Span),
+                    s.color,
+                    line_style_width(chart.style),
+                    s.smooth.then_some(plot),
+                );
             }
-            if !lines || px.len() <= 500 {
-                draw_markers(ctx, px.iter().flatten().copied(), 3.5, s.color);
+            if !lines || (px.len() <= 500 && !s.unmarked) {
+                draw_markers(ctx, px.iter().flatten().copied(), MARKER, s.color);
                 for (j, color) in &s.points {
-                    draw_markers(ctx, px.get(*j).copied().flatten().into_iter(), 3.5, *color);
+                    draw_markers(ctx, px.get(*j).copied().flatten().into_iter(), MARKER, *color);
                 }
             }
         }

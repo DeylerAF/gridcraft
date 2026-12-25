@@ -80,6 +80,7 @@ fn series(name: &str, values: &[f64], color: Rgba, kind: ChartKind) -> SeriesDat
         smooth: false,
         trendlines: Vec::new(),
         number_format: "$#,##0".into(),
+        unmarked: false,
     }
 }
 
@@ -186,8 +187,18 @@ fn pareto_sorts_categories_and_draws_the_cumulative_line() {
     };
     let (a, b, cc) = (x_of("A").unwrap(), x_of("B").unwrap(), x_of("C").unwrap());
     assert!(b < cc && cc < a, "grouped and sorted largest first: B C A");
-    // Three cumulative markers and the line itself.
-    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 3);
+    // The columns touch, each as wide as its place.
+    let bars: Vec<(f32, f32)> = prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { x, w, fill: Some([20, 96, 130, 255]), .. } => Some((*x, *w)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.len(), 3);
+    assert!(bars.windows(2).all(|w| (w[0].0 + w[0].1 - w[1].0).abs() < 0.01), "{bars:?}");
+    // The cumulative line goes through the middle of each, without marks.
+    assert!(!prims.iter().any(|p| matches!(p, Prim::Circle { .. })));
     assert!(prims.iter().any(|p| matches!(p, Prim::Line { pts, .. } if pts.len() == 3)), "cumulative line");
     let t = texts(&prims);
     assert!(t.contains(&"100%"), "right percentage axis labels: {t:?}");
@@ -257,8 +268,7 @@ fn pareto_bins_numbers_when_there_is_no_category_range() {
         series: vec![series("Values", &[1.0, 1.0, 1.0, 2.0, 2.0, 3.0], [20, 96, 130, 255], ChartKind::Pareto)],
     };
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 3, "three bins");
-    assert!(prims.iter().any(|p| matches!(p, Prim::Line { pts, .. } if pts.len() == 3)), "cumulative line");
+    assert!(prims.iter().any(|p| matches!(p, Prim::Line { pts, .. } if pts.len() == 3)), "a cumulative line through three bins");
     let t = texts(&prims);
     assert!(t.iter().any(|s| s.starts_with('[') && s.contains(", ")), "bin labels: {t:?}");
 }
@@ -277,10 +287,9 @@ fn pareto_skips_cumulative_line_for_signed_categories() {
         series: vec![series("Count", &[10.0, -5.0], [20, 96, 130, 255], ChartKind::Pareto)],
     };
     let prims = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    // A negative category makes the cumulative percentage meaningless, so no line or markers.
-    // The cumulative line is the only 1.5 px polyline a Pareto draws (bars are rects, axes 0.75).
-    let line = |prims: &[Prim]| prims.iter().any(|p| matches!(p, Prim::Line { pts, width, .. } if *width == 1.5 && pts.len() >= 2));
-    assert_eq!(prims.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 0);
+    // A negative category makes the cumulative percentage meaningless, so no line.
+    // The cumulative line is the only polyline a Pareto draws wider than an axis (bars are rects, axes 0.75).
+    let line = |prims: &[Prim]| prims.iter().any(|p| matches!(p, Prim::Line { pts, width, .. } if *width > 1.0 && pts.len() >= 2));
     assert!(!line(&prims), "signed categories draw no cumulative line");
     // The same chart with nonnegative values does draw it, so the check above can fail.
     let d = ChartData { series: vec![series("Count", &[10.0, 5.0], [20, 96, 130, 255], ChartKind::Pareto)], ..d };
@@ -288,7 +297,7 @@ fn pareto_skips_cumulative_line_for_signed_categories() {
 }
 
 #[test]
-fn pareto_caps_cumulative_line_and_markers() {
+fn pareto_caps_cumulative_line() {
     let mut c = chart(ChartKind::Pareto);
     c.title = None;
     c.legend = LegendPos::None;
@@ -303,12 +312,7 @@ fn pareto_caps_cumulative_line_and_markers() {
         categories: cats,
         series: vec![series("Count", &vals, [20, 96, 130, 255], ChartKind::Pareto)],
     };
-    // Wide enough for markers: they stop at MAX_MARKERS.
-    let wide = render(&c, &d, 30_000.0, 400.0, &ApproxMeasure);
-    assert_eq!(wide.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), MAX_MARKERS);
-    // Narrow columns carry no marker information; the line is decimated instead.
     let narrow = render(&c, &d, 640.0, 400.0, &ApproxMeasure);
-    assert_eq!(narrow.iter().filter(|p| matches!(p, Prim::Circle { r, .. } if *r == 2.0)).count(), 0);
     let longest = narrow.iter().filter_map(|p| match p {
         Prim::Line { pts, .. } if pts.len() > 2 => Some(pts.len()),
         _ => None,
@@ -343,7 +347,7 @@ fn pareto_line_falls_back_to_the_second_theme_accent() {
     let lines: Vec<Rgba> = render(&c, &d, 640.0, 400.0, &ApproxMeasure)
         .iter()
         .filter_map(|p| match p {
-            Prim::Line { color, width, .. } if *width == 1.5 => Some(*color),
+            Prim::Line { color, .. } => Some(*color),
             _ => None,
         })
         .collect();
@@ -678,6 +682,28 @@ fn legend_counts() {
 }
 
 #[test]
+fn a_legend_names_the_series_as_they_stand_in_the_chart() {
+    let named = |kind, legend| {
+        let c = Chart { legend, ..chart(kind) };
+        legend_entries(&c, &sample(kind)).into_iter().map(|e| e.0).collect::<Vec<_>>()
+    };
+    let first = named(ChartKind::ColumnClustered, LegendPos::Right);
+    let mut last = first.clone();
+    last.reverse();
+    for (kind, beside, below) in [
+        (ChartKind::ColumnClustered, &first, &first),
+        (ChartKind::Line, &first, &first),
+        (ChartKind::BarClustered, &last, &last),
+        (ChartKind::BarStacked, &first, &first),
+        (ChartKind::ColumnStacked, &last, &first),
+        (ChartKind::AreaStacked100, &last, &first),
+    ] {
+        assert_eq!(&named(kind, LegendPos::Right), beside, "{kind:?}");
+        assert_eq!(&named(kind, LegendPos::Bottom), below, "{kind:?}");
+    }
+}
+
+#[test]
 fn nice_axis() {
     let s = nice_scale(0.0, 61870.0, true);
     assert_eq!((s.min, s.max, s.step), (0.0, 70000.0, 10000.0));
@@ -755,6 +781,7 @@ fn resolve_from_workbook() {
             // References use their cells' format, whatever the series says.
             number_format: Some("0%".into()),
             innermost_categories: false,
+            unmarked: false,
         },
         Series {
             points: Vec::new(),
@@ -770,6 +797,7 @@ fn resolve_from_workbook() {
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         },
         Series {
             points: Vec::new(),
@@ -785,6 +813,7 @@ fn resolve_from_workbook() {
             trendlines: Vec::new(),
             number_format: Some("0.0%".into()),
             innermost_categories: false,
+            unmarked: false,
         },
     ];
     let d = resolve(&wb, 0, &c);
@@ -828,6 +857,7 @@ fn resolve_from_workbook() {
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         },
         Series {
             points: Vec::new(),
@@ -843,6 +873,7 @@ fn resolve_from_workbook() {
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         },
     ];
     let d = resolve(&wb, 0, &c);
@@ -863,6 +894,7 @@ fn resolve_from_workbook() {
         trendlines: Vec::new(),
         number_format: None,
         innermost_categories: false,
+        unmarked: false,
     }];
     let d = resolve(&wb, 0, &c);
     assert_eq!(d.series[0].x.as_ref().map(|x| x.len()), Some(3));
@@ -884,6 +916,7 @@ fn resolve_from_workbook() {
         trendlines: Vec::new(),
         number_format: None,
         innermost_categories: false,
+        unmarked: false,
     }];
     let d = resolve(&wb, 7, &c);
     assert_eq!(d.series.len(), 1);
@@ -1176,6 +1209,7 @@ fn fuzz_random_data_and_sizes() {
                 kind: ALL_KINDS[(r.next() % ALL_KINDS.len() as u64) as usize],
                 secondary: r.next().is_multiple_of(3),
                 smooth: r.next().is_multiple_of(4),
+                unmarked: false,
                 trendlines: (0..r.next() % 3)
                     .map(|_| TrendlineData {
                         spec: Trendline {
@@ -1579,7 +1613,11 @@ fn line_chart_draws_trendline_forecast_and_labels() {
     assert!(tn[1] > dn[1], "keeps falling past the data");
     let t = texts(&prims);
     assert!(t.contains(&"y = -2x + 11") && t.contains(&"R² = 1"), "{t:?}");
-    assert!(legend_entries(&chart(ChartKind::Line), &d).iter().any(|(n, col, sw)| n == "Linear (Sales)" && *col == tc && *sw == Swatch::Line));
+    assert!(
+        legend_entries(&chart(ChartKind::Line), &d)
+            .iter()
+            .any(|(n, col, sw)| n == "Linear (Sales)" && *col == tc && *sw == Swatch::Trend { dotted: true })
+    );
     // Not on chart kinds Excel doesn't offer trendlines on.
     let pie = render(&chart(ChartKind::Pie), &d, 600.0, 400.0, &m);
     assert!(lines_of(&pie, tc).is_empty());
@@ -1746,6 +1784,7 @@ fn named_category_blocks_keep_their_levels_and_scope() {
             categories: Some("' Sales '!$A$1:$B$2".into()),
             values: "' Sales '!$C$1:$C$2".into(),
             innermost_categories: innermost,
+            unmarked: false,
             ..Series::default()
         }];
         let expected = resolve(&wb, 0, &direct);
@@ -1821,6 +1860,7 @@ fn pie_points_follow_workbook_theme() {
         trendlines: Vec::new(),
         number_format: None,
         innermost_categories: false,
+        unmarked: false,
     }];
     let d = resolve(&wb, 0, &c);
     let expected = vec![series_color(&wb.theme, 0), series_color(&wb.theme, 1)];
@@ -1899,6 +1939,7 @@ fn a_multi_level_category_block_draws_its_innermost_level() {
         categories: Some("Graph!$A$1:$B$4".into()),
         values: "Graph!$C$1:$C$4".into(),
         innermost_categories: true,
+        unmarked: false,
         ..Series::default()
     }];
     let data = resolve(&wb, 0, &c);
@@ -2020,10 +2061,8 @@ fn hundred_percent_stacked_lines_end_each_category_at_its_total() {
         let line = |color: Rgba| {
             p.iter()
                 .find_map(|p| match p {
-                    // The series line is 2.25 wide; its legend swatch is 2.0.
-                    Prim::Line { pts, color: c, width, .. } if *c == color && *width > 2.1 => {
-                        Some(pts.iter().map(|q| frac(q[1])).collect::<Vec<f32>>())
-                    }
+                    // The series has a point for each category; its legend swatch only two ends.
+                    Prim::Line { pts, color: c, .. } if *c == color && pts.len() > 2 => Some(pts.iter().map(|q| frac(q[1])).collect::<Vec<f32>>()),
                     _ => None,
                 })
                 .unwrap_or_default()
@@ -2034,7 +2073,7 @@ fn hundred_percent_stacked_lines_end_each_category_at_its_total() {
         for (j, (n, s)) in [(0.25, 1.0), (0.75, 1.0), (0.0, 0.0), (0.25, 1.0)].into_iter().enumerate() {
             assert!((north[j] - n).abs() < 1e-3 && (south[j] - s).abs() < 1e-3, "{kind:?} Q{}: {} {}", j + 1, north[j], south[j]);
         }
-        // Point markers have a white outline; the legend's marker swatches have none.
+        // Point markers have an outline; the legend's marker swatches have none.
         let circles = |outlined: bool| {
             p.iter()
                 .filter(|p| matches!(p, Prim::Circle { fill: Some(f), stroke, .. } if (*f == north_color || *f == south_color) && stroke.is_some() == outlined))
@@ -2306,6 +2345,7 @@ fn volatile_series_formulas_are_detected() {
             quartiles: Default::default(),
             trendlines: vec![],
             innermost_categories: false,
+            unmarked: false,
             number_format: None,
         });
         c
@@ -2339,6 +2379,7 @@ fn volatile_defined_names_are_followed() {
             quartiles: Default::default(),
             trendlines: vec![],
             innermost_categories: false,
+            unmarked: false,
             number_format: None,
         });
         c
@@ -2617,7 +2658,7 @@ fn explicit_excel_styles_set_line_stroke_width() {
         c.legend = LegendPos::None;
         c.data_labels = false;
 
-        for (style, expected_width) in [(0, 2.25_f32), (1, 3.0), (2, 2.25), (9, 5.0), (48, 2.25)] {
+        for (style, points) in [(0, 2.25_f32), (1, 3.0), (2, 2.25), (9, 5.0), (48, 2.25)] {
             c.style = style;
 
             let prims = render(&c, &data, 640.0, 400.0, &ApproxMeasure);
@@ -2630,8 +2671,23 @@ fn explicit_excel_styles_set_line_stroke_width() {
                 })
                 .collect();
 
-            assert_eq!(widths, vec![expected_width], "Unexpected stroke width for {kind:?}, style {style}");
+            assert_eq!(widths, vec![points * crate::render::PT], "Unexpected stroke width for {kind:?}, style {style}");
         }
+    }
+}
+
+/// A chart is laid out in pixels and its letters have points: 14 for the title, 9 for the rest, 10 for the titles of the axes.
+#[test]
+fn letters_are_as_large_as_their_points() {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.title = Some("Sales".into());
+    (c.x_title, c.y_title) = (Some("Month".into()), Some("Units".into()));
+    c.legend = LegendPos::Right;
+    let prims = render(&c, &sample(c.kind), 480.0, 288.0, &ApproxMeasure);
+    let size = |of: &str| prims.iter().find_map(|p| if let Prim::Text { text, size, .. } = p { (text == of).then_some(*size) } else { None });
+    let points = |of: &str| size(of).unwrap() * 72.0 / 96.0;
+    for (text, want) in [("Sales", 14.0), ("Month", 10.0), ("Units", 10.0), ("Q1", 9.0), ("North", 9.0)] {
+        assert!((points(text) - want).abs() < 0.01, "{text}: {}", points(text));
     }
 }
 

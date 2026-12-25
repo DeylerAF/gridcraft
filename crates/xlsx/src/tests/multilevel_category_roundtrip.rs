@@ -41,6 +41,7 @@ fn workbook(categories: &str, values: &str) -> Workbook {
             quartiles: Default::default(),
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         }],
         legend: LegendPos::Bottom,
         data_labels: false,

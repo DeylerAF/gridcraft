@@ -55,7 +55,9 @@ fn the_colour_of_one_point_is_kept_in_every_kind_of_chart() {
 #[test]
 fn a_point_of_a_line_has_a_mark_only_where_its_series_has_them() {
     let point = |kind: ChartKind| {
-        let line = Chart { series: vec![Series { points: vec![(1, Color::rgb(1, 2, 3))], ..one(kind).series.remove(0) }], ..one(kind) };
+        let unmarked = kind == ChartKind::ScatterLines;
+        let series = Series { points: vec![(1, Color::rgb(1, 2, 3))], unmarked, ..one(kind).series.remove(0) };
+        let line = Chart { series: vec![series], ..one(kind) };
         let part = part(&write_xlsx(&book(vec![line])).expect("written"));
         let (_, point) = part.split_once("<c:dPt>").expect("a point");
         point.split("</c:dPt>").next().unwrap_or_default().to_string()
@@ -69,7 +71,8 @@ fn a_point_of_a_line_has_a_mark_only_where_its_series_has_them() {
         );
     }
     let mark = point(ChartKind::LineMarkers);
-    assert!(mark.contains("<c:marker><c:spPr><a:solidFill><a:srgbClr val=\"010203\"/>") && !mark.contains("<a:ln"), "{mark}");
+    let (mark, line) = mark.split_once("</c:marker>").expect("a mark");
+    assert!(mark.contains("<c:spPr><a:solidFill><a:srgbClr val=\"010203\"/>") && !line.contains("<a:ln"), "{mark}{line}");
 }
 
 #[test]

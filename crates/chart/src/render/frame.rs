@@ -2,7 +2,8 @@ use std::borrow::Cow;
 
 use super::legend::cat_label;
 use super::{
-    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAlign, LABEL_SIZE, NO_FILL, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE,
+    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAIRLINE, HAlign, LABEL_SIZE, NO_FILL, PI, Prim, Rgba, Scale, TEXT, VAlign,
+    WHITE,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -176,7 +177,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         for (v, t) in &ylabels {
             let yy = plot.bottom() - y.scale.frac(*v) * plot.h;
             if grid {
-                ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
+                ctx.hline(plot.x, plot.right(), yy, GRID, HAIRLINE);
             }
             ctx.text(plot.x - 4.0, yy, t, ls, TEXT, (HAlign::Right, VAlign::Middle));
         }
@@ -188,7 +189,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
         let y0 = plot.bottom() - y.scale.frac(zero) * plot.h;
-        ctx.hline(plot.x, plot.right(), y0, AXIS, 0.75);
+        ctx.hline(plot.x, plot.right(), y0, AXIS, HAIRLINE);
         match cat {
             CatAxis::Table(..) => {}
             CatAxis::Labels(l, outer) => {
@@ -211,10 +212,10 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                             ctx.text((x0 + x1) / 2.0, top, &t, ls, TEXT, (HAlign::Center, VAlign::Top));
                         }
                         if first > 0 {
-                            ctx.vline(x0, plot.bottom(), top + lh - 2.0, AXIS, 0.75);
+                            ctx.vline(x0, plot.bottom(), top + lh - 2.0, AXIS, HAIRLINE);
                         }
                     }
-                    ctx.vline(plot.right(), plot.bottom(), top + lh - 2.0, AXIS, 0.75);
+                    ctx.vline(plot.right(), plot.bottom(), top + lh - 2.0, AXIS, HAIRLINE);
                 }
             }
             CatAxis::Numeric(s, f) => {
@@ -229,7 +230,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 }
                 if s.min <= 0.0 && s.max >= 0.0 {
                     let xx = plot.x + s.frac(0.0) * plot.w;
-                    ctx.vline(xx, plot.y, plot.bottom(), AXIS, 0.75);
+                    ctx.vline(xx, plot.y, plot.bottom(), AXIS, HAIRLINE);
                 }
             }
         }
@@ -257,7 +258,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
             if grid {
-                ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
+                ctx.vline(xx, plot.y, plot.bottom(), GRID, HAIRLINE);
             }
             if i % k == 0 {
                 ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, (HAlign::Center, VAlign::Top));
@@ -265,7 +266,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
         let x0 = plot.x + y.scale.frac(zero) * plot.w;
-        ctx.vline(x0, plot.y, plot.bottom(), AXIS, 0.75);
+        ctx.vline(x0, plot.y, plot.bottom(), AXIS, HAIRLINE);
         let n = labels.len().max(1);
         let ch = plot.h / n as f32;
         let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
@@ -285,10 +286,10 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                     ctx.text((x0 + x1) / 2.0, (y0 + y1) / 2.0, &t, ls, TEXT, (HAlign::Center, VAlign::Middle));
                 }
                 if first > 0 {
-                    ctx.hline(x0, plot.x, y1, AXIS, 0.75);
+                    ctx.hline(x0, plot.x, y1, AXIS, HAIRLINE);
                 }
             }
-            ctx.hline(x0, plot.x, plot.y, AXIS, 0.75);
+            ctx.hline(x0, plot.x, plot.y, AXIS, HAIRLINE);
             x1 = x0;
         }
         plot

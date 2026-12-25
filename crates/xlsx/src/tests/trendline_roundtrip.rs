@@ -53,6 +53,7 @@ fn chart(id: u32, kind: ChartKind, trendlines: Vec<Trendline>) -> Chart {
             trendlines,
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         }],
         legend: LegendPos::Bottom,
         data_labels: false,
@@ -94,6 +95,17 @@ fn workbook() -> Workbook {
     Workbook { sheets: vec![Arc::new(s)], ..Workbook::default() }
 }
 
+/// The trendlines as a file has them: with a look of their own, that of the series in dots where none was given.
+fn said_in_a_file() -> Vec<Trendline> {
+    let mut all = all_trendlines();
+    for t in &mut all {
+        t.color.get_or_insert(Color::Rgb(0x4472C4));
+        t.width.get_or_insert(1.5);
+        t.dash.get_or_insert(LineDash::SysDot);
+    }
+    all
+}
+
 #[test]
 fn every_trendline_kind_round_trips_in_every_chart_group() {
     let bytes = write_xlsx(&workbook()).unwrap();
@@ -102,7 +114,7 @@ fn every_trendline_kind_round_trips_in_every_chart_group() {
     assert_eq!(charts.len(), KINDS.len());
     for (c, k) in charts.iter().zip(KINDS) {
         assert_eq!(c.kind, k);
-        assert_eq!(c.series[0].trendlines, all_trendlines(), "{k:?}");
+        assert_eq!(c.series[0].trendlines, said_in_a_file(), "{k:?}");
     }
     // A second save writes the same parts (nothing drifts on the way round).
     let again = write_xlsx(&back).unwrap();
@@ -176,6 +188,8 @@ fn excel_style_trendlines_are_read() {
     assert_eq!((t[0].width, t[0].dash), (Some(1.5), Some(LineDash::SysDot)));
     assert_eq!(t[0].color, Some(Color::Theme(5, 0)));
     assert_eq!(t[1].kind, TrendlineKind::MovingAverage(2), "period clamps to 2..255");
+    // One that says nothing of its look is a thin black line, not the dotted one that is drawn for a new one.
+    assert_eq!((t[1].color, t[1].width, t[1].dash), (Some(Color::Theme(1, 0)), Some(0.75), Some(LineDash::Solid)));
 }
 
 #[test]

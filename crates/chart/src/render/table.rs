@@ -2,7 +2,7 @@
 
 use super::frame::{Bx, CatAxis, Labels, level_groups};
 use super::legend::{Swatch, cat_label, draw_swatch};
-use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAlign, LABEL_SIZE, TEXT, VAlign};
+use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAIRLINE, HAlign, LABEL_SIZE, TEXT, VAlign};
 
 pub(super) struct Layout {
     top: f32,
@@ -88,20 +88,20 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
     }
     if settings.horizontal_border {
         for row in 1..rows {
-            ctx.hline(x0, plot.right(), top + row as f32 * layout.row_height, AXIS, 0.75);
+            ctx.hline(x0, plot.right(), top + row as f32 * layout.row_height, AXIS, HAIRLINE);
         }
     }
     if settings.vertical_border {
-        ctx.vline(plot.x, top, bottom, AXIS, 0.75);
+        ctx.vline(plot.x, top, bottom, AXIS, HAIRLINE);
         // The outer headers span groups; category dividers begin at the innermost header.
         for j in 1..layout.columns {
-            ctx.vline(plot.x + j as f32 * cw, top + (layout.headers - 1) as f32 * layout.row_height, bottom, AXIS, 0.75);
+            ctx.vline(plot.x + j as f32 * cw, top + (layout.headers - 1) as f32 * layout.row_height, bottom, AXIS, HAIRLINE);
         }
     }
     if settings.outline {
-        ctx.hline(x0, plot.right(), top, AXIS, 0.75);
-        ctx.hline(x0, plot.right(), bottom, AXIS, 0.75);
-        ctx.vline(x0, top, bottom, AXIS, 0.75);
-        ctx.vline(plot.right(), top, bottom, AXIS, 0.75);
+        ctx.hline(x0, plot.right(), top, AXIS, HAIRLINE);
+        ctx.hline(x0, plot.right(), bottom, AXIS, HAIRLINE);
+        ctx.vline(x0, top, bottom, AXIS, HAIRLINE);
+        ctx.vline(plot.right(), top, bottom, AXIS, HAIRLINE);
     }
 }

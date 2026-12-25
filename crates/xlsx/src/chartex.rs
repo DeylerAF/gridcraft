@@ -181,7 +181,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         title: dc.title,
         series,
         legend,
-        data_labels: dc.data_labels,
+        // The names of the points alone are not the labels a chart is asked for.
+        data_labels: dc.data_labels
+            && series_els.iter().filter_map(|s| s.child("dataLabels")).any(|l| l.child("visibility").is_none_or(|v| v.flag("value", true))),
         data_table: None,
         gridlines: dc.gridlines,
         style: 2,
@@ -316,6 +318,17 @@ fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
 }
 
+/// The labels of the points: their values where `values`, and the names of the boxes and the rings of a hierarchy, which are always
+/// drawn, in white.
+fn labels_xml(hierarchy: bool, values: bool) -> String {
+    let look = if hierarchy { crate::chart::chartex_text("<a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill>") } else { String::new() };
+    format!(
+        "<cx:dataLabels>{look}<cx:visibility seriesName=\"0\" categoryName=\"{}\" value=\"{}\"/></cx:dataLabels>",
+        u8::from(hierarchy),
+        u8::from(values)
+    )
+}
+
 /// Chartex part XML for a model chart on sheet `si`. The references it uses are appended to
 /// `names` (see [`NAME_PREFIX`]).
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
@@ -333,7 +346,12 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     }
     s.push_str("</cx:chartData><cx:chart>");
     if let Some(t) = ch.title.as_deref().filter(|t| !t.is_empty()) {
-        let _ = write!(s, "<cx:title pos=\"t\" align=\"ctr\" overlay=\"0\"><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx></cx:title>", esc(t));
+        let _ = write!(
+            s,
+            "<cx:title pos=\"t\" align=\"ctr\" overlay=\"0\"><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>",
+            esc(t),
+            crate::chart::chartex_title(false)
+        );
     }
     s.push_str("<cx:plotArea><cx:plotAreaRegion>");
     let layout = match ch.kind {
@@ -376,8 +394,8 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             }
             _ => {}
         }
-        if ch.data_labels {
-            s.push_str("<cx:dataLabels><cx:visibility seriesName=\"0\" categoryName=\"0\" value=\"1\"/></cx:dataLabels>");
+        if ch.data_labels || hierarchy {
+            s.push_str(&labels_xml(hierarchy, ch.data_labels));
         }
         let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
         match ch.kind {
@@ -426,7 +444,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     };
     let title = |t: Option<&str>| {
         t.filter(|t| !t.is_empty())
-            .map(|t| format!("<cx:title><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx></cx:title>", esc(t)))
+            .map(|t| {
+                format!("<cx:title><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>", esc(t), crate::chart::chartex_title(true))
+            })
             .unwrap_or_default()
     };
     if let Some(gap) = gap {
@@ -462,7 +482,8 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     // A white chart area with a light border, like other charts.
     let _ = write!(
         s,
-        "</cx:chart><cx:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:chartSpace>"
+        "</cx:chart><cx:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr>{}</cx:chartSpace>",
+        crate::chart::chartex_letters()
     );
     s
 }

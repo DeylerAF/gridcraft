@@ -4,8 +4,8 @@ use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
 use super::legend::{automatic_color, cat_label, pareto_line_color, point_color};
 use super::lines::{decimate, draw_runs, joined};
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, NO_FILL, Prim,
-    QuartileMethod, Rgba, STOCK, Scale, SeriesData, SparklineEmpty, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
+    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAIRLINE, HAlign, LABEL_SIZE, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES,
+    NO_FILL, Prim, QuartileMethod, Rgba, STOCK, Scale, SeriesData, SparklineEmpty, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
 };
 
 // ---------------------------------------------------------------- per-pixel merging
@@ -259,13 +259,15 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     // path counts values, so its counts always are.
     let cumulative = total.is_finite() && total != 0.0 && (binned || vals.iter().all(|v| *v >= 0.0));
     let cw = plot.w / n as f32;
-    let bw = (cw * 0.72).clamp(1.0, 120.0);
+    // The columns touch, with a light line between them.
+    let bw = cw.max(1.0);
+    let edge = (cw >= 3.0).then_some((WHITE, 0.75));
     let y0 = plot.bottom() - ys.frac(0.0) * plot.h;
     let mut pts = Vec::with_capacity(n);
     let mut cum = 0.0;
     // Columns closer than a pixel are merged per pixel column (every one touches the zero line, rising from it or hanging below it).
     let mut runs = PixelRuns::<1>::new(ctx, cw);
-    let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bw, false, s.color, None);
+    let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bw, false, s.color, edge);
     for (j, v) in vals.iter().enumerate() {
         let x = plot.x + (j as f32 + 0.5) * cw;
         let yv = plot.bottom() - ys.frac(*v) * plot.h;
@@ -288,13 +290,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
     runs.finish(ctx, &draw);
     if pts.len() >= 2 {
-        let color = pareto_line_color(data);
-        // Keep the line and markers bounded on category-heavy charts, as the other renderers do.
-        let markers: Vec<[f32; 2]> = if cw >= 3.0 { pts.iter().take(MAX_MARKERS).copied().collect() } else { Vec::new() };
-        ctx.line(decimate(pts, MAX_LINE_PTS), color, 1.5);
-        for p in markers {
-            ctx.out.push(Prim::Circle { cx: p[0], cy: p[1], r: 2.0, fill: Some(color), stroke: Some((WHITE, 0.75)) });
-        }
+        ctx.line(decimate(pts, MAX_LINE_PTS), pareto_line_color(data), 2.25);
     }
 }
 
@@ -352,7 +348,7 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         runs.add(ctx, usize::from(*kind), [x, top, bw, h], (x, top, top + h), &draw);
         // Keep the connector spacing independent of mark merging.
         if j + 1 < bars.len() && ncat <= 500 && cw >= 1.0 {
-            ctx.out.push(Prim::Line { pts: vec![[x + bw, yt], [x + cw, yt]], color: AXIS, width: 0.75, dash: true });
+            ctx.out.push(Prim::Line { pts: vec![[x + bw, yt], [x + cw, yt]], color: AXIS, width: HAIRLINE, dash: true });
         }
         if chart.data_labels && ncat <= MAX_LABELS {
             let v = if *kind == 0 { *t } else { t - b };
@@ -748,7 +744,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             } else if let Some(p) = ring.first().copied() {
                 ring.push(p);
             }
-            ctx.line(ring, GRID, 0.75);
+            ctx.line(ring, GRID, HAIRLINE);
         }
         if ti % every == 0 {
             ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), LABEL_SIZE * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
@@ -757,7 +753,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let step = ncat.div_ceil(72).max(1);
     for j in (0..ncat).step_by(step) {
         let a = ang(j);
-        ctx.line(vec![[cx, cy], pt(a, r)], GRID, 0.75);
+        ctx.line(vec![[cx, cy], pt(a, r)], GRID, HAIRLINE);
         let p = pt(a, r + 6.0);
         let (sa, ca) = (a.sin(), a.cos());
         let align = if sa > 0.1 {
@@ -782,7 +778,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         let mut ring = joined(&pts, chart.plotted.blanks == SparklineEmpty::Span).into_owned();
         // from the last one back to the first one
         ring.extend(ring.first().copied());
-        draw_runs(ctx, &ring, s.color, 2.0, None);
+        draw_runs(ctx, &ring, s.color, 2.25, None);
     }
 }
 

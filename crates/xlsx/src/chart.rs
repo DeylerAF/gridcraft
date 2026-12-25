@@ -16,6 +16,10 @@ use gridcraft_model::{
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
 
+mod look;
+
+pub(crate) use look::{chartex_letters, chartex_text, chartex_title};
+
 // ---------------------------------------------------------------- reading
 
 pub(crate) fn to_craft_el(e: &El) -> craft_xml::El {
@@ -137,9 +141,14 @@ fn map_trendline(t: &DmlTrendline, el: Option<&El>) -> Trendline {
         intercept: t.intercept,
         display_equation: el.and_then(|e| e.child("dispEq")).map_or(t.disp_eq, |c| c.flag("val", true)),
         display_r_squared: el.and_then(|e| e.child("dispRSqr")).map_or(t.disp_r_sqr, |c| c.flag("val", true)),
-        color: ln.and_then(|l| l.child("solidFill")).and_then(dml_color),
-        width: ln.and_then(|l| l.attr_f64("w")).map(|w| (w / EMU_PER_PT) as f32).filter(|w| w.is_finite() && *w >= 0.0),
-        dash: ln.and_then(|l| l.child("prstDash")).and_then(|d| d.attr("val")).and_then(|v| DASHES.iter().find(|(_, n)| *n == v).map(|(d, _)| *d)),
+        // What a file leaves out is a thin black line, not the dotted one a new trendline has.
+        color: ln.and_then(|l| l.child("solidFill")).and_then(dml_color).or(Some(Color::Theme(1, 0))),
+        width: ln.and_then(|l| l.attr_f64("w")).map(|w| (w / EMU_PER_PT) as f32).filter(|w| w.is_finite() && *w >= 0.0).or(Some(0.75)),
+        dash: ln
+            .and_then(|l| l.child("prstDash"))
+            .and_then(|d| d.attr("val"))
+            .and_then(|v| DASHES.iter().find(|(_, n)| *n == v).map(|(d, _)| *d))
+            .or(Some(LineDash::Solid)),
     }
 }
 
@@ -567,6 +576,12 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 Some((el, sec, k)) => (Some(el), sec, k),
                 None => (None, s.secondary_axis, s.kind.map_or(first_kind, |k| map_chart_type(k, plot))),
             };
+            let filled = {
+                use ChartKind::*;
+                !matches!(drawn, Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Radar)
+            };
+            // The line around a shape is not its colour, but where nothing else of it shows.
+            let of_line = if filled && s.fill.is_none() { None } else { s.line.as_ref() };
             let color = s
                 .fill
                 .as_ref()
@@ -575,12 +590,19 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                     _ => None,
                 })
                 .or_else(|| {
-                    s.line.as_ref().and_then(|l| l.fill.as_ref()).and_then(|f| match f {
+                    of_line.and_then(|l| l.fill.as_ref()).and_then(|f| match f {
                         DmlFill::Solid { color } => map_dml_color(color),
                         _ => None,
                     })
                 })
-                .or_else(|| sel.and_then(|e| e.path(&["marker", "spPr", "solidFill"])).and_then(dml_color));
+                .or_else(|| {
+                    // The dash of a day's closing price has the grey of the lines around it, which is no colour of the series.
+                    let mark = sel.and_then(|e| e.path(&["marker", "spPr", "solidFill"])).and_then(dml_color);
+                    mark.filter(|c| drawn != ChartKind::Stock || *c != look::STOCK.color())
+                });
+            let accent = |at: u32| u8::try_from(4 + at).ok().filter(|i| *i < 10).map(|i| Color::Theme(i, 0));
+            // A bubble chart states the theme's colours to let a part of them through.
+            let color = color.filter(|c| drawn != ChartKind::Bubble || Some(*c) != accent(i as u32 % 6));
             let mut trendline_els = sel
                 .into_iter()
                 .flat_map(|e| e.kids("trendline").take(16))
@@ -591,12 +613,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             // The first one has the colour of the first series, if that has one.
             let of_first = *of_first.get_or_insert(color);
             let first = if round { of_first } else { color };
-            let accent = |at: u32| u8::try_from(4 + at).ok().filter(|i| *i < 10).map(|i| Color::Theme(i, 0));
             let automatic = |at: u32| if round && (at > 0 || first.is_none()) { accent(at) } else { first };
-            let filled = {
-                use ChartKind::*;
-                !matches!(drawn, Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Radar)
-            };
             let points = sel
                 .into_iter()
                 .flat_map(|e| e.kids("dPt"))
@@ -633,6 +650,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                     .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("General"))
                     .map(str::to_string),
                 innermost_categories: false,
+                unmarked: drawn == ChartKind::ScatterLines
+                    && sel.is_some_and(|e| e.path(&["marker", "symbol"]).and_then(|m| m.attr("val")) == Some("none")),
             };
             // A PivotChart's series keep their cached points, sorted with them below.
             let cache = pivot.is_some().then(|| sel.map(|e| pivot_series_cache(e, budget)).unwrap_or_default());
@@ -667,6 +686,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     // No `<c:title>`: an automatic title (a lone series' name), unless the file deleted it.
     let title = match root.and_then(|r| r.child("chart")) {
         Some(c) => match c.child("title") {
+            // One that says how it looks, not what it says, is automatic too.
+            Some(t) if t.child("tx").is_none() && series.len() == 1 => None,
             Some(t) => rich_title(t).or(dc.title),
             None if c.child("autoTitleDeleted").is_some_and(|d| d.flag("val", true)) => Some(String::new()),
             None => None,
@@ -1066,7 +1087,7 @@ fn value_count(wb: &Workbook, si: usize, values: &str) -> usize {
 
 /// Series `s` in group `g`, drawn as kind `own`: a line or scatter series keeps its own markers
 /// or lines within its group.
-fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: usize) -> String {
+fn series_xml(s: &Series, idx: usize, g: G, ch: &Chart, own: ChartKind, wb: &Workbook, si: usize) -> String {
     let g = match (g, group_for(own)) {
         (G::Line { grouping, .. }, G::Line { markers, .. }) => G::Line { grouping, markers },
         (G::Scatter { .. }, mine @ G::Scatter { .. }) => mine,
@@ -1081,50 +1102,32 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
         }
     }
     let color = s.color.as_ref().and_then(|c: &Color| srgb(c, &wb.theme));
-    let line_like = matches!(g, G::Line { .. } | G::Radar | G::Scatter { lines: true });
-    match (&color, line_like) {
-        (Some(c), true) => {
-            let _ = write!(x, "<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill>{c}</a:solidFill><a:round/></a:ln></c:spPr>");
-        }
-        (Some(c), false) if g == (G::Scatter { lines: false }) => {
-            let _ = write!(
-                x,
-                "<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr><a:solidFill>{c}</a:solidFill></c:spPr></c:marker>"
-            );
-        }
-        (Some(c), false) => {
-            let _ = write!(x, "<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>");
-        }
-        (None, _) if g == (G::Scatter { lines: false }) || g == G::Stock => x.push_str("<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>"),
-        _ => {}
-    }
-    match g {
-        G::Bar { .. } => x.push_str("<c:invertIfNegative val=\"0\"/>"),
-        G::Line { markers: false, .. } | G::Scatter { lines: true } | G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
-        G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
-        _ => {}
-    }
+    x.push_str(&series_look(g, s, color.as_deref(), ch, idx));
     // The points come after the markers in every kind of series.
     let count = if s.points.is_empty() { 0 } else { value_count(wb, si, &s.values) };
     for (at, color) in s.points.iter().filter(|(at, _)| (*at as usize) < count).take(MAX_POINTS) {
+        let edge = if matches!(g, G::Pie | G::Doughnut) { look::edge(true) } else { String::new() };
         let look = match srgb(color, &wb.theme) {
-            Some(c) => format!("<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>"),
+            Some(c) => format!("<c:spPr><a:solidFill>{c}</a:solidFill>{edge}</c:spPr>"),
             None => "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>".to_string(),
         };
         let _ = match g {
             // Where the series has no marks, the colour is the one of the line that leads to the point.
-            G::Line { markers: false, .. } | G::Scatter { lines: true } => {
+            _ if matches!(g, G::Line { markers: false, .. }) || (g == G::Scatter { lines: true } && s.unmarked) => {
                 let fill = srgb(color, &wb.theme).map_or_else(|| "<a:noFill/>".to_string(), |c| format!("<a:solidFill>{c}</a:solidFill>"));
+                let width = look::line_width(ch);
                 write!(
                     x,
-                    "<c:dPt><c:idx val=\"{at}\"/><c:marker><c:symbol val=\"none\"/></c:marker><c:bubble3D val=\"0\"/><c:spPr><a:ln w=\"28575\" cap=\"rnd\">{fill}<a:round/></a:ln></c:spPr></c:dPt>"
+                    "<c:dPt><c:idx val=\"{at}\"/>{NO_MARK}<c:bubble3D val=\"0\"/><c:spPr><a:ln w=\"{width}\" cap=\"rnd\">{fill}<a:round/></a:ln></c:spPr></c:dPt>"
                 )
             }
             // A mark has the shape and the size of those of its series.
             G::Line { .. } | G::Scatter { .. } | G::Radar => {
-                let shape =
-                    if g == (G::Scatter { lines: false }) && s.color.is_some() { "<c:symbol val=\"circle\"/><c:size val=\"5\"/>" } else { "" };
-                write!(x, "<c:dPt><c:idx val=\"{at}\"/><c:marker>{shape}{look}</c:marker><c:bubble3D val=\"0\"/></c:dPt>")
+                let mark = match srgb(color, &wb.theme) {
+                    Some(c) => look::mark(Some(&c)),
+                    None => NO_MARK.to_string(),
+                };
+                write!(x, "<c:dPt><c:idx val=\"{at}\"/>{mark}<c:bubble3D val=\"0\"/></c:dPt>")
             }
             G::Bar { .. } | G::Bubble => {
                 write!(x, "<c:dPt><c:idx val=\"{at}\"/><c:invertIfNegative val=\"0\"/><c:bubble3D val=\"0\"/>{look}</c:dPt>")
@@ -1136,7 +1139,7 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
     if !matches!(g, G::Pie | G::Doughnut | G::Radar) {
         for t in &s.trendlines {
-            x.push_str(&trendline_xml(t, wb));
+            x.push_str(&trendline_xml(t, color.as_deref(), idx, wb));
         }
     }
     match g {
@@ -1166,29 +1169,47 @@ fn series_xml(s: &Series, idx: usize, g: G, own: ChartKind, wb: &Workbook, si: u
     x
 }
 
+const NO_MARK: &str = "<c:marker><c:symbol val=\"none\"/></c:marker>";
+
+/// How series `idx` of group `g` looks: its fill or its line, in the colour it has of its own if it has one, and its marks.
+fn series_look(g: G, s: &Series, color: Option<&str>, ch: &Chart, idx: usize) -> String {
+    let own = color.map(|c| format!("<a:solidFill>{c}</a:solidFill>")).unwrap_or_default();
+    let line = |width: u32| format!("<c:spPr><a:ln w=\"{width}\" cap=\"rnd\">{own}<a:round/></a:ln></c:spPr>");
+    let hidden = "<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>";
+    match g {
+        G::Line { markers, .. } => format!("{}{}", line(look::line_width(ch)), if markers { look::mark(color) } else { NO_MARK.to_string() }),
+        G::Scatter { lines: true } => format!("{}{}", line(look::line_width(ch)), if s.unmarked { NO_MARK.to_string() } else { look::mark(color) }),
+        G::Scatter { lines: false } => format!("{hidden}{}", look::mark(color)),
+        G::Radar => format!("{}{NO_MARK}", line(28_575)),
+        // The day's close has a short dash of its own where no body shows it.
+        G::Stock if ch.series.len() == 3 && idx == 2 => format!("{hidden}{}", look::dash()),
+        G::Stock => format!("{hidden}{NO_MARK}"),
+        G::Pie | G::Doughnut => format!("<c:spPr>{own}{}</c:spPr>", look::edge(true)),
+        G::Bubble => format!("<c:spPr>{}{}</c:spPr><c:invertIfNegative val=\"0\"/>", look::see_through(color, idx), look::edge(false)),
+        G::Bar { .. } => {
+            let fill = if own.is_empty() { own } else { format!("<c:spPr>{own}</c:spPr>") };
+            format!("{fill}<c:invertIfNegative val=\"0\"/>")
+        }
+        G::Area { .. } if own.is_empty() => own,
+        G::Area { .. } => format!("<c:spPr>{own}</c:spPr>"),
+    }
+}
+
 /// `<c:trendline>` with children in schema order: name, spPr, trendlineType, order, period,
-/// forward, backward, intercept, dispRSqr, dispEq, trendlineLbl.
-fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
+/// forward, backward, intercept, dispRSqr, dispEq, trendlineLbl. What `t` leaves to the chart is said as it is
+/// drawn, in the colour of its series, the `idx`th of the chart: `own`, or the one the theme gives it.
+fn trendline_xml(t: &Trendline, own: Option<&str>, idx: usize, wb: &Workbook) -> String {
     let mut x = String::from("<c:trendline>");
     if let Some(n) = &t.name {
         let _ = write!(x, "<c:name>{}</c:name>", esc(n));
     }
-    let color = t.color.as_ref().and_then(|c| srgb(c, &wb.theme));
-    if color.is_some() || t.width.is_some() || t.dash.is_some() {
-        x.push_str("<c:spPr><a:ln");
-        if let Some(w) = t.width.filter(|w| w.is_finite()) {
-            // ST_LineWidth: 0..=20116800 EMU.
-            let _ = write!(x, " w=\"{}\"", (f64::from(w) * EMU_PER_PT).round().clamp(0.0, 20_116_800.0) as i64);
-        }
-        x.push_str(" cap=\"rnd\">");
-        if let Some(c) = &color {
-            let _ = write!(x, "<a:solidFill>{c}</a:solidFill>");
-        }
-        if let Some(d) = t.dash.and_then(|d| DASHES.iter().find(|(k, _)| *k == d)) {
-            let _ = write!(x, "<a:prstDash val=\"{}\"/>", d.1);
-        }
-        x.push_str("</a:ln></c:spPr>");
-    }
+    let color = t.color.as_ref().and_then(|c| srgb(c, &wb.theme)).or_else(|| own.map(str::to_string));
+    let color = color.unwrap_or_else(|| format!("<a:schemeClr val=\"accent{}\"/>", idx % 6 + 1));
+    // ST_LineWidth: 0..=20116800 EMU.
+    let width = (f64::from(t.width.filter(|w| w.is_finite()).unwrap_or(1.5)) * EMU_PER_PT).round().clamp(0.0, 20_116_800.0) as i64;
+    let dash = t.dash.unwrap_or(LineDash::SysDot);
+    let dash = DASHES.iter().find(|(k, _)| *k == dash).map_or("sysDot", |d| d.1);
+    let _ = write!(x, "<c:spPr><a:ln w=\"{width}\" cap=\"rnd\"><a:solidFill>{color}</a:solidFill><a:prstDash val=\"{dash}\"/></a:ln></c:spPr>");
     let ty = match t.kind {
         TrendlineKind::Linear => "linear",
         TrendlineKind::Exponential => "exp",
@@ -1223,9 +1244,10 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     x
 }
 
-fn dlbls(show: bool) -> String {
+fn dlbls(show: bool, g: G) -> String {
     format!(
-        "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
+        "<c:dLbls>{}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
+        if show { look::labels(g) } else { String::new() },
         show as u8
     )
 }
@@ -1233,8 +1255,8 @@ fn dlbls(show: bool) -> String {
 /// Group `g` of `series`, each drawn as its kind in `kinds` (by series index).
 fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
     let sers: String =
-        series.iter().map(|(i, s)| series_xml(s, *i, g, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
-    let dl = dlbls(ch.data_labels);
+        series.iter().map(|(i, s)| series_xml(s, *i, g, ch, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
+    let dl = dlbls(ch.data_labels, g);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {
@@ -1265,14 +1287,21 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
             format!("<c:bubbleChart><c:varyColors val=\"0\"/>{sers}{dl}<c:bubbleScale val=\"100\"/><c:showNegBubbles val=\"0\"/>{ax}</c:bubbleChart>")
         }
         G::Radar => format!("<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:radarChart>"),
-        G::Stock => format!("<c:stockChart>{sers}{dl}<c:hiLowLines/>{ax}</c:stockChart>"),
+        G::Stock => format!(
+            "<c:stockChart>{sers}{dl}<c:hiLowLines>{}</c:hiLowLines>{}{ax}</c:stockChart>",
+            look::line_as_wide(look::STOCK, 15_875),
+            if series.len() == 4 { look::up_down_bars() } else { String::new() }
+        ),
     }
 }
 
-fn title_xml(t: &str) -> String {
-    let mut s = String::from("<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/>");
+/// The title `t` in letters of `size`, read upwards when it stands beside an axis (`upright`).
+fn title_xml(t: &str, size: u32, upright: bool) -> String {
+    let turn = if upright { " rot=\"-5400000\" vert=\"horz\"" } else { "" };
+    let mut s = format!("<c:title><c:tx><c:rich><a:bodyPr{turn}/><a:lstStyle/>");
+    let (all, run) = (look::letters("defRPr", size, look::TEXT), look::letters("rPr", size, look::TEXT));
     for line in t.split('\n') {
-        let _ = write!(s, "<a:p><a:pPr><a:defRPr/></a:pPr><a:r><a:t>{}</a:t></a:r></a:p>", esc(line));
+        let _ = write!(s, "<a:p><a:pPr>{all}</a:pPr><a:r>{run}<a:t>{}</a:t></a:r></a:p>", esc(line));
     }
     s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
     s
@@ -1287,6 +1316,8 @@ struct Ax<'a> {
     grid: bool,
     title: Option<&'a str>,
     crosses_max: bool,
+    /// The grey of its line; without one it has none.
+    line: Option<look::Grey>,
 }
 
 fn axis_xml(a: &Ax<'_>) -> String {
@@ -1298,14 +1329,18 @@ fn axis_xml(a: &Ax<'_>) -> String {
         a.pos
     );
     if a.grid {
-        s.push_str("<c:majorGridlines/>");
+        let _ = write!(s, "<c:majorGridlines>{}</c:majorGridlines>", look::line(look::GRID).replace("<a:noFill/><a:ln", "<a:ln"));
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t));
+        s.push_str(&title_xml(t, look::AXIS_TITLE, matches!(a.pos, "l" | "r")));
     }
     let _ = write!(
         s,
-        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"out\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/><c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
+        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"{}\"/>{}{}<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
+        // At the edge of the plot, also where the axis itself crosses it further in, at zero.
+        if a.crosses_max { "nextTo" } else { "low" },
+        a.line.map_or_else(|| look::PLAIN.to_string(), look::line),
+        look::text(),
         a.cross,
         if a.crosses_max { "max" } else { "autoZero" }
     );
@@ -1340,11 +1375,17 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     // `None` is the automatic title; an empty title is one that was turned off.
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t));
+            s.push_str(&title_xml(t, look::TITLE, false));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
-        None => s.push_str("<c:autoTitleDeleted val=\"0\"/>"),
+        None => {
+            // The name of a lone series.
+            if ch.series.len() == 1 {
+                let _ = write!(s, "<c:title><c:overlay val=\"0\"/>{}</c:title>", look::automatic_title());
+            }
+            s.push_str("<c:autoTitleDeleted val=\"0\"/>");
+        }
     }
     s.push_str("<c:plotArea><c:layout/>");
     let all: Vec<(usize, &Series)> = ch.series.iter().enumerate().collect();
@@ -1439,6 +1480,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             grid: false,
             title: ch.x_title.as_deref(),
             crosses_max: false,
+            line: Some(look::AXIS),
         }));
         s.push_str(&axis_xml(&Ax {
             cat: false,
@@ -1449,6 +1491,11 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             grid: ch.gridlines,
             title: ch.y_title.as_deref(),
             crosses_max: false,
+            // That of a scatter chart is where x is nothing; those of a radar chart are its spokes.
+            line: match ch.kind {
+                ChartKind::Radar => Some(look::GRID),
+                _ => (primary_axes == Axes::Values).then_some(look::AXIS),
+            },
         }));
     }
     // The secondary axes: their categories (or x values) hidden, their values on the far side.
@@ -1459,19 +1506,32 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
-        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false }));
-        s.push_str(&axis_xml(&Ax { cat: false, id: 4, cross: 3, pos: val_pos, delete: false, grid: false, title: None, crosses_max: true }));
+        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false, line: None }));
+        s.push_str(&axis_xml(&Ax {
+            cat: false,
+            id: 4,
+            cross: 3,
+            pos: val_pos,
+            delete: false,
+            grid: false,
+            title: None,
+            crosses_max: true,
+            line: None,
+        }));
     }
     if let Some(t) = &ch.data_table {
         let _ = write!(
             s,
-            "<c:dTable><c:showHorzBorder val=\"{}\"/><c:showVertBorder val=\"{}\"/><c:showOutline val=\"{}\"/><c:showKeys val=\"{}\"/></c:dTable>",
+            "<c:dTable><c:showHorzBorder val=\"{}\"/><c:showVertBorder val=\"{}\"/><c:showOutline val=\"{}\"/><c:showKeys val=\"{}\"/>{}{}</c:dTable>",
             u8::from(t.horizontal_border),
             u8::from(t.vertical_border),
             u8::from(t.outline),
-            u8::from(t.show_keys)
+            u8::from(t.show_keys),
+            look::line(look::AXIS),
+            look::text()
         );
     }
+    s.push_str(look::PLAIN);
     s.push_str("</c:plotArea>");
     let pos = match ch.legend {
         LegendPos::None => None,
@@ -1481,13 +1541,18 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/></c:legend>");
+        let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/>{}{}</c:legend>", look::PLAIN, look::text());
     }
     let blanks = match ch.plotted.blanks {
         SparklineEmpty::Gap => "gap",
         SparklineEmpty::Zero => "zero",
         SparklineEmpty::Span => "span",
     };
-    let _ = write!(s, "<c:plotVisOnly val=\"{}\"/><c:dispBlanksAs val=\"{blanks}\"/></c:chart></c:chartSpace>", u8::from(!ch.plotted.hidden));
+    let _ = write!(
+        s,
+        "<c:plotVisOnly val=\"{}\"/><c:dispBlanksAs val=\"{blanks}\"/></c:chart>{}</c:chartSpace>",
+        u8::from(!ch.plotted.hidden),
+        look::chart_space()
+    );
     s
 }

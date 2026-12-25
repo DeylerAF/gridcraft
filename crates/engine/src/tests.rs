@@ -6022,8 +6022,13 @@ fn chart_trendlines_are_added_saved_and_removed() {
     assert!(s.execute("chart.addElement", json!({"element": "trendline", "type": "cubic"})).is_err());
     reopen(&mut s);
     let after = chart(&s);
-    assert_eq!(after.series[1].trendlines, c.series[1].trendlines);
-    assert_eq!(after.series[3].trendlines, c.series[3].trendlines);
+    // The file says how each one looks: the dots it was drawn as.
+    for (now, was) in [1, 3].into_iter().flat_map(|i| after.series[i].trendlines.iter().zip(&c.series[i].trendlines)) {
+        assert_eq!((now.width, now.dash), (Some(1.5), Some(gridcraft_model::LineDash::SysDot)));
+        assert!(now.color.is_some());
+        assert_eq!(gridcraft_model::Trendline { color: None, width: None, dash: None, ..now.clone() }, *was);
+    }
+    assert_eq!([1, 3].map(|i| after.series[i].trendlines.len()), [2, 1]);
     s.execute("chart.addElement", json!({"element": "trendline", "on": false})).unwrap();
     assert!(chart(&s).series.iter().all(|se| se.trendlines.is_empty()));
     s.execute("edit.undo", json!({})).unwrap();
@@ -8819,6 +8824,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         let s = &ch.series[0];
         assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.innermost_categories), (Some("Graph!$C$3"), Some("Graph!$A$4:$B$7"), true));
         assert_eq!(gridcraft_chart::resolve(&wb, 0, ch).categories, labels);
+            unmarked: false,
     }
 }
 

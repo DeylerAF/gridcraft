@@ -37,9 +37,16 @@ const STOCK: Rgba = [0x40, 0x40, 0x40, 0xFF];
 pub(crate) const UP: Rgba = [0x3E, 0x9B, 0x5F, 0xFF];
 pub(crate) const DOWN: Rgba = [0xD6, 0x4F, 0x45, 0xFF];
 
-const TITLE_SIZE: f32 = 14.0;
-const LABEL_SIZE: f32 = 9.0;
-const AXIS_TITLE_SIZE: f32 = 10.0;
+/// Pixels a point has: a chart is laid out in the pixels of its sheet, 96 of them an inch, while letters
+/// and lines are given in points.
+pub(crate) const PT: f32 = 96.0 / 72.0;
+const TITLE_SIZE: f32 = 14.0 * PT;
+const LABEL_SIZE: f32 = 9.0 * PT;
+const AXIS_TITLE_SIZE: f32 = 10.0 * PT;
+/// The width of the lines of the grid and of the axes.
+const HAIRLINE: f32 = 0.75 * PT;
+/// The radius of the mark of a point, which has a line as wide as those of the grid around it.
+const MARKER: f32 = 2.5 * PT;
 /// Lines with more points than this are decimated (min/max per pixel column).
 pub(crate) const MAX_LINE_PTS: usize = 2000;
 /// Most markers per series (after de-duplicating by pixel).
@@ -160,6 +167,7 @@ pub(crate) fn sanitize(d: &ChartData) -> ChartData {
                 },
                 secondary: s.secondary,
                 smooth: s.smooth,
+                unmarked: s.unmarked,
                 trendlines: s.trendlines.iter().take(MAX_TRENDLINES).cloned().collect(),
                 points: s.points.iter().take(MAX_POINTS).copied().collect(),
                 number_format: s.number_format.clone(),

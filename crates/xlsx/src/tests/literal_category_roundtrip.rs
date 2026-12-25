@@ -34,6 +34,7 @@ fn literal_category_with_separators_survives_save() {
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         })
         .collect();
     s.charts.push(Chart {

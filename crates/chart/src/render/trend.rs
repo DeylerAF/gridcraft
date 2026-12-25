@@ -1,7 +1,7 @@
 use super::frame::{Bx, value_range};
 use super::lines::decimate;
 use super::{
-    ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
+    ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, PT, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
     fit_trendline, moving_average, regional,
 };
 
@@ -146,7 +146,7 @@ pub(super) fn draw_trendlines(
                     .collect()
             }
         };
-        let width = spec.width.filter(|w| w.is_finite()).unwrap_or(1.5).clamp(0.25, 12.0);
+        let width = spec.width.filter(|w| w.is_finite()).unwrap_or(1.5).clamp(0.25, 12.0) * PT;
         let dash = spec.dash != Some(LineDash::Solid);
         for run in clip_unit(&samples) {
             let line = decimate(run.into_iter().map(px).collect(), MAX_LINE_PTS);

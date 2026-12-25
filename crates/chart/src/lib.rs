@@ -171,6 +171,8 @@ pub struct SeriesData {
     pub secondary: bool,
     /// Draw line segments as a smoothed (spline) curve.
     pub smooth: bool,
+    /// The points of a scatter chart's line have no marks.
+    pub unmarked: bool,
     /// Trendlines to fit and draw over this series.
     pub trendlines: Vec<TrendlineData>,
     /// The points with a colour of their own, by their place, in order.
@@ -206,6 +208,7 @@ impl Default for SeriesData {
             kind: ChartKind::ColumnClustered,
             secondary: false,
             smooth: false,
+            unmarked: false,
             trendlines: vec![],
             points: vec![],
             number_format: "General".into(),

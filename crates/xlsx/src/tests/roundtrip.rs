@@ -499,6 +499,7 @@ fn sample() -> Workbook {
             trendlines: Vec::new(),
             number_format: None,
             innermost_categories: false,
+            unmarked: false,
         }],
         legend: LegendPos::Bottom,
         data_labels: true,

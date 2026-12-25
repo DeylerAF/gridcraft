@@ -643,6 +643,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
             kind,
             secondary: s.secondary,
             smooth: s.smooth,
+            unmarked: s.unmarked,
             trendlines,
             points,
             number_format: match &s.number_format {

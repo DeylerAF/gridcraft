@@ -3,18 +3,23 @@ use std::borrow::Cow;
 use super::frame::Bx;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAlign, LABEL_SIZE, MAX_SERIES, MAX_TRENDLINES, Prim, Rgba, TEXT, Theme, UP, VAlign, auto_name,
-    points_per_series, series_color,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAIRLINE, HAlign, LABEL_SIZE, MARKER, MAX_SERIES, MAX_TRENDLINES, PT, Prim, Rgba, TEXT, Theme, UP,
+    VAlign, auto_name, points_per_series, series_color,
 };
 use gridcraft_core::Region;
 use gridcraft_core::region::EN_US;
 use gridcraft_model::LegendPos;
+use gridcraft_model::features::LineDash;
 
 /// How a legend entry's swatch is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Swatch {
     Box,
     Line,
+    /// The thinner line of a trendline.
+    Trend {
+        dotted: bool,
+    },
     LineMarker,
     Marker,
 }
@@ -123,10 +128,14 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
                     (s.name.clone(), s.color, sw)
                 })
                 .collect();
+            if names_last_first(chart) {
+                out.reverse();
+            }
             // Trendlines follow the series, named "Linear (Sales)" unless given a name.
             for s in series.filter(|s| supports_trendline(s.kind)) {
                 for t in s.trendlines.iter().take(MAX_TRENDLINES) {
-                    out.push((t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name)), t.color, Swatch::Line));
+                    let swatch = Swatch::Trend { dotted: t.spec.dash != Some(LineDash::Solid) };
+                    out.push((t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name)), t.color, swatch));
                 }
             }
             out
@@ -134,7 +143,26 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
     }
 }
 
+/// Whether the legend names the last series first. Bars side by side go up from the first series, and so
+/// does whatever is stacked upwards: a list that is read downwards names them as they stand.
+fn names_last_first(chart: &Chart) -> bool {
+    match chart.kind {
+        ChartKind::BarClustered => true,
+        ChartKind::ColumnStacked
+        | ChartKind::ColumnStacked100
+        | ChartKind::AreaStacked
+        | ChartKind::AreaStacked100
+        | ChartKind::LineStacked
+        | ChartKind::LineStacked100
+        | ChartKind::LineStacked100Markers => matches!(chart.legend, LegendPos::Left | LegendPos::Right),
+        _ => false,
+    }
+}
+
 // ---------------------------------------------------------------- legend
+
+/// The width of the line that stands for a series, that of the series itself.
+const LINE: f32 = 2.25 * PT;
 
 pub(super) fn swatch_w(sw: Swatch, s: f32) -> f32 {
     if sw == Swatch::Box { s } else { s * 2.0 }
@@ -143,12 +171,13 @@ pub(super) fn swatch_w(sw: Swatch, s: f32) -> f32 {
 pub(super) fn draw_swatch(ctx: &mut Ctx, sw: Swatch, x: f32, yc: f32, s: f32, color: Rgba) {
     match sw {
         Swatch::Box => ctx.rect(x, yc - s / 2.0, s, s, color, None),
-        Swatch::Line => ctx.hline(x, x + 2.0 * s, yc, color, 2.0),
+        Swatch::Line => ctx.hline(x, x + 2.0 * s, yc, color, LINE),
+        Swatch::Trend { dotted: dash } => ctx.out.push(Prim::Line { pts: vec![[x, yc], [x + 2.0 * s, yc]], color, width: 1.5 * PT, dash }),
         Swatch::LineMarker => {
-            ctx.hline(x, x + 2.0 * s, yc, color, 2.0);
-            ctx.out.push(Prim::Circle { cx: x + s, cy: yc, r: s * 0.35, fill: Some(color), stroke: None });
+            ctx.hline(x, x + 2.0 * s, yc, color, LINE);
+            ctx.out.push(Prim::Circle { cx: x + s, cy: yc, r: MARKER + HAIRLINE / 2.0, fill: Some(color), stroke: None });
         }
-        Swatch::Marker => ctx.out.push(Prim::Circle { cx: x + s, cy: yc, r: s * 0.4, fill: Some(color), stroke: None }),
+        Swatch::Marker => ctx.out.push(Prim::Circle { cx: x + s, cy: yc, r: MARKER + HAIRLINE / 2.0, fill: Some(color), stroke: None }),
     }
 }
 
