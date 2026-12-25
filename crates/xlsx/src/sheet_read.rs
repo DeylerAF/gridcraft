@@ -337,6 +337,11 @@ fn read_sheet_format(sp: &CraftSheetPart, sheet: &mut Sheet) {
     sizes.apply(sheet);
 }
 
+/// The width in pixels of columns with room for `characters`: a multiple of eight, as Excel makes it.
+pub(crate) fn base_col_px(characters: u32) -> f32 {
+    (((f64::from(characters.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0) as f32
+}
+
 /// The size of the rows and columns a sheet says nothing about. It comes before what the sheet says of the others: a height is
 /// one of its own when it is not this one.
 #[derive(Clone, Copy, Default)]
@@ -363,14 +368,15 @@ impl DefaultSizes {
             let px = col_width_to_px(w);
             if px > 0.0 {
                 sheet.default_col_width = px;
-                if (0.0..65_536.0).contains(&w) && (px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w) {
+                let said_otherwise = px == gridcraft_model::DEFAULT_COL_WIDTH || px_to_col_width(px) != w || self.base_col.is_some();
+                if (0.0..65_536.0).contains(&w) && said_otherwise {
                     sheet.xlsx_default_col_width = Some(w);
                 }
             }
         } else if let Some(b) = self.base_col {
-            let px = ((f64::from(b.min(255)) * 7.0 + 5.0) / 8.0).ceil() * 8.0;
-            sheet.default_col_width = px as f32;
+            sheet.default_col_width = base_col_px(b);
         }
+        sheet.xlsx_base_col_width = self.base_col;
     }
 }
 

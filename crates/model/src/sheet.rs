@@ -173,6 +173,10 @@ pub struct Sheet {
     /// The XLSX default column width when saving the pixel value would change or omit it.
     #[serde(skip)]
     pub xlsx_default_col_width: Option<f64>,
+    /// The characters the XLSX file gives the columns room for (`baseColWidth`), from which the default width comes when it
+    /// says no other.
+    #[serde(skip)]
+    pub xlsx_base_col_width: Option<u32>,
     pub default_row_height: f32,
     /// How the XLSX file gave the default row height.
     #[serde(skip)]
@@ -304,6 +308,7 @@ impl Sheet {
             rows: BTreeMap::new(),
             default_col_width: DEFAULT_COL_WIDTH,
             xlsx_default_col_width: None,
+            xlsx_base_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
             xlsx_default_row: None,
             hides_unused_rows: false,

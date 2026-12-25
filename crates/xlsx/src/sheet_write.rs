@@ -189,10 +189,14 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         points: px_to_pt(sheet.default_row_height),
         custom: (sheet.default_row_height - gridcraft_model::DEFAULT_ROW_HEIGHT).abs() > 0.01,
     });
+    // Another program can make another width of the characters, so a width that comes from them is said in the way the file did.
+    let from_characters = sheet.xlsx_base_col_width.map_or(gridcraft_model::DEFAULT_COL_WIDTH, crate::sheet_read::base_col_px);
     part.features.format = Some(CraftSheetFormat {
-        default_col_width: sheet.xlsx_default_col_width.filter(|&width| col_width_to_px(width) == sheet.default_col_width).or_else(|| {
-            ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01).then(|| px_to_col_width(sheet.default_col_width))
-        }),
+        base_col_width: sheet.xlsx_base_col_width,
+        default_col_width: sheet
+            .xlsx_default_col_width
+            .filter(|&width| col_width_to_px(width) == sheet.default_col_width)
+            .or_else(|| ((sheet.default_col_width - from_characters).abs() > 0.01).then(|| px_to_col_width(sheet.default_col_width))),
         default_row_height: Some(default_row.points),
         custom_height: default_row.custom.then_some(true),
         zero_height: sheet.hides_unused_rows.then_some(true),

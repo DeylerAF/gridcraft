@@ -3127,3 +3127,29 @@ fn issue_778_full_workbook_import_save_reopen_roundtrip() {
     let out_chart = read_part("xl/charts/chart1.xml");
     assert!(out_chart.contains("<c:numCache>") && out_chart.contains("<c:v>42.5</c:v>"), "{out_chart}");
 }
+
+/// LibreOffice makes 75 pixels of the ten characters of a sheet in Spanish where Excel makes 80: a width that comes from the
+/// characters goes back as they are, or the columns of the copy are other ones there.
+#[test]
+fn a_width_that_comes_from_the_characters_is_said_as_the_file_does() {
+    let format = |wb: &Workbook| {
+        let saved = write_xlsx(wb).unwrap();
+        let mut pkg = Package::open(&saved).unwrap();
+        let sheet = pkg.read_xml("xl/worksheets/sheet1.xml").unwrap().unwrap();
+        let format = sheet.child("sheetFormatPr").unwrap();
+        (format.attr("baseColWidth").map(String::from), format.attr("defaultColWidth").map(String::from))
+    };
+    let opened =
+        |attrs: &str| read_xlsx(&super::minimal(&format!("<sheetFormatPr {attrs} defaultRowHeight=\"15\"/><sheetData/>"), &[], "", "")).unwrap().0;
+    let mut wb = opened("baseColWidth=\"10\"");
+    assert_eq!(wb.sheet(0).unwrap().default_col_width, 80.0);
+    assert_eq!(format(&wb), (Some("10".into()), None));
+    // Another width is said.
+    wb.sheet_mut(0).unwrap().default_col_width = 100.0;
+    assert!(format(&wb).1.is_some_and(|width| crate::tables::col_width_to_px(width.parse().unwrap()) == 100.0));
+    // And so is one the file gave beside them, the same as they make or not.
+    for width in ["11.42578125", "9.140625", "8.88671875"] {
+        assert_eq!(format(&opened(&format!("baseColWidth=\"10\" defaultColWidth=\"{width}\""))), (Some("10".into()), Some(width.into())));
+    }
+    assert_eq!(format(&Workbook::new()), (None, None));
+}
