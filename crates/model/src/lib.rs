@@ -30,7 +30,8 @@ pub use preserved::{
 };
 pub use python::{PyCode, PyOutput};
 pub use sheet::{
-    DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, KeptShown, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility, points_to_chars,
+    DEFAULT_COL_WIDTH, DEFAULT_ROW_HEIGHT, KeptShown, LineIndex, Sheet, SheetUid, SheetViewMode, SheetViewZooms, Visibility, XlsxDefaultRow,
+    points_to_chars,
 };
 pub use store::CellStore;
 pub use style::{

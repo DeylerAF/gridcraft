@@ -109,10 +109,21 @@ pub struct ReadReport {
     /// A CSV read: the text has records past a sheet's last row, fields past its last column, or a field
     /// longer than a cell holds, which were left out.
     pub truncated: bool,
+    /// The rows with cells, as (sheet, first row, last row), whose height the file leaves to the program that opens it: it
+    /// states none, and the program that wrote it did not say either that it measured them.
+    pub unmeasured_rows: Vec<(usize, u32, u32)>,
 }
 
 impl ReadReport {
     const WARNING_LIMIT: usize = 1000;
+
+    /// Adds the rows `first..=last` of `sheet` to the ones without a height, one run with those right before them.
+    pub(crate) fn leave_height(&mut self, sheet: usize, first: u32, last: u32) {
+        match self.unmeasured_rows.last_mut() {
+            Some((same, _, end)) if *same == sheet && end.checked_add(1) == Some(first) => *end = last,
+            _ => self.unmeasured_rows.push((sheet, first, last)),
+        }
+    }
 
     pub(crate) fn warn(&mut self, msg: impl Into<String>) {
         let m = msg.into();

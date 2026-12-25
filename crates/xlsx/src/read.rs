@@ -74,6 +74,8 @@ pub struct Ctx<'a> {
     pub(crate) drawing_keeps: Vec<crate::drawing::KeepCandidate>,
     /// Cell elements read so far, across every sheet (capped by `sheet_read::MAX_CELLS`).
     pub cells: u64,
+    /// The index the worksheet being read has in the model.
+    pub sheet: usize,
     /// Table slicers: the caches of the workbook, and what the current sheet has for them.
     pub(crate) slicers: crate::slicers::SlicersIn,
 }
@@ -501,6 +503,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         chart_parts: vec![],
         drawing_keeps: vec![],
         cells: 0,
+        sheet: 0,
         slicers: Default::default(),
     };
     let root_rels = cx.pkg.rels("")?;
@@ -583,6 +586,7 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
         }
         let name = names.unique(&name, i);
         cx.legacy_formulas.clear();
+        cx.sheet = wb.sheets.len();
         let (mut sheet, read_controls) = match crate::sheet_read::read_sheet(&mut cx, &rel.target, &name) {
             Ok(s) => s,
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),

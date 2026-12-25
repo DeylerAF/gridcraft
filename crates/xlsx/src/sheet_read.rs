@@ -14,7 +14,7 @@ use gridcraft_model::{
     AutoFilter, Cell, CfOperator, CfRule, CfValueKind, Comment, CondFormat, DateGroup, DynamicKind, EditRange, ErrorStyle, FilterCriterion, Formula,
     Hyperlink, LineInfo, NoteBox, NoteCorner, NotePrintMode, Orientation, PageOrder, PasswordHash, Sheet, SheetProtection, Sparkline, SparklineAxis,
     SparklineColors, SparklineEmpty, SparklineGroup, SparklineKind, SparklineLook, Style, Table, TableColumn, TotalsFn, Validation, ValidationKind,
-    XmlColumnPr,
+    XlsxDefaultRow, XmlColumnPr,
 };
 
 use crate::IoError;
@@ -339,6 +339,7 @@ fn apply_craft_sheet_part(
             let px = pt_to_px(h);
             if px > 0.0 {
                 sheet.default_row_height = px;
+                sheet.xlsx_default_row = Some(XlsxDefaultRow { points: h, custom: fmt.custom_height == Some(true) });
             }
         }
         if let Some(w) = fmt.default_col_width {
@@ -877,9 +878,14 @@ fn read_craft_row(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, row: &
     let mut info = LineInfo::default();
     if let Some(ht) = row.height {
         info.custom = row.custom_height;
-        if info.custom || (pt_to_px(ht) - sheet.default_row_height).abs() > 0.5 {
+        // Points have two decimals in a file: less than that is no difference.
+        if info.custom || (pt_to_px(ht) - sheet.default_row_height).abs() > 0.01 {
             info.size = Some(pt_to_px(ht));
         }
+    } else if !row.cells.is_empty() && !row.attrs.iter().any(|(name, _)| name.rsplit(':').next() == Some("dyDescent")) {
+        // Excel gives every row it measured the depth of its letters below the line, and a height only when it is not the
+        // default one.
+        cx.report.leave_height(cx.sheet, r, r);
     }
     info.hidden = row.hidden;
     info.outline = row.outline_level.min(7);
@@ -1619,6 +1625,7 @@ mod tests {
             chart_parts: vec![],
             drawing_keeps: vec![],
             cells: 0,
+            sheet: 0,
             shared_formula_bytes: 0,
             legacy_formulas: vec![],
             pivot_charts: vec![],

@@ -531,6 +531,9 @@ impl<'a> Reader<'a> {
         if end > MAX_ROWS {
             return Err(IoError::TooLarge(format!("content in a row past row {MAX_ROWS}")));
         }
+        if size.is_none() {
+            self.report.leave_height(self.wb.sheets.len(), first, last - 1);
+        }
         // Every piece is placed on every row of the repeat, so the work is counted over the whole read.
         let work = (pieces.len() as u64).saturating_mul(u64::from(end - first));
         self.budget.placements = self.budget.placements.saturating_add(work);

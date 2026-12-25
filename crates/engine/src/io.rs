@@ -114,9 +114,7 @@ pub fn open_bytes_csv(name: &str, bytes: &[u8], password: Option<&str>, csv_read
         return open_encrypted_ods(name, bytes, password, csv_read);
     }
     if gridcraft_xlsx::sniff(bytes) != gridcraft_xlsx::Format::Encrypted {
-        let (mut wb, warnings) = open_plain(name, bytes, csv_read)?;
-        fit_imported_rows(&mut wb);
-        return Ok((wb, warnings));
+        return open_plain(name, bytes, csv_read);
     }
     // A scheme no password opens is said straight away, rather than after asking for one.
     let decrypt_error = |e: gridcraft_xlsx::DecryptError| EngineError::Other(decrypt_message(name, e));
@@ -128,8 +126,7 @@ pub fn open_bytes_csv(name: &str, bytes: &[u8], password: Option<&str>, csv_read
     if gridcraft_xlsx::sniff(&plain) == gridcraft_xlsx::Format::Encrypted {
         return Err(EngineError::Other(format!("We can't open '{name}': the encrypted file is damaged (it holds another encrypted file).")));
     }
-    let (mut wb, mut warnings) = open_plain(name, &plain, csv_read)?;
-    fit_imported_rows(&mut wb);
+    let (wb, mut warnings) = open_plain(name, &plain, csv_read)?;
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
 }
@@ -141,41 +138,46 @@ fn open_encrypted_ods(name: &str, bytes: &[u8], password: Option<&str>, csv_read
         return Err(EngineError::Other(format!("'{name}' {PASSWORD_REQUIRED}")));
     };
     let plain = gridcraft_xlsx::decrypt_ods(bytes, password).map_err(|e| EngineError::Other(decrypt_message(name, e)))?;
-    let (mut wb, mut warnings) = open_plain(name, &plain, csv_read)?;
-    fit_imported_rows(&mut wb);
+    let (wb, mut warnings) = open_plain(name, &plain, csv_read)?;
     warnings.insert(0, DECRYPTED_NOTICE.into());
     Ok((wb, warnings))
 }
 
-/// Excel auto-fits rows to their tallest font when opening a file: rows without a user-set
-/// height grow to fit their content. Rows with a height near our estimate or above it keep the
-/// one of the file: the program that wrote it measured the letters, and an estimate that differs
-/// by a pixel or two would move everything below. Custom-height rows are left alone entirely.
-fn fit_imported_rows(wb: &mut Workbook) {
-    /// How much of the height we estimate is still a height for the same lines.
-    const NEAR: f32 = 0.85;
+/// The rows with cells whose height a file leaves to the program that opens it, as (sheet, first row, last row); `None` when
+/// the file says nothing of its rows, as a text does.
+type Unmeasured = Option<Vec<(usize, u32, u32)>>;
+
+/// Gives the rows the file has no height for (`unmeasured`) the one their letters need, as Excel does when it opens such a
+/// file. The others stay as high as the program that wrote the file made them, even where our estimate of the letters says
+/// that they need more: a height that differs by a few pixels would move everything below.
+fn fit_imported_rows(wb: &mut Workbook, unmeasured: Unmeasured) {
+    let unmeasured = unmeasured.map(|mut runs| {
+        runs.sort_unstable();
+        runs
+    });
     // The whole pass shares one budget of merge comparisons: later sheets keep their heights once it is spent.
     let mut left = crate::cmd::MERGE_FIT_WORK;
     for si in 0..wb.sheets.len() {
         let Some(sh) = wb.sheet(si) else { continue };
-        let mut rows: Vec<u32> = sh.cells.iter().map(|(c, _)| c.row).collect();
+        let default = sh.default_row_height;
+        let mut rows: Vec<u32> = sh.cells.iter().map(|(c, _)| c.row).filter(|row| sh.rows.get(row).is_none_or(|i| i.size.is_none())).collect();
         rows.sort_unstable();
         rows.dedup();
         // One sweep over the sheet's merges for all of its rows, in ascending order.
         let mut sweep = crate::cmd::MergeSweep::new(left);
         for row in rows {
-            let before = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
             crate::cmd::fit_row_height(wb, si, row, &mut sweep);
-            let Some(before) = before else { continue };
-            let after = wb.sheet(si).and_then(|sh| sh.rows.get(&row)).and_then(|i| i.size);
-            // What a turned text needs is a rougher estimate.
-            let turned = |sh: &gridcraft_model::Sheet| {
-                sh.cells.row(row, 0, gridcraft_core::MAX_COLS - 1).any(|(_, cell)| wb.styles.get(cell.style).align.rotation != 0)
-            };
-            if (after.is_none_or(|a| before > a * NEAR) || wb.sheet(si).is_some_and(turned))
-                && let Some(sh) = wb.sheet_mut(si)
+            let measured = unmeasured.as_ref().is_some_and(|runs| {
+                let after = runs.partition_point(|&(sheet, first, _)| (sheet, first) <= (si, row));
+                after.checked_sub(1).and_then(|i| runs.get(i)).is_none_or(|&(sheet, _, last)| sheet != si || last < row)
+            });
+            // Its height is the usual one, which is written down where it is not the one we would give it, so that a save
+            // says so too.
+            if measured
+                && wb.sheet(si).is_some_and(|sh| sh.rows.get(&row).is_some_and(|i| i.size.is_some()))
+                && let Some(info) = wb.sheet_mut(si).and_then(|sh| sh.rows.get_mut(&row))
             {
-                sh.rows.entry(row).or_default().size = Some(before);
+                info.size = Some(default);
             }
         }
         left = sweep.left();
@@ -195,14 +197,16 @@ fn decrypt_message(name: &str, e: gridcraft_xlsx::DecryptError) -> String {
 
 /// Parses bytes that aren't encrypted, then takes the workbook's macros, and the button actions
 /// xlsx has no place for, out of their hidden names, and adopts the Python cells they hold (see
-/// [`adopt_python`]) within the limits of [`enforce_python_limits`].
+/// [`adopt_python`]) within the limits of [`enforce_python_limits`]. Rows without a height get one
+/// (see [`fit_imported_rows`]).
 fn open_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, Vec<String>)> {
-    let (mut wb, mut warnings) = read_plain(name, bytes, csv_read)?;
+    let (mut wb, mut warnings, unmeasured) = read_plain(name, bytes, csv_read)?;
     warnings.extend(crate::macros::load(&mut wb));
     crate::cmd::controls::load_action_names(&mut wb);
     warnings.extend(adopt_python(&mut wb));
     warnings.extend(enforce_python_limits(&mut wb));
     crate::cmd::data::migrate_loaded_autofilters(&mut wb);
+    fit_imported_rows(&mut wb, unmeasured);
     Ok((wb, warnings))
 }
 
@@ -365,13 +369,13 @@ fn drop_damaged_values(wb: &mut Workbook) -> Vec<String> {
 }
 
 /// Parses bytes that aren't encrypted, as they are.
-fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, Vec<String>)> {
+fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, Vec<String>, Unmeasured)> {
     let kind = FileKind::from_path(name);
     let sniffed = gridcraft_xlsx::sniff(bytes);
     if sniffed == gridcraft_xlsx::Format::Xls {
         let (wb, report) =
             gridcraft_xlsx::read_xls_with(bytes, XLSX_FUNCTIONS).map_err(|e| EngineError::Other(format!("We can't open '{name}': {e}")))?;
-        return Ok((wb, report.warnings));
+        return Ok((wb, report.warnings, Some(report.unmeasured_rows)));
     }
     if sniffed == gridcraft_xlsx::Format::LegacyBinary {
         return Err(EngineError::Other(format!(
@@ -393,7 +397,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, 
             _ => gridcraft_xlsx::read_xlsb(bytes),
         };
         let (wb, report) = read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
-        return Ok((wb, report.warnings));
+        return Ok((wb, report.warnings, Some(report.unmeasured_rows)));
     }
     // Text named `.xlsx` is read as text.
     if sniffed == gridcraft_xlsx::Format::Xlsx || (kind == Some(FileKind::Xlsx) && sniffed != gridcraft_xlsx::Format::Csv) {
@@ -405,10 +409,10 @@ fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, 
                     _ => format!("We can't open '{name}': {e}"),
                 })
             })?;
-        return Ok((wb, report.warnings));
+        return Ok((wb, report.warnings, Some(report.unmeasured_rows)));
     }
     if let Some(read) = read_html_table(name, kind, bytes, csv_read) {
-        return read;
+        return read.map(|(wb, warnings)| (wb, warnings, None));
     }
     match kind {
         Some(FileKind::Json) => {
@@ -441,19 +445,19 @@ fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, 
             }
             warnings.extend(drop_damaged_values(&mut wb));
             normalize_json_calculation_settings(name, &mut wb.calc, &mut warnings);
-            Ok((wb, warnings))
+            Ok((wb, warnings, None))
         }
         Some(FileKind::Sylk) => {
             let (mut wb, warnings) = sylk::read(name, bytes)?;
             rename_first_sheet(&mut wb, name);
-            Ok((wb, warnings))
+            Ok((wb, warnings, None))
         }
         Some(FileKind::Tsv) => {
             let (mut wb, report) = read_text(bytes, b'\t', csv_read)?;
             // Tab is what makes it a .tsv/.txt; saved as .csv it gets the CSV default.
             wb.csv_delimiter = None;
             rename_first_sheet(&mut wb, name);
-            Ok((wb, report.warnings))
+            Ok((wb, report.warnings, None))
         }
         _ => {
             let (mut wb, report) = read_text(bytes, 0, csv_read)?;
@@ -469,7 +473,7 @@ fn read_plain(name: &str, bytes: &[u8], csv_read: CsvRead) -> Result<(Workbook, 
             if kind == Some(FileKind::Xlsx) {
                 warnings.insert(0, format!("'{name}' isn't a valid .xlsx package (it is not a ZIP file), so it was read as plain text."));
             }
-            Ok((wb, warnings))
+            Ok((wb, warnings, None))
         }
     }
 }

@@ -14,13 +14,13 @@ use gridcraft_core::{CellError, CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value};
 use gridcraft_model::{
     Cell, CfOperator, CfRule, CfValueKind, Color, CondFormat, DateGroup, DrawingObject, ErrorStyle, FilterCriterion, Formula, LineInfo, NoteBox,
     NoteCorner, Orientation, PageOrder, Sheet, Sparkline, SparklineAxis, SparklineColors, SparklineEmpty, SparklineKind, SparklineLook, Style, Table,
-    TotalsFn, Validation, ValidationKind, Workbook, default_icon_thresholds, icon_count,
+    TotalsFn, Validation, ValidationKind, Workbook, XlsxDefaultRow, default_icon_thresholds, icon_count,
 };
 
 use crate::drawing::{KeptObj, Obj, image_content_type, image_ext};
 use crate::fmla::text_to_file;
 use crate::styles::{color_attrs, dxf_id, dxf_xml};
-use crate::tables::{col_width_to_px, paper_id, px_to_col_width, px_to_pt};
+use crate::tables::{col_width_to_px, paper_id, pt_to_px, px_to_col_width, px_to_pt};
 use crate::write::{
     CT_CHART, CT_COMMENTS, CT_DRAWING, CT_QUERY_TABLE, CT_TABLE, CT_THREADED_COMMENTS, NS_MAIN, NS_REL, NS_THREADED, Out, REL_THREADED_COMMENT, Rels,
     XML_DECL, x14_cf_rule_guid,
@@ -177,12 +177,16 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
 
     let max_row_outline = sheet.rows.values().map(|r| r.outline).max().unwrap_or(0);
     let max_col_outline = sheet.cols.values().map(|r| r.outline).max().unwrap_or(0);
+    let default_row = sheet.xlsx_default_row.filter(|row| pt_to_px(row.points) == sheet.default_row_height).unwrap_or_else(|| XlsxDefaultRow {
+        points: px_to_pt(sheet.default_row_height),
+        custom: (sheet.default_row_height - gridcraft_model::DEFAULT_ROW_HEIGHT).abs() > 0.01,
+    });
     part.features.format = Some(CraftSheetFormat {
         default_col_width: sheet.xlsx_default_col_width.filter(|&width| col_width_to_px(width) == sheet.default_col_width).or_else(|| {
             ((sheet.default_col_width - gridcraft_model::DEFAULT_COL_WIDTH).abs() > 0.01).then(|| px_to_col_width(sheet.default_col_width))
         }),
-        default_row_height: Some(px_to_pt(sheet.default_row_height)),
-        custom_height: ((sheet.default_row_height - gridcraft_model::DEFAULT_ROW_HEIGHT).abs() > 0.01).then_some(true),
+        default_row_height: Some(default_row.points),
+        custom_height: default_row.custom.then_some(true),
         outline_level_row: (max_row_outline > 0).then_some(u32::from(max_row_outline)),
         outline_level_col: (max_col_outline > 0).then_some(u32::from(max_col_outline)),
         ..Default::default()

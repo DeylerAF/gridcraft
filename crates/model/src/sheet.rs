@@ -130,6 +130,15 @@ impl PartialEq for SheetUid {
     }
 }
 
+/// The default row height of an XLSX file, written back while the sheet still has it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct XlsxDefaultRow {
+    pub points: f64,
+    /// Somebody set it (`customHeight`). Excel gives the rows of any other sheet the height of its default font, and more
+    /// where larger letters or wrapped text need it, but not those of a sheet that says so.
+    pub custom: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
     pub name: String,
@@ -162,6 +171,9 @@ pub struct Sheet {
     #[serde(skip)]
     pub xlsx_default_col_width: Option<f64>,
     pub default_row_height: f32,
+    /// How the XLSX file gave the default row height.
+    #[serde(skip)]
+    pub xlsx_default_row: Option<XlsxDefaultRow>,
     pub merges: Vec<RangeRef>,
     /// Frozen rows and columns (top/left).
     pub freeze: Option<(u32, u32)>,
@@ -282,6 +294,7 @@ impl Sheet {
             default_col_width: DEFAULT_COL_WIDTH,
             xlsx_default_col_width: None,
             default_row_height: DEFAULT_ROW_HEIGHT,
+            xlsx_default_row: None,
             merges: vec![],
             freeze: None,
             split_pane: None,
