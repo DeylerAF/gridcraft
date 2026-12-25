@@ -1,12 +1,13 @@
 //! `meta.xml`: the document properties. The title, subject, description and keywords are the ODF
-//! elements of the same names, and the author is `meta:initial-creator` (the `dc:creator` is who
-//! saved the file last). The company is the `meta:user-defined` called `Company`. The other
+//! elements of the same names, the author is `meta:initial-creator` and who saved the file last is
+//! `dc:creator`. The company is the `meta:user-defined` called `Company`. The other
 //! user-defined properties have no place in the workbook, so they are left out with a warning.
 
 use craft_xml::El;
 use gridcraft_model::DocProps;
 
 use crate::ReadReport;
+use crate::doc_props::moment;
 
 /// The name LibreOffice gives the company property, as a `meta:user-defined`.
 const COMPANY: &str = "Company";
@@ -28,13 +29,16 @@ pub(super) fn read(root: &El, report: &mut ReadReport) -> DocProps {
             "meta:keyword" => keywords.push(text),
             "meta:initial-creator" => initial = Some(text),
             "dc:creator" => creator = Some(text),
+            "meta:creation-date" => props.created = moment(&text).unwrap_or_default(),
+            "dc:date" => props.modified = moment(&text).unwrap_or_default(),
             "meta:user-defined" if el.attr("meta:name") == Some(COMPANY) => props.company = text,
             "meta:user-defined" => left_out = true,
             _ => {}
         }
     }
     props.keywords = keywords.join(", ");
-    props.author = initial.or(creator).unwrap_or_default();
+    props.author = initial.or_else(|| creator.clone()).unwrap_or_default();
+    props.last_saved_by = creator.unwrap_or_default();
     if left_out {
         report.warn("Custom document properties are left out: the workbook has no place for them.");
     }

@@ -417,6 +417,11 @@ pub(crate) fn edit<R>(s: &mut Session, f: impl FnOnce(&mut Ctx) -> Result<R>) ->
     })
 }
 
+/// This moment, as a file says it; nothing where there is no clock.
+pub(crate) fn moment_now() -> String {
+    gridcraft_core::date::unix_now_ms().map(gridcraft_core::date::utc_text).unwrap_or_default()
+}
+
 fn wall_clock() -> std::time::Duration {
     std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default()
 }

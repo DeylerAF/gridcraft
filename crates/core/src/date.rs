@@ -59,6 +59,13 @@ pub fn unix_now_ms() -> Option<f64> {
     }
 }
 
+/// A Unix time in milliseconds as files say a moment: `2026-12-24T10:00:00Z`.
+pub fn utc_text(ms: f64) -> String {
+    let seconds = (ms / 1000.0).floor() as i64;
+    let ((y, m, d), t) = (civil_from_days(seconds.div_euclid(86_400)), seconds.rem_euclid(86_400));
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", t / 3600, t / 60 % 60, t % 60)
+}
+
 /// Date serial (1900 system, with fraction) for a Unix time in milliseconds.
 pub fn serial_from_unix_ms(ms: f64) -> f64 {
     25569.0 + ms / 86_400_000.0

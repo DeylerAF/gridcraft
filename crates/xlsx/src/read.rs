@@ -708,21 +708,9 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     crate::chart::plot_pivot_caches(&mut wb, &cx.pivot_charts);
 
     // Document properties.
-    if let Some(r) = find_rel(&root_rels, "core-properties").cloned()
-        && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
-    {
-        let get = |n: &str| x.child(n).map(|e| e.text.clone()).unwrap_or_default();
-        wb.props.title = get("title");
-        wb.props.subject = get("subject");
-        wb.props.author = get("creator");
-        wb.props.keywords = get("keywords");
-        wb.props.description = get("description");
-    }
-    if let Some(r) = find_rel(&root_rels, "extended-properties").cloned()
-        && let Ok(Some(x)) = cx.pkg.read_xml(&r.target)
-    {
-        wb.props.company = x.child("Company").map(|e| e.text.clone()).unwrap_or_default();
-    }
+    let mut part = |kind: &str| find_rel(&root_rels, kind).cloned().and_then(|r| cx.pkg.read_xml(&r.target).ok().flatten());
+    let (core, app) = (part("core-properties"), part("extended-properties"));
+    crate::doc_props::read(&mut wb.props, core.as_ref(), app.as_ref());
 
     // A VBA project is carried through unchanged: GridCraft never runs macros, but preserving the
     // binary keeps macro-enabled workbooks from being silently stripped on save.

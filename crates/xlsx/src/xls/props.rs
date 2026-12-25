@@ -21,14 +21,23 @@ const SUBJECT: u32 = 3;
 const AUTHOR: u32 = 4;
 const KEYWORDS: u32 = 5;
 const COMMENTS: u32 = 6;
+const LAST_SAVED_BY: u32 = 8;
+const REVISION: u32 = 9;
+const PRINTED: u32 = 11;
+const CREATED: u32 = 12;
+const SAVED: u32 = 13;
+const CATEGORY: u32 = 2;
+const MANAGER: u32 = 14;
 const COMPANY: u32 = 15;
 
-/// The kinds of values that are read: a small number, and texts of one and of two bytes a character.
+/// The kinds of values that are read: a moment, a small number, and texts of one and of two bytes a character.
+const MOMENT: u32 = 0x40;
 const NUMBER: u32 = 0x02;
 const TEXT: u32 = 0x1E;
 const WIDE_TEXT: u32 = 0x1F;
 
-/// The properties of the workbook in `bytes`.
+/// The properties of the workbook in `bytes`. The program that made it is no part of them: a save writes a file of another
+/// kind, which that program did not make.
 pub(super) fn read(bytes: &[u8]) -> DocProps {
     let mut props = DocProps::default();
     let Ok(file) = CompoundFile::open(bytes) else { return props };
@@ -41,9 +50,23 @@ pub(super) fn read(bytes: &[u8]) -> DocProps {
         (&mut props.author, &summary, AUTHOR),
         (&mut props.keywords, &summary, KEYWORDS),
         (&mut props.description, &summary, COMMENTS),
+        (&mut props.last_saved_by, &summary, LAST_SAVED_BY),
         (&mut props.company, &more, COMPANY),
     ] {
         *slot = set.as_ref().and_then(|set| set.text(number)).unwrap_or_default();
+    }
+    let moment = |number| summary.as_ref().and_then(|set| set.moment(number)).unwrap_or_default();
+    (props.created, props.modified) = (moment(CREATED), moment(SAVED));
+    let kept = |set: &Option<Set<'_>>, number| set.as_ref().and_then(|set| set.text(number)).unwrap_or_default();
+    for (name, value) in [
+        ("category", kept(&more, CATEGORY)),
+        ("Manager", kept(&more, MANAGER)),
+        ("revision", kept(&summary, REVISION)),
+        ("lastPrinted", moment(PRINTED)),
+    ] {
+        if !value.is_empty() {
+            props.others.insert(name.to_string(), value);
+        }
     }
     props
 }
@@ -71,6 +94,15 @@ impl<'a> Set<'a> {
         let entry = (0..count).map(|i| 8 + 8 * i as usize).find(|&at| u32_at(self.d, at) == Some(number))?;
         let value = self.d.get(usize::try_from(u32_at(self.d, entry + 4)?).ok()?..)?;
         Some((u32_at(value, 0)?, value.get(4..)?))
+    }
+
+    /// A moment, which is counted in tenths of a microsecond from 1601; none is written as 0.
+    fn moment(&self, number: u32) -> Option<String> {
+        let (MOMENT, value) = self.value(number)? else { return None };
+        let count = u64::from(u32_at(value, 0)?) | u64::from(u32_at(value, 4)?) << 32;
+        let ms = (count / 10_000) as f64 - 11_644_473_600_000.0;
+        // The years a file can say: from 1601 to 9999.
+        (count > 0 && ms < 253_402_300_800_000.0).then(|| gridcraft_core::date::utc_text(ms))
     }
 
     fn text(&self, number: u32) -> Option<String> {

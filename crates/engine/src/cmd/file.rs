@@ -168,6 +168,12 @@ fn same_file(a: &str, b: &str) -> bool {
     }
 }
 
+/// `d`'s workbook as a file of `kind` holds it: the ones of other programs say when and by whom it was saved, and the native
+/// one is the workbook as it is.
+fn written(d: &DocState, kind: Option<crate::io::FileKind>, person: &str) -> gridcraft_model::Workbook {
+    if kind == Some(crate::io::FileKind::Json) { (*d.wb).clone() } else { d.stamped(person) }
+}
+
 fn save(s: &mut Session, p: &Json) -> Result<Json> {
     let path = match str_param(p, "path").map(str::to_string).or_else(|| s.active().and_then(|d| d.path.clone())) {
         Some(p) => p,
@@ -186,12 +192,14 @@ fn save(s: &mut Session, p: &Json) -> Result<Json> {
     }
     // `csvRegional` writes a CSV/TSV with the session's region's separators and decimal mark.
     let csv_region = (bool_param(p, "csvRegional") == Some(true)).then(|| s.region());
+    let person = s.prefs.user_name.clone();
     let d = s.doc_mut()?;
     d.sync_view_selection();
-    // Relative paths to linked workbooks are rewritten for the new folder.
     let kind = save_kind(d, &path);
-    let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&d.wb, &f));
-    let wb = rebased.as_ref().unwrap_or(&d.wb);
+    let wb = written(d, kind, &person);
+    // Relative paths to linked workbooks are rewritten for the new folder.
+    let rebased = crate::io::source_dir(&path).and_then(|f| gridcraft_xlsx::rebase_links(&wb, &f));
+    let wb = rebased.as_ref().unwrap_or(&wb);
     let (bytes, warnings) = match (kind, csv_region) {
         (Some(kind @ (crate::io::FileKind::Csv | crate::io::FileKind::Tsv)), Some(region)) => {
             (crate::io::csv_regional_bytes(wb, kind == crate::io::FileKind::Tsv, region)?, Vec::new())
@@ -269,11 +277,13 @@ fn save_as(s: &mut Session, p: &Json) -> Result<Json> {
 
 fn save_bytes(s: &mut Session, p: &Json) -> Result<Json> {
     let fmt = str_param(p, "format").unwrap_or("xlsx");
+    let person = s.prefs.user_name.clone();
     let d = s.doc_mut()?;
     d.sync_view_selection();
     let name = format!("{}.{fmt}", std::path::Path::new(&d.display_title()).file_stem().and_then(|x| x.to_str()).unwrap_or("Book"));
     // The file name goes into a PivotChart's link to its PivotTable.
-    let (bytes, warnings) = crate::io::save_bytes_report(&d.wb, &name)?;
+    let wb = written(d, crate::io::FileKind::from_path(&name), &person);
+    let (bytes, warnings) = crate::io::save_bytes_report(&wb, &name)?;
     if fmt == "xlsx" && !distinct_count_fields(&d.wb).is_empty() {
         s.ui_requests.push(crate::UiRequest::Message(DISTINCT_COUNT_NOTICE.into()));
     }

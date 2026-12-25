@@ -4734,6 +4734,45 @@ fn an_opened_ods_saves_as_ods_and_an_import_never_reuses_its_source() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A file says when its workbook was made, and when and by whom it was last saved, and the workbook that is open has no
+/// changes to save for that.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_saved_file_says_when_and_by_whom() {
+    let dir = std::env::temp_dir().join(format!("gridcraft-stamps-{}-{}", std::process::id(), unique_nonce()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("book.xlsx");
+    let props = |path: &std::path::Path| {
+        let mut read = s();
+        read.execute("file.open", json!({"path": path})).unwrap();
+        read.doc().unwrap().wb.props.clone()
+    };
+    let before = crate::cmd::moment_now();
+    let mut first = s();
+    first.prefs.user_name = "Ann".into();
+    first.execute("file.new", json!({})).unwrap();
+    first.execute("cell.set", json!({"cell": "A1", "input": "1"})).unwrap();
+    first.execute("file.saveAs", json!({"path": path})).unwrap();
+    assert!(!first.doc().unwrap().is_dirty());
+    let made = props(&path);
+    assert!(before <= made.created && made.created <= made.modified, "{made:?}");
+    assert_eq!((made.author.as_str(), made.last_saved_by.as_str()), ("Ann", "Ann"));
+
+    // Somebody else changes it: who made it and when stay.
+    let mut second = s();
+    second.prefs.user_name = "Sam".into();
+    second.execute("file.open", json!({"path": path})).unwrap();
+    second.execute("cell.set", json!({"cell": "A1", "input": "2"})).unwrap();
+    second.execute("file.save", json!({})).unwrap();
+    second.execute("edit.undo", json!({})).unwrap();
+    second.execute("edit.redo", json!({})).unwrap();
+    assert!(!second.doc().unwrap().is_dirty());
+    let changed = props(&path);
+    assert_eq!((&changed.created, changed.author.as_str(), changed.last_saved_by.as_str()), (&made.created, "Ann", "Sam"));
+    assert!(changed.modified >= made.modified);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// An in-place Save of an opened .ods drops what opening it left out. The save result names it, and the
 /// next save names only what the writer cannot hold, because the file now holds what the document does.
 #[test]

@@ -219,16 +219,35 @@ fn the_properties_of_the_document_are_read_in_its_code_page() {
         let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
         cat(&[&0x1Fu32.to_le_bytes(), &(units.len() as u32).to_le_bytes(), &u16s(&units)])
     };
+    // 1970 and a day, and none: a moment is counted from 1601.
+    let moment = |days: u64| cat(&[&0x40u32.to_le_bytes(), &(days * 864_000_000_000).to_le_bytes()]);
     // In Cyrillic: a title of one byte a character, and an author of two.
-    let summary = properties(&[page(1251), (2, narrow(&[0xCE, 0xF2, 0xF7, 0xB8, 0xF2])), (4, wide("Ωmega")), (6, narrow(b"Two\nlines"))]);
-    let more = properties(&[page(65001), (15, narrow("Año".as_bytes()))]);
+    let summary = properties(&[
+        page(1251),
+        (2, narrow(&[0xCE, 0xF2, 0xF7, 0xB8, 0xF2])),
+        (4, wide("Ωmega")),
+        (6, narrow(b"Two\nlines")),
+        (8, wide("Sam")),
+        (11, moment(0)),
+        (12, moment(134_774 + 1)),
+        (13, moment(134_774 + 31)),
+        (18, narrow(b"Another program")),
+    ]);
+    let more = properties(&[page(65001), (14, narrow(b"Ann")), (15, narrow("Año".as_bytes()))]);
     let workbook = stream(&[], &[]);
     let streams = [("Workbook", workbook), ("\u{5}SummaryInformation", summary), ("\u{5}DocumentSummaryInformation", more)];
     let props = read_xls(&file_of(&streams)).unwrap().0.props;
-    let expected =
-        DocProps {
-            title: "Отчёт".into(), author: "Ωmega".into(), description: "Two\nlines".into(), company: "Año".into(), ..DocProps::default()
-        };
+    let expected = DocProps {
+        title: "Отчёт".into(),
+        author: "Ωmega".into(),
+        description: "Two\nlines".into(),
+        company: "Año".into(),
+        created: "1970-01-02T00:00:00Z".into(),
+        modified: "1970-02-01T00:00:00Z".into(),
+        last_saved_by: "Sam".into(),
+        others: [("Manager".to_string(), "Ann".to_string())].into(),
+        ..DocProps::default()
+    };
     assert_eq!(props, expected);
 }
 

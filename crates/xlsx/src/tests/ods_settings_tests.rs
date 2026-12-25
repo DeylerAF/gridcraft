@@ -69,7 +69,10 @@ fn the_document_properties_read_back_with_the_company() {
         company: "Widget Co".into(),
         keywords: "sales, widgets".into(),
         description: "Figures for the quarter".into(),
-        custom_properties: None,
+        created: "2026-12-01T09:30:00Z".into(),
+        modified: "2026-12-24T10:00:00Z".into(),
+        last_saved_by: "South Region".into(),
+        ..Default::default()
     };
     let (back, warnings) = round_trip(&wb);
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -81,10 +84,12 @@ fn the_author_and_company_are_left_out_when_personal_information_is_removed() {
     let mut wb = Workbook::new();
     wb.props.author = "North Region".into();
     wb.props.company = "Widget Co".into();
+    wb.props.last_saved_by = "South Region".into();
     wb.props.title = "Kept".into();
     wb.remove_personal_info = true;
     let (back, _) = round_trip(&wb);
     assert_eq!(back.props.author, "");
+    assert_eq!(back.props.last_saved_by, "");
     assert_eq!(back.props.company, "");
     assert_eq!(back.props.title, "Kept");
 }

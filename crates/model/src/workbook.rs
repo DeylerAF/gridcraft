@@ -394,6 +394,21 @@ pub struct DocProps {
     pub company: String,
     pub keywords: String,
     pub description: String,
+    /// When the workbook was made and when it was last saved, as a file says it (`2026-12-24T10:00:00Z`), and who saved it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub created: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub modified: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_saved_by: String,
+    /// The program that made the workbook and its version, as the file names them; empty for one made here.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub application: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_version: String,
+    /// What else a file says of its workbook, such as its category, its status and its manager, by the names it has there.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub others: std::collections::BTreeMap<String, String>,
     /// Exact custom document property XML. Missing in older native workbooks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_properties: Option<crate::CustomProperties>,

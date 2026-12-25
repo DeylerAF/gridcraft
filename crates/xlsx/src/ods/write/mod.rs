@@ -334,6 +334,9 @@ fn workbook_losses(wb: &Workbook, losses: &mut Losses) {
     if wb.props.custom_properties.is_some() {
         losses.features.insert("custom document properties");
     }
+    if !wb.props.others.is_empty() {
+        losses.features.insert("the category, the status and the manager of the document");
+    }
 }
 
 /// The split modes and positions of a sheet: a freeze is mode 2 in both directions, with its
@@ -356,22 +359,24 @@ fn view_modes(sheet: &Sheet) -> (u8, i64, u8, i64) {
     (h_mode, h_pos, v_mode, v_pos)
 }
 
-/// `meta.xml`: the document properties. The author is left out while personal information is
-/// removed.
+/// `meta.xml`: the document properties. Who made the workbook and who saved it are left out while
+/// personal information is removed.
 fn meta_xml(wb: &Workbook, losses: &mut text::TextLosses) -> String {
     let p = &wb.props;
-    let author = if wb.remove_personal_info { "" } else { p.author.as_str() };
+    let person = |name: &str| if wb.remove_personal_info { String::new() } else { name.to_string() };
     let mut items = String::new();
     for (tag, value) in [
-        ("dc:title", p.title.as_str()),
-        ("dc:subject", p.subject.as_str()),
-        ("dc:description", p.description.as_str()),
-        ("meta:keyword", p.keywords.as_str()),
-        ("dc:creator", author),
-        ("meta:initial-creator", author),
+        ("dc:title", p.title.clone()),
+        ("dc:subject", p.subject.clone()),
+        ("dc:description", p.description.clone()),
+        ("meta:keyword", p.keywords.clone()),
+        ("dc:creator", person(&p.last_saved_by)),
+        ("meta:initial-creator", person(&p.author)),
+        ("meta:creation-date", p.created.clone()),
+        ("dc:date", p.modified.clone()),
     ] {
         if !value.is_empty() {
-            items.push_str(&format!("<{tag}>{}</{tag}>", text::esc_counted(value, losses)));
+            items.push_str(&format!("<{tag}>{}</{tag}>", text::esc_counted(&value, losses)));
         }
     }
     // The company is personal information too, so it goes with the author when that is removed.

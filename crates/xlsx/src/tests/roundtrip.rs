@@ -43,6 +43,16 @@ fn sample() -> Workbook {
         company: "Co".into(),
         keywords: "k".into(),
         description: "d".into(),
+        created: "2026-12-01T09:30:00Z".into(),
+        modified: "2026-12-24T10:00:00Z".into(),
+        last_saved_by: "Ann & <Bob>".into(),
+        application: "Another <program>".into(),
+        app_version: "16.0300".into(),
+        others: ["category", "contentStatus", "contentType", "identifier", "language", "revision", "version", "HyperlinkBase", "Manager"]
+            .map(|name| (name.to_string(), format!("<{name}>")))
+            .into_iter()
+            .chain([("lastPrinted".to_string(), "2026-12-02T08:00:00Z".to_string())])
+            .collect(),
         ..Default::default()
     };
     wb.theme.colors[4] = 0x112233;
@@ -2807,6 +2817,8 @@ fn remove_personal_information_is_kept_and_honoured() {
     assert!(wb.remove_personal_info);
     wb.props.author = "Jane Example".into();
     wb.props.company = "Example Co".into();
+    wb.props.last_saved_by = "Jane Example".into();
+    wb.props.others.insert("Manager".into(), "Sam Example Co".into());
     wb.props.title = "Budget".into();
     let saved = write_xlsx(&wb).unwrap();
     let mut pkg = Package::open(&saved).unwrap();

@@ -252,6 +252,8 @@ pub struct DocState {
     /// What opening this .ods spreadsheet left out (the reader's warnings): an in-place Save writes
     /// the file without it, so the save names it first. Cleared once an .ods save has written it.
     pub ods_read_losses: Vec<String>,
+    /// When a workbook of this session was made, which the files it is saved to say; empty for one that came from a file.
+    pub made: String,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -386,6 +388,17 @@ fn set_view(sh: &mut gridcraft_model::Sheet, (active, range): (CellRef, Option<R
 }
 
 impl DocState {
+    /// The workbook as it goes to a file: saved now, by `person`. The one that is open stays as it is, so a save changes
+    /// nothing in it and leaves nothing to undo.
+    pub fn stamped(&self, person: &str) -> Workbook {
+        let mut wb = (*self.wb).clone();
+        if wb.props.created.is_empty() {
+            wb.props.created.clone_from(&self.made);
+        }
+        wb.props.modified = cmd::moment_now();
+        wb.props.last_saved_by = person.to_string();
+        wb
+    }
     /// A document for `wb`, which came from where `trust` says: [`Trust::FromFile`] for anything
     /// read from bytes (a file, a download, a recovery copy), [`Trust::Local`] only for a workbook
     /// made in this session.
@@ -440,6 +453,7 @@ impl DocState {
             go_to_recent: vec![],
             distinct_disclosed: vec![],
             ods_read_losses: vec![],
+            made: if trust == Trust::Local { cmd::moment_now() } else { String::new() },
         }
     }
     /// Report whether the current workbook differs from the last saved snapshot.
