@@ -719,10 +719,11 @@ fn alignment_xml(a: &Alignment) -> Option<String> {
 }
 
 fn protection_xml(p: &Protection) -> Option<String> {
-    if *p == Protection::default() {
-        return None;
-    }
-    Some(format!("<protection locked=\"{}\" hidden=\"{}\"/>", p.locked as u8, p.hidden as u8))
+    (*p != Protection::default()).then(|| stated_protection(p))
+}
+
+fn stated_protection(p: &Protection) -> String {
+    format!("<protection locked=\"{}\" hidden=\"{}\"/>", p.locked as u8, p.hidden as u8)
 }
 
 /// Interns `items` into a deduplicated list, returning the index.
@@ -775,8 +776,13 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (f.clone(), i as u32)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);
-    // The default style's font is font 0.
-    intern(&mut fonts, &mut font_map, &wb.styles.get(gridcraft_model::StyleId::DEFAULT).font);
+    // The default style is the Normal style: its font is font 0, and where its cells stand and how they are protected
+    // are said there as well. A cell that is plain in one of these says so, or it could be taken to follow that style.
+    let normal = wb.styles.get(gridcraft_model::StyleId::DEFAULT);
+    intern(&mut fonts, &mut font_map, &normal.font);
+    let (normal_align, normal_protection) = (alignment_xml(&normal.align), protection_xml(&normal.protection));
+    let plain_align = normal_align.as_ref().map(|_| "<alignment vertical=\"bottom\"/>".to_string());
+    let plain_protection = normal_protection.as_ref().map(|_| stated_protection(&Protection::default()));
 
     let mut xfs = String::new();
     let mut count = 0;
@@ -803,8 +809,8 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
         if st.quote_prefix {
             xfs.push_str(" quotePrefix=\"1\"");
         }
-        let al = alignment_xml(&st.align);
-        let pr = protection_xml(&st.protection);
+        let al = alignment_xml(&st.align).or_else(|| plain_align.clone());
+        let pr = protection_xml(&st.protection).or_else(|| plain_protection.clone());
         if al.is_some() {
             xfs.push_str(" applyAlignment=\"1\"");
         }
@@ -826,7 +832,12 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], mut nf
     }
 
     // Named cell styles.
-    let mut style_xfs = String::from("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>");
+    let mut style_xfs = String::from("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"");
+    if normal_align.is_none() && normal_protection.is_none() {
+        style_xfs.push_str("/>");
+    } else {
+        let _ = write!(style_xfs, ">{}{}</xf>", normal_align.unwrap_or_default(), normal_protection.unwrap_or_default());
+    }
     let mut cell_styles = String::from("<cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/>");
     let mut named = 1;
     for (name, st) in &wb.cell_styles {
@@ -1011,6 +1022,37 @@ mod tests {
             assert_eq!(reopened.named, styles.named);
             assert_eq!(reopened.dxfs, styles.dxfs);
         }
+    }
+
+    /// Programs take the cells without a format of their own from the Normal style, so where its cells stand and whether
+    /// they are locked are written there too, and a cell that is plain in either says so.
+    #[test]
+    fn the_normal_style_says_where_its_cells_stand_and_a_plain_cell_says_it_too() {
+        let centered = Alignment { v: VAlign::Center, ..Alignment::default() };
+        let open = Protection { locked: false, hidden: false };
+        let mut wb = Workbook::new();
+        wb.styles = gridcraft_model::StyleTable::with_default(Style { align: centered, protection: open, ..Style::default() });
+        wb.styles.intern(Style::default());
+        wb.styles.intern(Style { align: centered, protection: open, fill: Fill::solid(Color::Rgb(0xFF0000)), ..Style::default() });
+        let (xml, _) = write_styles(&wb, &[], &[], NumFmts::default());
+        let root = crate::xml::parse(xml.as_bytes()).unwrap();
+        let formats = |list: &str| root.child(list).unwrap().kids("xf").cloned().collect::<Vec<_>>();
+        let vertical = |xf: &El| xf.child("alignment").and_then(|a| a.attr("vertical").map(str::to_string));
+        let locked = |xf: &El| xf.child("protection").and_then(|p| p.attr("locked").map(str::to_string));
+        let normal = &formats("cellStyleXfs")[0];
+        assert_eq!((vertical(normal).as_deref(), locked(normal).as_deref()), (Some("center"), Some("0")));
+        let cells = formats("cellXfs");
+        for (xf, stands, lock) in [(&cells[0], "center", "0"), (&cells[1], "bottom", "1"), (&cells[2], "center", "0")] {
+            assert_eq!((vertical(xf).as_deref(), locked(xf).as_deref()), (Some(stands), Some(lock)));
+            assert_eq!((xf.attr("applyAlignment"), xf.attr("applyProtection")), (Some("1"), Some("1")));
+        }
+        let again = read_styles(&root, &[], "Calibri");
+        let written: Vec<Style> = wb.styles.iter().map(|(_, style)| style.clone()).collect();
+        assert_eq!(again.xfs, written);
+
+        // Nothing is said where the default style is plain itself.
+        let (xml, _) = write_styles(&Workbook::new(), &[], &[], NumFmts::default());
+        assert!(!xml.contains("<alignment") && !xml.contains("<protection"), "{xml}");
     }
 }
 
