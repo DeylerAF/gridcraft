@@ -3282,6 +3282,29 @@ fn slicers_print_their_header_and_tiles() {
     assert!(contains(&pdf, "(North) Tj") && contains(&pdf, "(Nut) Tj"), "a greyed tile is drawn, so is a light one");
 }
 
+/// A slicer is drawn in the first accent of the theme: its frame and the tiles that are chosen, and
+/// the ones that are not are white.
+#[test]
+fn a_slicer_prints_in_the_accent_of_the_theme() {
+    use crate::cmd::slicer::{frame_color, tile_look};
+    let (mut s, region, _) = table_with_two_slicers();
+    select(&mut s, region, Some(&["East"]));
+    std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).theme.colors[4] = 0x7A_10_C0;
+    let theme = s.doc().unwrap().wb.theme.clone();
+    let (chosen, other) = (tile_look(&theme, true, true), tile_look(&theme, false, true));
+    assert_eq!(frame_color(&theme), [0x7A, 0x10, 0xC0]);
+    assert_eq!(other.fill, [0xFF; 3]);
+    assert!(chosen.fill[2] > chosen.fill[0] && chosen.fill[0] > chosen.fill[1], "a tint of the accent: {:?}", chosen.fill);
+    // The letters of a tile without data are lighter, chosen or not.
+    for on in [true, false] {
+        assert!(tile_look(&theme, on, false).letters[0] > tile_look(&theme, on, true).letters[0]);
+    }
+    let (pdf, _) = pdf_of(&mut s, json!({}));
+    let ink = |rgb: [u8; 3], op: &str| rgb.map(|c| format!("{:.3}", f32::from(c) / 255.0)).join(" ") + op;
+    let text = String::from_utf8_lossy(&pdf).into_owned();
+    assert!(text.contains(&ink([0x7A, 0x10, 0xC0], " RG")) || text.contains(&ink([0x7A, 0x10, 0xC0], " rg")), "the frame");
+}
+
 /// The number of PDF operators `op` in `pdf`: whitespace-separated tokens equal to it.
 fn ops(pdf: &[u8], op: &str) -> usize {
     String::from_utf8_lossy(pdf).split_whitespace().filter(|t| *t == op).count()

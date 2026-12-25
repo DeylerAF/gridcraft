@@ -24,6 +24,13 @@ pub(super) struct Item {
 }
 
 impl Item {
+    /// The item, a text with its place in the lists.
+    fn placed(mut self, wb: &Workbook) -> Item {
+        if self.class == TEXT {
+            self.num = list_place(wb, &self.text);
+        }
+        self
+    }
     /// The value shown: the custom name, else the item's value.
     pub(super) fn shown_value(&self) -> Value {
         self.caption.as_deref().map(Value::text).unwrap_or_else(|| self.value.clone())
@@ -62,6 +69,29 @@ pub(crate) fn number_item(item: &str) -> Option<u64> {
 pub(super) struct FieldItems {
     items: Vec<Item>,
     index: HashMap<String, u32>,
+}
+
+/// The sort class of text.
+const TEXT: u8 = 1;
+
+/// Where `text`, in lowercase, stands in the lists that items are put in order by, as in Excel:
+/// the days and the months, in English and in the language of the workbook's region, and the
+/// workbook's own lists. A text of none of them comes after those that are in one.
+fn list_place(wb: &Workbook, text: &str) -> f64 {
+    let known = [&gridcraft_core::region::EN_US, wb.region].map(|r| [&r.weekdays_abbr[..], &r.weekdays, &r.months_abbr, &r.months]);
+    let same = |entry: &str| entry.trim_end_matches('.').to_lowercase() == text.trim();
+    let known = known.iter().flatten().map(|list| list.iter().position(|entry| same(entry)));
+    let own = wb.custom_lists.iter().map(|list| list.iter().position(|entry| same(entry)));
+    let mut lists = known.chain(own).enumerate();
+    lists.find_map(|(list, place)| Some(list as f64 * 1e6 + place? as f64)).unwrap_or(f64::INFINITY)
+}
+
+/// Labels, each with the value it shows, in the order the items of a field are in.
+pub(crate) fn in_item_order(wb: &Workbook, labels: Vec<(Value, String)>) -> Vec<String> {
+    let item = |v: &Value| make_item(wb, v, PivotDateGroup::None, "General", false, 0).1.placed(wb);
+    let mut items: Vec<(Item, String)> = labels.into_iter().map(|(v, label)| (item(&v), label)).collect();
+    items.sort_by(|(a, _), (b, _)| cmp_items(a, b));
+    items.into_iter().map(|(_, label)| label).collect()
 }
 
 /// Sort classes: numbers, text, logicals, errors, dates (a number whose own cell has a date
@@ -106,7 +136,7 @@ fn make_item(wb: &Workbook, v: &Value, group: PivotDateGroup, fmt: &str, date: b
             let class = if date { 4 } else { 0 };
             (format!("n{}", n.to_bits()), it(v.clone(), shown.text, class, *n, true))
         }
-        Value::Text(t) => (format!("t{}", t.to_lowercase()), it(v.clone(), t.to_string(), 1, 0.0, false)),
+        Value::Text(t) => (format!("t{}", t.to_lowercase()), it(v.clone(), t.to_string(), TEXT, 0.0, false)),
         Value::Bool(b) => {
             let l = if *b { "TRUE" } else { "FALSE" };
             (format!("l{l}"), it(Value::Bool(*b), l.into(), 2, *b as u8 as f64, false))
@@ -123,7 +153,7 @@ impl FieldItems {
             return *i;
         }
         let i = self.items.len() as u32;
-        self.items.push(item);
+        self.items.push(item.placed(wb));
         self.index.insert(key, i);
         i
     }

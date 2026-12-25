@@ -15,6 +15,7 @@ use gridcraft_pdf::{Font, Page, Point, Rgb, TextDirection};
 use super::draw::Block;
 use super::text::wrap_lines;
 use crate::cmd::controls::{item_at, item_count};
+use crate::cmd::slicer;
 
 /// A rectangle on the page: left, top, width, height in points.
 type Rect4 = (f32, f32, f32, f32);
@@ -27,13 +28,8 @@ const TRACK: Rgb = [0xD6, 0xD6, 0xD6];
 const THUMB: Rgb = [0x6B, 0x6B, 0x6B];
 const MIXED: Rgb = [0xA6, 0xA6, 0xA6];
 const ACCENT: Rgb = [0x10, 0x7C, 0x41];
-const ACCENT_SOFT: Rgb = [0xDF, 0xF1, 0xE6];
-const ACCENT_DARK: Rgb = [0x0B, 0x5E, 0x31];
-const WINDOW_EDGE: Rgb = [0xE0, 0xE0, 0xE0];
-const TILE_LIGHT: Rgb = [0xEB, 0xEB, 0xEB];
-const TILE_TEXT: Rgb = [0x61, 0x61, 0x61];
-const TILE_GREY: Rgb = [0xF5, 0xF5, 0xF5];
-const TILE_GREY_TEXT: Rgb = [0xB0, 0xB0, 0xB0];
+/// The mark of a slicer that filters.
+const FILTERED: Rgb = [0xC4, 0x2B, 0x1C];
 
 /// The caption size a control prints at when its font gives none, in points.
 const CAPTION_PT: f32 = 10.0;
@@ -329,37 +325,39 @@ impl SheetSlicers {
 /// Reads the tiles and their data of every slicer on `sh` (sheet `si`).
 pub(super) fn sheet_slicers(wb: &Workbook, si: usize, sh: &Sheet) -> SheetSlicers {
     SheetSlicers {
-        items: sh.slicers.iter().map(|sl| (sl.id, crate::cmd::slicer::slicer_items(wb, si, sl))).collect(),
-        with_data: crate::cmd::slicer::tiles_with_data(wb, si),
+        items: sh.slicers.iter().map(|sl| (sl.id, slicer::slicer_items(wb, si, sl))).collect(),
+        with_data: slicer::tiles_with_data(wb, si),
     }
 }
 
-/// Draws a slicer in `r`: its card, its header with the caption and a filter mark, and its tiles in
-/// its columns. A chosen tile is filled in the accent colour, the others are light, and a tile with
-/// no data (`with_data`) is greyed. Only the tiles that fit the card are drawn.
+/// Draws a slicer in `r`: its frame, its header with the caption and a filter mark, and its tiles in
+/// its columns ([`crate::cmd::slicer::tile_look`] says in what). Only the tiles that fit the card
+/// are drawn.
 pub(super) fn draw_slicer(pg: &mut Page, b: &Block, sl: &Slicer, all: &SheetSlicers, r: Rect4) {
     let (x, y, w, h) = r;
     let k = b.k;
     let lw = line(k);
+    let edge = slicer::frame_color(&b.wb.theme);
     pg.fill_rect(x, y, w, h, WHITE);
-    pg.rect_stroke(x + lw / 2.0, y + lw / 2.0, (w - lw).max(0.0), (h - lw).max(0.0), lw, WINDOW_EDGE);
+    pg.rect_stroke(x + lw / 2.0, y + lw / 2.0, (w - lw).max(0.0), (h - lw).max(0.0), lw, edge);
     // The header: the caption, and a filter mark that shows whether a filter is on.
-    let head = (26.0 * k).min(h);
-    pg.fill_rect(x, y, w, head, ACCENT_SOFT);
+    let head = (slicer::HEAD * k).min(h);
+    pg.fill_rect(x, y + head - lw, w, lw, edge);
     let caption_text = if sl.caption.is_empty() { &sl.column } else { &sl.caption };
-    let title = Hand { font: b.fonts.plain(true, false), size: 9.5 * b.scale, color: ACCENT_DARK };
-    line_at(pg, (x, y, w, head), (x + 8.0 * k, y + head / 2.0), title, caption_text);
     let cb = (16.0 * k).min(head);
+    let title = Hand { font: b.fonts.plain(true, false), size: 11.0 * b.scale, color: INK };
+    let room = (w - 12.0 * k - cb).max(0.0);
+    line_at(pg, (x, y, room, head), (x + slicer::SIDE * k, y + head / 2.0), title, caption_text);
     let (cx, cy) = (x + w - 6.0 * k - cb / 2.0, y + head / 2.0);
-    let mark = if sl.selected.is_some() { ACCENT } else { TILE_TEXT };
+    let mark = if sl.selected.is_some() { FILTERED } else { MIXED };
     pg.polygon(&[[cx - cb * 0.4, cy - cb * 0.35], [cx + cb * 0.4, cy - cb * 0.35], [cx, cy + cb * 0.05]], Some(mark), None);
     pg.fill_rect(cx - cb * 0.07, cy + cb * 0.05, cb * 0.14, cb * 0.3, mark);
     // The tiles, in as many columns as the slicer has, that fit the card.
-    let (pad, gap, tile_h) = (6.0 * k, 3.0 * k, 22.0 * k);
+    let (pad, gap, tile_h) = (slicer::SIDE * k, slicer::GAP * k, slicer::TILE * k);
     let cols = sl.columns.clamp(1, 64) as usize;
     let inner_w = (w - 2.0 * pad).max(1.0);
     let tile_w = ((inner_w - (cols as f32 - 1.0) * gap) / cols as f32).max(1.0);
-    let top = y + head + pad;
+    let top = y + head + slicer::ABOVE * k;
     let with_data = all.with_data(sl.id);
     for (i, (label, chosen)) in all.items(sl.id).iter().enumerate() {
         let (row, col) = (i / cols, i % cols);
@@ -369,15 +367,10 @@ pub(super) fn draw_slicer(pg: &mut Page, b: &Block, sl: &Slicer, all: &SheetSlic
         }
         let tx = x + pad + col as f32 * (tile_w + gap);
         let has_data = with_data.is_none_or(|set| set.contains(&label.trim().to_lowercase()));
-        let (fill, ink) = if *chosen {
-            (ACCENT, WHITE)
-        } else if has_data {
-            (TILE_LIGHT, TILE_TEXT)
-        } else {
-            (TILE_GREY, TILE_GREY_TEXT)
-        };
-        pg.fill_rect(tx, ty, tile_w, tile_h, fill);
-        let hand = Hand { font: b.fonts.plain(false, false), size: 9.0 * b.scale, color: ink };
-        line_at(pg, (tx, ty, tile_w, tile_h), (tx + 6.0 * k, ty + tile_h / 2.0), hand, label);
+        let look = slicer::tile_look(&b.wb.theme, *chosen, has_data);
+        pg.fill_rect(tx, ty, tile_w, tile_h, look.fill);
+        pg.rect_stroke(tx + lw / 2.0, ty + lw / 2.0, (tile_w - lw).max(0.0), (tile_h - lw).max(0.0), lw, look.edge);
+        let hand = Hand { font: b.fonts.plain(false, false), size: 11.0 * b.scale, color: look.letters };
+        line_at(pg, (tx, ty, tile_w, tile_h), (tx + slicer::INSET * k, ty + tile_h / 2.0), hand, label);
     }
 }

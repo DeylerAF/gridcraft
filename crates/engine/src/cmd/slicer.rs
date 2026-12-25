@@ -11,7 +11,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gridcraft_core::{CellRef, Value};
-use gridcraft_model::{Anchor, AnchorMode, FilterCriterion, PivotDateGroup, PivotFilter, PivotSort, PivotTable, Slicer, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, Color, FilterCriterion, PivotDateGroup, PivotFilter, PivotSort, PivotTable, Slicer, Theme, Workbook};
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -46,8 +46,8 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Distinct, non-blank display values of a table column, in first-seen order. Used to populate a
-/// slicer's tiles and to detect "everything selected".
+/// Distinct, non-blank display values of a table column, in ascending order, as Excel lists them.
+/// Used to populate a slicer's tiles and to detect "everything selected".
 pub fn column_values(wb: &Workbook, sheet: usize, table: &str, column: &str) -> Vec<String> {
     let Some(sh) = wb.sheet(sheet) else { return vec![] };
     let Some(t) = sh.tables.iter().find(|t| t.name.eq_ignore_ascii_case(table)) else { return vec![] };
@@ -61,10 +61,46 @@ pub fn column_values(wb: &Workbook, sheet: usize, table: &str, column: &str) -> 
             continue;
         };
         if seen.insert(tile.to_lowercase()) {
-            out.push(tile);
+            out.push((sh.value(CellRef::new(row, col)), tile));
         }
     }
-    out
+    pv::in_item_order(wb, out)
+}
+
+/// The parts of a slicer as it is drawn, in pixels: the header with the caption, the room at the
+/// sides of the tiles and above the first, the height of a tile, the gap between two, and the
+/// room before the words of a tile.
+pub const HEAD: f32 = 26.0;
+pub const SIDE: f32 = 10.0;
+pub const ABOVE: f32 = 6.0;
+pub const TILE: f32 = 25.0;
+pub const GAP: f32 = 3.0;
+pub const INSET: f32 = 7.0;
+
+/// What a tile of a slicer is drawn in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileLook {
+    pub fill: [u8; 3],
+    pub edge: [u8; 3],
+    pub letters: [u8; 3],
+}
+
+/// The colour of a slicer's frame and of the line under its header: the first accent, as in the
+/// style Excel gives a new slicer.
+pub fn frame_color(theme: &Theme) -> [u8; 3] {
+    Color::Theme(4, 0).resolve(theme).unwrap_or_default()
+}
+
+/// The look of a tile in that style: a chosen one is filled in a tint of the accent, and the
+/// letters of one that the other slicers leave with no data are grey.
+pub fn tile_look(theme: &Theme, chosen: bool, has_data: bool) -> TileLook {
+    let tint = |tint| Color::Theme(4, tint).resolve(theme).unwrap_or_default();
+    match (chosen, has_data) {
+        (true, true) => TileLook { fill: tint(600), edge: [0x99; 3], letters: [0; 3] },
+        (true, false) => TileLook { fill: tint(800), edge: [0xC0; 3], letters: [0x82; 3] },
+        (false, true) => TileLook { fill: [0xFF; 3], edge: [0xCC; 3], letters: [0; 3] },
+        (false, false) => TileLook { fill: [0xFF; 3], edge: [0xE0; 3], letters: [0x95; 3] },
+    }
 }
 
 /// The PivotTable with id `pid`: its sheet and its index there.
@@ -820,6 +856,19 @@ mod pivot_tests {
         assert_eq!(tiles(&s), ["West", "North", "East"]);
         s.execute("pivot.sort", json!({"field": "Region", "order": "none"})).unwrap();
         assert_eq!(tiles(&s), ["East", "West", "North"], "source order: first appearance");
+    }
+
+    #[test]
+    fn tiles_of_a_table_are_in_ascending_order_and_months_by_the_calendar() {
+        let mut s = Session::new();
+        s.new_workbook();
+        let rows = json!([["Month", "Name", "Size"], ["Mar", "pear", 10], ["Jan", "Fig", 9], ["Total", "apple", 100], ["feb", "Fig", 9]]);
+        s.execute("range.setValues", json!({"range": "A1", "values": rows})).unwrap();
+        s.execute("insert.table", json!({"range": "A1:C5", "name": "Fruit"})).unwrap();
+        let wb = &s.doc().unwrap().wb;
+        assert_eq!(column_values(wb, 0, "Fruit", "Month"), ["Jan", "feb", "Mar", "Total"], "months first, by the calendar");
+        assert_eq!(column_values(wb, 0, "Fruit", "Name"), ["apple", "Fig", "pear"]);
+        assert_eq!(column_values(wb, 0, "Fruit", "Size"), ["9", "10", "100"]);
     }
 
     #[test]
