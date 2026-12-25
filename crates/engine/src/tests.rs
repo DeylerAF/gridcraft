@@ -3580,7 +3580,9 @@ fn a_row_is_as_high_as_a_turned_text() {
     }
     let heights = |s: &Session| [0, 1, 2, 3].map(|row| s.doc().unwrap().wb.active().unwrap().row_height(row));
     let [up, slanted, little, stacked] = heights(&s);
-    assert!(up > slanted + 10.0 && slanted > little + 10.0 && little > 25.0 && stacked > 7.0 * 16.0, "{:?}", heights(&s));
+    assert!(up > slanted + 10.0 && slanted > little + 10.0 && little > 25.0, "{:?}", heights(&s));
+    // Seven letters that stand one below another take seven lines.
+    assert_eq!(stacked, 7.0 * s.doc().unwrap().wb.active().unwrap().default_row_height);
     // Turned back, the row is as it was; and a height somebody set stays.
     s.execute("home.formatCells", json!({"range": "A1", "style": {"align": {"rotation": 0}}})).unwrap();
     s.execute("home.rowHeight", json!({"rows": "2:2", "height": 30})).unwrap();
@@ -3678,6 +3680,27 @@ fn autofit_skips_merged_cells() {
     let row1 = xml.split("<row").skip(1).map(|r| format!("<row{r}")).find(|r| r.starts_with("<row r=\"1\"")).unwrap();
     assert!(!row1.split('>').next().unwrap().contains("ht="), "merged row 1 must be saved without ht, got {row1}");
     assert!(xml.contains("<mergeCell ref=\"A1:E1\"/>"), "the merge itself is saved");
+}
+
+/// A title merged over the columns of its row keeps the row as high as its letters, as in Excel; one
+/// merged over several rows counts for none of them.
+#[test]
+fn a_row_is_as_high_as_the_letters_of_a_title_merged_in_it() {
+    let mut s = s();
+    let height = |s: &Session, row| s.doc().unwrap().wb.active().unwrap().row_height(row);
+    let default = height(&s, 0);
+    for (cell, range) in [("A1", "A1:E1"), ("A3", "A3:E4")] {
+        s.execute("home.mergeCells", json!({"range": range})).unwrap();
+        s.execute("cell.set", json!({"cell": cell, "input": "A title"})).unwrap();
+        s.execute("home.formatCells", json!({"range": cell, "style": {"font": {"size": 18}}})).unwrap();
+    }
+    assert!(height(&s, 0) > default * 1.4, "{}", height(&s, 0));
+    assert_eq!((height(&s, 2), height(&s, 3)), (default, default));
+    // It is one line of letters, folded or not.
+    let one_line = height(&s, 0);
+    s.execute("cell.set", json!({"cell": "A1", "input": "A title that goes on and on until it would take more than a line of its columns"})).unwrap();
+    s.execute("home.wrapText", json!({"range": "A1:E1", "on": true})).unwrap();
+    assert_eq!(height(&s, 0), one_line);
 }
 
 #[test]
@@ -8801,6 +8824,7 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
             categories: Some("Graph!$A$4:$B$7".into()),
             values: "Graph!$C$4:$C$7".into(),
             innermost_categories: true,
+            unmarked: false,
             ..Series::default()
         }],
         legend: LegendPos::Bottom,
@@ -8824,7 +8848,6 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         let s = &ch.series[0];
         assert_eq!((s.name.as_deref(), s.categories.as_deref(), s.innermost_categories), (Some("Graph!$C$3"), Some("Graph!$A$4:$B$7"), true));
         assert_eq!(gridcraft_chart::resolve(&wb, 0, ch).categories, labels);
-            unmarked: false,
     }
 }
 

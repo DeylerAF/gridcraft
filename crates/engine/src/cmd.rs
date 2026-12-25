@@ -941,10 +941,14 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
             return;
         }
         let at = CellRef::new(row, c);
-        // Merged cells never auto-fit their rows, like Excel (column autofit skips them too).
-        if row_merges.iter().any(|m| m.contains(at)) {
+        // As in Excel a merged area of several rows does not count for any of them, and one in a
+        // single row counts as one line of its letters, which it neither folds nor turns (column
+        // autofit skips merged cells too).
+        let merge = row_merges.iter().find(|m| m.contains(at));
+        if merge.is_some_and(|m| m.height() > 1) {
             continue;
         }
+        let folds = merge.is_none();
         let st = wb.styles.get(cell.style);
         // A text with formats of its parts is as tall as its largest letters.
         let runs = cell.rich.as_ref().and_then(|_| crate::display::rich_runs(wb, sh, at, None));
@@ -954,7 +958,7 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
         let line = (size * 1.8).round().max(gridcraft_model::DEFAULT_ROW_HEIGHT * size / gridcraft_model::DEFAULT_FONT_SIZE);
         let mut lines = 1.0f32;
         // A turned text needs a row as high as the box around it. Its lines end where they are told to and nowhere else.
-        if st.align.rotation != 0 && (!cell.value.is_empty() || cell.formula.is_some()) {
+        if folds && st.align.rotation != 0 && (!cell.value.is_empty() || cell.formula.is_some()) {
             let text = crate::display::cell_text(wb, sh, at);
             let parts: Vec<&str> = if st.align.wraps() { text.lines().collect() } else { vec![&text] };
             let approx = |piece: &str, font: &gridcraft_model::Font| crate::cmd::format::approx_text_width(piece, font.size, font.bold);
@@ -962,19 +966,20 @@ pub(crate) fn fit_row_height(wb: &mut Workbook, si: usize, row: u32, sweep: &mut
                 Some(runs) => rich_width::width(runs, rich_width::offset(&text, part), part, approx),
                 None => approx(part, &st.font),
             };
-            let line = size * 96.0 / 72.0 * 1.22;
-            let (sin, cos) = f32::from(st.align.rotation).to_radians().sin_cos();
             let box_height = if st.align.rotation == 255 {
+                // Each of the letters that stand one below another takes a row's line.
                 parts.iter().map(|part| part.chars().count()).max().unwrap_or(0) as f32 * line
             } else {
-                parts.iter().map(long).fold(0.0, f32::max) * sin.abs() + parts.len() as f32 * line * cos.abs()
+                let line = size * 96.0 / 72.0 * 1.22;
+                let (sin, cos) = f32::from(st.align.rotation).to_radians().sin_cos();
+                parts.iter().map(long).fold(0.0, f32::max) * sin.abs() + parts.len() as f32 * line * cos.abs() + 5.0
             };
-            need = need.max((box_height + 5.0).ceil().min(546.0));
+            need = need.max(box_height.ceil().min(546.0));
             continue;
         }
         if !cell.value.is_empty() || cell.formula.is_some() {
             // Each explicit line break starts a new line, and the column width can fold it further.
-            if st.align.wraps() && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
+            if folds && st.align.wraps() && crate::display::cell_can_wrap(wb, sh, at, &cell.value) {
                 let text = crate::display::cell_text(wb, sh, at);
                 let w = (sh.col_width(c).max(1.0) - 6.0).max(1.0);
                 let approx = |w: &str, font: &gridcraft_model::Font| crate::cmd::format::approx_text_width(w, font.size, font.bold);
