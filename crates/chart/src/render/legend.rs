@@ -4,8 +4,9 @@ use super::frame::Bx;
 use super::trend::supports_trendline;
 use super::{
     Chart, ChartData, ChartKind, Ctx, DOWN, HAIRLINE, HAlign, MARKER, MAX_SERIES, MAX_TRENDLINES, PT, Prim, Rgba, SeriesData, Sizes, TEXT, Theme, UP,
-    VAlign, auto_name, points_per_series, series_color,
+    VAlign, points_per_series, series_color,
 };
+use crate::words::words;
 use gridcraft_core::Region;
 use gridcraft_core::region::EN_US;
 use gridcraft_model::LegendPos;
@@ -68,15 +69,15 @@ pub struct ChartLabels<'a> {
 }
 
 impl ChartLabels<'_> {
-    /// English words, with the numbers of `region`.
+    /// The words and the numbers of a region.
     pub fn of(region: &'static Region) -> Self {
-        Self { region, ..Self::default() }
+        Self { cumulative: words(region).cumulative, region }
     }
 }
 
 impl Default for ChartLabels<'_> {
     fn default() -> Self {
-        Self { cumulative: "Cumulative %", region: &EN_US }
+        Self::of(&EN_US)
     }
 }
 
@@ -117,7 +118,8 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
                 return vec![];
             }
             let total = data.series.first().map(|s| s.color).unwrap_or(TEXT);
-            vec![("Increase".into(), UP, Swatch::Box), ("Decrease".into(), DOWN, Swatch::Box), ("Total".into(), total, Swatch::Box)]
+            let [up, down, sum] = words(labels.region).steps;
+            vec![(up.into(), UP, Swatch::Box), (down.into(), DOWN, Swatch::Box), (sum.into(), total, Swatch::Box)]
         }
         _ => {
             let series = data.series.iter().take(MAX_SERIES);
@@ -125,11 +127,11 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
             if names_last_first(chart) {
                 out.reverse();
             }
-            // Trendlines follow the series, named "Linear (Sales)" unless given a name.
+            // Trendlines follow the series, named by their kind unless given a name.
             for s in series.filter(|s| supports_trendline(s.kind)) {
                 for t in s.trendlines.iter().take(MAX_TRENDLINES) {
                     let swatch = Swatch::Trend { dotted: t.spec.dash != Some(LineDash::Solid) };
-                    out.push((t.spec.name.clone().unwrap_or_else(|| auto_name(t.spec.kind, &s.name)), t.color, swatch));
+                    out.push((t.spec.name.clone().unwrap_or_else(|| words(labels.region).trend(t.spec.kind, &s.name)), t.color, swatch));
                 }
             }
             out

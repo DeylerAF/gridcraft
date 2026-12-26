@@ -17,6 +17,7 @@ mod render;
 mod resolve;
 mod sparkline;
 mod trend;
+mod words;
 
 #[cfg(test)]
 mod tests;

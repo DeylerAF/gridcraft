@@ -1,5 +1,6 @@
 //! The axes of a chart: where each one and its labels are, the lines of the grid, and the plot that they leave.
 
+use crate::words::words;
 use gridcraft_core::Region;
 use gridcraft_model::{AxisCrosses, AxisLabels, AxisMarks, AxisUnit, ChartAxis};
 
@@ -159,25 +160,6 @@ fn on_scale(crosses: AxisCrosses, scale: &Scale) -> f32 {
 
 // ---------------------------------------------------------------- the unit
 
-/// What the units with a name are called, by the language of the region that the numbers of a chart are written in: hundreds,
-/// thousands, millions, and thousands and millions of millions.
-const UNIT_NAMES: [(&str, [&str; 5]); 14] = [
-    ("en", ["Hundreds", "Thousands", "Millions", "Billions", "Trillions"]),
-    ("es", ["Cientos", "Miles", "Millones", "Miles de millones", "Billones"]),
-    ("de", ["Hunderte", "Tausende", "Millionen", "Milliarden", "Billionen"]),
-    ("fr", ["Centaines", "Milliers", "Millions", "Milliards", "Billions"]),
-    ("it", ["Centinaia", "Migliaia", "Milioni", "Miliardi", "Bilioni"]),
-    ("nl", ["Honderden", "Duizenden", "Miljoenen", "Miljarden", "Biljoenen"]),
-    ("pt-PT", ["Centenas", "Milhares", "Milhões", "Mil milhões", "Biliões"]),
-    ("pt", ["Centenas", "Milhares", "Milhões", "Bilhões", "Trilhões"]),
-    ("ru", ["Сотни", "Тысячи", "Миллионы", "Миллиарды", "Триллионы"]),
-    ("cs", ["Stovky", "Tisíce", "Miliony", "Miliardy", "Biliony"]),
-    ("ja", ["百", "千", "百万", "十億", "兆"]),
-    ("ko", ["백", "천", "백만", "십억", "조"]),
-    ("zh-TW", ["百", "千", "百萬", "十億", "兆"]),
-    ("zh", ["百", "千", "百万", "十亿", "兆"]),
-];
-
 /// What a chart writes beside an axis whose numbers are so many times as big as its labels say.
 fn unit_text(unit: Option<&AxisUnit>, region: &Region) -> Option<String> {
     let unit = unit?;
@@ -193,8 +175,7 @@ fn unit_text(unit: Option<&AxisUnit>, region: &Region) -> Option<String> {
         Some("trillions") => 4,
         _ => return Some(format!("x {}", gridcraft_core::number_to_text(unit.factor))),
     };
-    let names = UNIT_NAMES.iter().find(|(language, _)| region.tag.starts_with(language)).or(UNIT_NAMES.first());
-    names.map(|(_, names)| names[place].to_string())
+    Some(words(region).units[place].to_string())
 }
 
 // ---------------------------------------------------------------- the frame

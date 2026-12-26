@@ -8,7 +8,7 @@ use gridcraft_model::{AxisText, Chart, ChartKind, ChartText, LineDash, QuartileM
 
 use crate::axis::{Extent, Fmt, Scale, clean, regional};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
-use crate::trend::{auto_name, fit_trendline, moving_average};
+use crate::trend::{fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, NO_FILL, Prim, Rgba, SeriesData, VAlign};
 
 mod axes;

@@ -1580,8 +1580,6 @@ fn moving_average_and_labels() {
     assert_eq!(crate::trend::num_text(0.000012345), "1.2345E-05");
     assert_eq!(crate::trend::num_text(-0.00001), "-1E-05");
     assert_eq!(crate::trend::num_text(1234.56789), "1234.5679");
-    assert_eq!(crate::trend::auto_name(TrendlineKind::MovingAverage(3), "Sales"), "3 per. Mov. Avg. (Sales)");
-    assert_eq!(crate::trend::auto_name(TrendlineKind::Exponential, "Sales"), "Expon. (Sales)");
 }
 
 fn lines_of(prims: &[Prim], color: Rgba) -> Vec<&Vec<[f32; 2]>> {
