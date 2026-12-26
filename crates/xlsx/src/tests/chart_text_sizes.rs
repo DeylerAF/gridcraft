@@ -130,3 +130,16 @@ fn a_chartex_chart_keeps_the_sizes_of_its_title_and_labels() {
     let plain = crate::chartex::read_chartex(&parse(xml.as_bytes()).expect("well-formed chartex part")).expect("a chartex chart");
     assert_eq!(plain.text.data_labels, None);
 }
+
+#[test]
+fn a_chartex_chart_keeps_the_sizes_of_its_axes_and_legend() {
+    let mut ch = read(&line_chart(&props("1600"), ""));
+    ch.kind = gridcraft_model::ChartKind::Waterfall;
+    ch.text = ChartText { labels: Some(13.0), legend: Some(14.0), ..ChartText::default() };
+    let mut names = Vec::new();
+    let xml = crate::chartex::write_chartex(&Workbook::default(), 0, &ch, &mut names);
+    let back = crate::chartex::read_chartex(&parse(xml.as_bytes()).expect("well-formed chartex part")).expect("a chartex chart");
+    assert_eq!(back.text.labels, Some(13.0), "the axes' labels are written and read again");
+    assert_eq!(back.text.legend, Some(14.0), "the legend is written and read again");
+}
+

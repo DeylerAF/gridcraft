@@ -471,6 +471,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         ChartKind::Funnel => Some("0.06"),
         _ => None,
     };
+    // The letters of the axes are written only when the model gives them a size, so a chart that
+    // says none keeps its axes as they were.
+    let labels = if ch.text.labels_pt().is_some() { crate::chart::chartex_letters(letters.labels) } else { String::new() };
     let title = |t: Option<&str>| {
         t.filter(|t| !t.is_empty())
             .map(|t| {
@@ -484,11 +487,16 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     };
     if let Some(gap) = gap {
         let _ =
-            write!(s, "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/></cx:axis>", esc_attr(gap), title(ch.x_title.as_deref()));
+            write!(
+                s,
+                "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/>{labels}</cx:axis>",
+                esc_attr(gap),
+                title(ch.x_title.as_deref())
+            );
         if ch.kind != ChartKind::Funnel {
             let _ = write!(
                 s,
-                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/></cx:axis>",
+                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/>{labels}</cx:axis>",
                 title(ch.y_title.as_deref()),
                 if ch.gridlines {
                     format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
@@ -499,7 +507,10 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
     }
     if pareto {
-        s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
+        let _ = write!(
+            s,
+            "<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/>{labels}</cx:axis>"
+        );
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
@@ -510,7 +521,16 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\"/>");
+        // The legend's letters are written only when the model gives them a size.
+        if ch.text.legend_pt().is_some() {
+            let _ = write!(
+                s,
+                "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\">{}</cx:legend>",
+                crate::chart::chartex_letters(letters.legend)
+            );
+        } else {
+            let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\"/>");
+        }
     }
     // A white chart area with a light border, like other charts.
     let _ = write!(
