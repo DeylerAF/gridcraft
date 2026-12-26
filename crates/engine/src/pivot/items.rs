@@ -24,13 +24,6 @@ pub(super) struct Item {
 }
 
 impl Item {
-    /// The item, a text with its place in the lists.
-    fn placed(mut self, wb: &Workbook) -> Item {
-        if self.class == TEXT {
-            self.num = list_place(wb, &self.text);
-        }
-        self
-    }
     /// The value shown: the custom name, else the item's value.
     pub(super) fn shown_value(&self) -> Value {
         self.caption.as_deref().map(Value::text).unwrap_or_else(|| self.value.clone())
@@ -74,22 +67,67 @@ pub(super) struct FieldItems {
 /// The sort class of text.
 const TEXT: u8 = 1;
 
-/// Where `text`, in lowercase, stands in the lists that items are put in order by, as in Excel:
-/// the days and the months, in English and in the language of the workbook's region, and the
-/// workbook's own lists. A text of none of them comes after those that are in one.
-fn list_place(wb: &Workbook, text: &str) -> f64 {
-    let known = [&gridcraft_core::region::EN_US, wb.region].map(|r| [&r.weekdays_abbr[..], &r.weekdays, &r.months_abbr, &r.months]);
-    let same = |entry: &str| entry.trim_end_matches('.').to_lowercase() == text.trim();
-    let known = known.iter().flatten().map(|list| list.iter().position(|entry| same(entry)));
-    let own = wb.custom_lists.iter().map(|list| list.iter().position(|entry| same(entry)));
-    let mut lists = known.chain(own).enumerate();
-    lists.find_map(|(list, place)| Some(list as f64 * 1e6 + place? as f64)).unwrap_or(f64::INFINITY)
+/// The text of an item as the lists compare it: without spaces around it and without a final full stop, as the
+/// abbreviations of the lists are written ("janv." is "janv").
+fn list_key(text: &str) -> &str {
+    text.trim().trim_end_matches('.')
+}
+
+/// The lists that items are put in order by, as in Excel, each with the place of its entries: the days and the months,
+/// in English and in the language of the workbook's region, then the workbook's own lists. The entries are compared
+/// with the texts of the items by [`list_key`].
+fn order_lists(wb: &Workbook) -> Vec<HashMap<String, usize>> {
+    fn places<S: AsRef<str>>(list: impl IntoIterator<Item = S>) -> HashMap<String, usize> {
+        let mut places = HashMap::new();
+        for (place, entry) in list.into_iter().enumerate() {
+            places.entry(entry.as_ref().trim_end_matches('.').to_lowercase()).or_insert(place);
+        }
+        places
+    }
+    let known = [&gridcraft_core::region::EN_US, wb.region]
+        .into_iter()
+        .flat_map(|r| [places(r.weekdays_abbr), places(r.weekdays), places(r.months_abbr), places(r.months)]);
+    known.chain(wb.custom_lists.iter().map(places)).collect()
+}
+
+/// Puts the texts of one field in their lists. Each text goes to the list that holds most of the field's different
+/// texts among those that hold it, the first of them on a tie, so "May" is a month of the full names when the field
+/// has the full names. A text that no list holds stays after them, as before. The places are only known when all
+/// the items of the field are known, so this runs once they are.
+fn place_texts(wb: &Workbook, items: &mut [Item]) {
+    let lists = order_lists(wb);
+    let distinct: HashSet<String> = items.iter().filter(|it| it.class == TEXT).map(|it| list_key(&it.text).to_string()).collect();
+    let held: Vec<(String, Vec<(usize, usize)>)> = distinct
+        .into_iter()
+        .map(|text| {
+            let holds = lists.iter().enumerate().filter_map(|(list, places)| places.get(&text).map(|&place| (list, place))).collect();
+            (text, holds)
+        })
+        .collect();
+    let mut count = vec![0usize; lists.len()];
+    for (_, holds) in &held {
+        for &(list, _) in holds {
+            count[list] += 1;
+        }
+    }
+    let places: HashMap<String, f64> = held
+        .into_iter()
+        .filter_map(|(text, holds)| {
+            // `holds` is in the order of the lists, so a list that ties the best one so far does not replace it.
+            let (list, place) = holds.into_iter().reduce(|best, cur| if count[cur.0] > count[best.0] { cur } else { best })?;
+            Some((text, list as f64 * 1e6 + place as f64))
+        })
+        .collect();
+    for it in items.iter_mut().filter(|it| it.class == TEXT) {
+        it.num = places.get(list_key(&it.text)).copied().unwrap_or(f64::INFINITY);
+    }
 }
 
 /// Labels, each with the value it shows, in the order the items of a field are in.
 pub(crate) fn in_item_order(wb: &Workbook, labels: Vec<(Value, String)>) -> Vec<String> {
-    let item = |v: &Value| make_item(wb, v, PivotDateGroup::None, "General", false, 0).1.placed(wb);
-    let mut items: Vec<(Item, String)> = labels.into_iter().map(|(v, label)| (item(&v), label)).collect();
+    let mut items: Vec<Item> = labels.iter().map(|(v, _)| make_item(wb, v, PivotDateGroup::None, "General", false, 0).1).collect();
+    place_texts(wb, &mut items);
+    let mut items: Vec<(Item, String)> = items.into_iter().zip(labels.into_iter().map(|(_, label)| label)).collect();
     items.sort_by(|(a, _), (b, _)| cmp_items(a, b));
     items.into_iter().map(|(_, label)| label).collect()
 }
@@ -153,9 +191,13 @@ impl FieldItems {
             return *i;
         }
         let i = self.items.len() as u32;
-        self.items.push(item.placed(wb));
+        self.items.push(item);
         self.index.insert(key, i);
         i
+    }
+    /// Places the texts of the field, once all its items are known (see [`place_texts`]).
+    pub(super) fn place(&mut self, wb: &Workbook) {
+        place_texts(wb, &mut self.items);
     }
     pub(super) fn get(&self, i: u32) -> Option<&Item> {
         self.items.get(i as usize)
@@ -212,6 +254,7 @@ pub fn distinct_labels(wb: &Workbook, src: &Source, col: usize, group: PivotDate
             break;
         }
     }
+    fi.place(wb);
     let mut items = fi.items;
     items.sort_by(cmp_items);
     items.into_iter().take(limit).map(|i| i.label).collect()

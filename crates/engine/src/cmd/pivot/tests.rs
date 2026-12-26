@@ -2483,3 +2483,72 @@ fn an_ods_pivot_with_a_field_the_source_lacks_refreshes_without_it() {
     let out = s.execute("pivot.refresh", json!({"pivot": "By Product"})).unwrap();
     assert_eq!(out["records"], json!(12));
 }
+
+/// The row items of a PivotTable on a column of the given texts, in the order the report shows them (ascending).
+fn text_items_in_report_order(inputs: &[&str], region: Option<&str>) -> Vec<String> {
+    let mut s = Session::new();
+    s.new_workbook();
+    if let Some(tag) = region {
+        std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb).region = gridcraft_core::region::find(tag).unwrap();
+    }
+    s.execute("cell.set", json!({"cell": "A1", "input": "K"})).unwrap();
+    s.execute("cell.set", json!({"cell": "B1", "input": "V"})).unwrap();
+    for (i, input) in inputs.iter().enumerate() {
+        s.execute("cell.set", json!({"cell": format!("A{}", i + 2), "input": input})).unwrap();
+        s.execute("cell.set", json!({"cell": format!("B{}", i + 2), "input": "1"})).unwrap();
+    }
+    s.execute("selection.set", json!({"range": "A1"})).unwrap();
+    s.execute("insert.pivotTable", json!({"rows": ["K"], "values": ["V"]})).unwrap();
+    edit_pt(&mut s, |p| p.rows[0].sort = PivotSort::Asc);
+    let wb = &s.doc().unwrap().wb;
+    let si = wb.active_sheet();
+    let out = crate::pivot::compute(wb, wb.sheet(si).unwrap().pivots.last().unwrap(), si).unwrap();
+    out.grid.iter().skip(1).filter_map(|r| r.first().map(|c| c.value.display())).filter(|l| l != "Grand Total").collect()
+}
+
+/// Months and days written in full, in any order, come out in calendar order: "May" is a month of the full names
+/// there, because the field holds the full names, and not an abbreviation.
+#[test]
+fn full_month_and_day_names_are_in_calendar_order() {
+    let months = ["May", "March", "January", "December", "July", "February", "April", "June", "August", "October", "September", "November"];
+    assert_eq!(
+        text_items_in_report_order(&months, None),
+        ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    );
+    let days = ["Friday", "Monday", "Sunday", "Wednesday", "Thursday", "Tuesday", "Saturday"];
+    assert_eq!(text_items_in_report_order(&days, None), ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]);
+}
+
+/// The same with the abbreviations, and with days in short form.
+#[test]
+fn short_month_and_day_names_are_in_calendar_order() {
+    let months = ["May", "Mar", "Jan", "Dec", "Jul", "Feb", "Apr", "Jun", "Aug", "Oct", "Sep", "Nov"];
+    assert_eq!(text_items_in_report_order(&months, None), ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]);
+    let days = ["Fri", "Mon", "Sun", "Wed", "Thu", "Tue", "Sat"];
+    assert_eq!(text_items_in_report_order(&days, None), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+}
+
+/// A field whose only month is "May" keeps it, and a text that no list holds comes after the ones that are in one.
+#[test]
+fn a_lone_may_and_a_text_no_list_holds() {
+    assert_eq!(text_items_in_report_order(&["May"], None), ["May"]);
+    assert_eq!(text_items_in_report_order(&["Zeta", "May", "Alpha"], None), ["May", "Alpha", "Zeta"]);
+}
+
+/// French months: "mars", "mai", "juin" and "août" are both short and full names. The field decides: the full names
+/// of a field of full names, the abbreviations of a field of abbreviations.
+#[test]
+fn french_months_that_are_short_and_full_names_follow_the_field() {
+    let full = ["juin", "mars", "janvier", "août", "décembre", "mai"];
+    assert_eq!(text_items_in_report_order(&full, Some("fr-FR")), ["janvier", "mars", "mai", "juin", "août", "décembre"]);
+    let short = ["mars", "janv.", "août", "déc.", "mai", "juin"];
+    assert_eq!(text_items_in_report_order(&short, Some("fr-FR")), ["janv.", "mars", "mai", "juin", "août", "déc."]);
+}
+
+/// The slicer's tiles follow the same order: `in_item_order` places a field's texts as a report does.
+#[test]
+fn slicer_tiles_put_full_month_names_in_calendar_order() {
+    let wb = gridcraft_model::Workbook::new();
+    let labels = ["May", "January", "April"].map(|t| (Value::text(t), t.to_string())).to_vec();
+    assert_eq!(crate::pivot::in_item_order(&wb, labels), ["January", "April", "May"]);
+}

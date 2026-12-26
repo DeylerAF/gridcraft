@@ -192,6 +192,9 @@ fn aggregate_source(input: AggregateInput<'_>, probe: &mut Option<&mut Probe>) -
     for (ri, record) in input.src.rows.iter().enumerate() {
         aggregate_record(&input, &mut data, probe, ri, record)?;
     }
+    for items in data.row_items.iter_mut().chain(data.col_items.iter_mut()) {
+        items.place(input.wb);
+    }
     Ok(data)
 }
 
