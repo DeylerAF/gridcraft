@@ -348,6 +348,7 @@ fn read(root: &El, map: &SheetMap, theme: &Theme) -> Option<(Chart, Option<Strin
         by_rows: false,
         pivot: None,
         plotted,
+        text: Default::default(),
     };
     out.set_drawn_kinds(&drawn, empty);
     Some((out, chart.attr("loext:data-pilot-source").filter(|name| !name.is_empty()).map(str::to_string)))

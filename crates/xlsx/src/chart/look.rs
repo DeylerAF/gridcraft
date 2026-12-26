@@ -24,7 +24,7 @@ pub(super) const STOCK: Grey = Grey(75_000, 25_000);
 /// The letters of the title, of the titles of the axes and of everything else, in hundredths of a point.
 pub(super) const TITLE: u32 = 1400;
 pub(super) const AXIS_TITLE: u32 = 1000;
-const LETTERS: u32 = 900;
+pub(super) const LETTERS: u32 = 900;
 
 /// Three quarters of a point, in EMU.
 const THIN: u32 = 9525;
@@ -58,29 +58,36 @@ fn body_of(look: &str) -> String {
     format!("<a:bodyPr/><a:lstStyle/><a:p><a:pPr>{look}</a:pPr><a:endParaRPr lang=\"en-US\"/></a:p>")
 }
 
-/// The letters of a chart of the kinds of 2016, but those of its titles.
-pub(crate) fn chartex_letters() -> String {
-    format!("<cx:txPr>{}</cx:txPr>", body_of(&letters("defRPr", LETTERS, TEXT)))
+/// The letters of a chart of the kinds of 2016 that says nothing about its own, of `size`.
+pub(crate) fn chartex_letters(size: u32) -> String {
+    format!("<cx:txPr>{}</cx:txPr>", body_of(&letters("defRPr", size, TEXT)))
 }
 
-/// The letters of its title, or of the title of an axis.
-pub(crate) fn chartex_title(axis: bool) -> String {
-    format!("<cx:txPr>{}</cx:txPr>", body_of(&letters("defRPr", if axis { AXIS_TITLE } else { TITLE }, TEXT)))
+/// The letters of its title, or of the title of an axis, of `size`.
+pub(crate) fn chartex_title(size: u32) -> String {
+    format!("<cx:txPr>{}</cx:txPr>", body_of(&letters("defRPr", size, TEXT)))
 }
 
-/// The letters of labels in the colour `fill` paints with.
-pub(crate) fn chartex_text(fill: &str) -> String {
-    format!("<cx:txPr>{}</cx:txPr>", body_of(&format!("<a:defRPr sz=\"{LETTERS}\" b=\"0\">{fill}</a:defRPr>")))
+/// The letters of labels of `size` in the colour `fill` paints with.
+pub(crate) fn chartex_text(fill: &str, size: u32) -> String {
+    format!("<cx:txPr>{}</cx:txPr>", body_of(&format!("<a:defRPr sz=\"{size}\" b=\"0\">{fill}</a:defRPr>")))
 }
 
-/// The letters of an axis, of the legend, of a data table and of whatever says nothing else.
-pub(super) fn text() -> String {
-    text_of(LETTERS, TEXT)
+/// The letters of an axis, of the legend, of a data table and of whatever says nothing else, in
+/// hundredths of a point of `size`.
+pub(super) fn text(size: u32) -> String {
+    text_of(size, TEXT)
 }
 
-/// The letters of a title that is the name of the only series.
-pub(super) fn automatic_title() -> String {
-    text_of(TITLE, TEXT)
+/// The letters of a title that is the name of the only series, of `size`.
+pub(super) fn automatic_title(size: u32) -> String {
+    text_of(size, TEXT)
+}
+
+/// `pt` (a size the model gives, in points) in hundredths of a point, else `default` (the size this
+/// writer always used).
+pub(super) fn hundredths(pt: Option<f32>, default: u32) -> u32 {
+    pt.map_or(default, |pt| (pt * 100.0).round() as u32)
 }
 
 /// A shape without a fill, with a thin line.
@@ -93,9 +100,9 @@ pub(super) fn line_as_wide(grey: Grey, width: u32) -> String {
     format!("<c:spPr><a:noFill/><a:ln w=\"{width}\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\">{}<a:round/></a:ln></c:spPr>", grey.fill())
 }
 
-/// The chart itself: white, with a light border, and the letters of what says nothing about its own.
-pub(super) fn chart_space() -> String {
-    format!("<c:spPr>{EDGE}<a:ln w=\"12700\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\">{}<a:round/></a:ln></c:spPr>{}", GRID.fill(), text())
+/// The chart itself: white, with a light border, and the letters of what says nothing about its own, of `size`.
+pub(super) fn chart_space(size: u32) -> String {
+    format!("<c:spPr>{EDGE}<a:ln w=\"12700\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\">{}<a:round/></a:ln></c:spPr>{}", GRID.fill(), text(size))
 }
 
 /// How wide a line of the chart is drawn, in EMU.
@@ -119,7 +126,7 @@ pub(super) fn edge(wide: bool) -> String {
 }
 
 /// The look and the place of the labels of group `g`, before what they show. A group that has one place for them says none.
-pub(super) fn labels(g: G) -> String {
+pub(super) fn labels(g: G, size: u32) -> String {
     let place = match g {
         G::Bar { grouping: "clustered", .. } => "outEnd",
         G::Bar { .. } => "ctr",
@@ -128,7 +135,7 @@ pub(super) fn labels(g: G) -> String {
         _ => "",
     };
     let place = if place.is_empty() { String::new() } else { format!("<c:dLblPos val=\"{place}\"/>") };
-    format!("{PLAIN}{}{place}", text_of(LETTERS, LABEL))
+    format!("{PLAIN}{}{place}", text_of(size, LABEL))
 }
 
 /// The dash of a day's closing price.

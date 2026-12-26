@@ -11,6 +11,7 @@ mod data_table;
 mod long_series;
 mod points;
 mod shown;
+mod text_sizes;
 
 const ALL_KINDS: [ChartKind; 29] = [
     ChartKind::ColumnClustered,
@@ -64,6 +65,7 @@ fn chart(kind: ChartKind) -> Chart {
         by_rows: false,
         pivot: None,
         plotted: Default::default(),
+        text: Default::default(),
     }
 }
 

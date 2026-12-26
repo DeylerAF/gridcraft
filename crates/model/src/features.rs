@@ -761,6 +761,75 @@ impl Default for ChartDataTable {
     }
 }
 
+/// The sizes of a chart's letters that its file says, in points. A part that says none takes the
+/// size of the whole chart (`chart`, the text properties of the chart space) and the title 1.2 times
+/// it, as PowerPoint and Excel do; where neither says one, the drawing keeps its own sizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartText {
+    /// The whole chart's letters: every part that says no size takes it.
+    pub chart: Option<f32>,
+    /// The chart's title.
+    pub title: Option<f32>,
+    /// The titles of the horizontal and the vertical axis.
+    pub axis_titles: Option<f32>,
+    /// The labels of the axes.
+    pub labels: Option<f32>,
+    /// The legend.
+    pub legend: Option<f32>,
+    /// The labels of the points.
+    pub data_labels: Option<f32>,
+    /// The data table under the chart.
+    pub data_table: Option<f32>,
+}
+
+impl ChartText {
+    /// Largest size a file may give a letter, in points (what Excel's own dialog allows).
+    pub const MAX_PT: f32 = 400.0;
+    /// Smallest size a file may give a letter, in points.
+    pub const MIN_PT: f32 = 1.0;
+
+    /// `size` when it is a usable size in points, else none: a hostile file gives no size, not a broken one.
+    pub fn clean(size: Option<f32>) -> Option<f32> {
+        size.filter(|s| s.is_finite() && (Self::MIN_PT..=Self::MAX_PT).contains(s))
+    }
+
+    /// The part's own size, else the whole chart's.
+    fn part(own: Option<f32>, chart: Option<f32>) -> Option<f32> {
+        Self::clean(own).or_else(|| Self::clean(chart))
+    }
+
+    /// The whole chart's size, when the file gives one.
+    pub fn chart_pt(&self) -> Option<f32> {
+        Self::clean(self.chart)
+    }
+
+    /// The title's size: its own, else 1.2 times the whole chart's.
+    pub fn title_pt(&self) -> Option<f32> {
+        Self::clean(self.title).or_else(|| Self::clean(self.chart).map(|c| (c * 1.2).min(Self::MAX_PT)))
+    }
+
+    pub fn axis_titles_pt(&self) -> Option<f32> {
+        Self::part(self.axis_titles, self.chart)
+    }
+
+    pub fn labels_pt(&self) -> Option<f32> {
+        Self::part(self.labels, self.chart)
+    }
+
+    pub fn legend_pt(&self) -> Option<f32> {
+        Self::part(self.legend, self.chart)
+    }
+
+    pub fn data_labels_pt(&self) -> Option<f32> {
+        Self::part(self.data_labels, self.chart)
+    }
+
+    pub fn data_table_pt(&self) -> Option<f32> {
+        Self::part(self.data_table, self.chart)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chart {
     pub id: u32,
@@ -793,6 +862,9 @@ pub struct Chart {
     /// Which cells of its data are plotted.
     #[serde(default)]
     pub plotted: Plotted,
+    /// The sizes of its letters that the file says (none for a chart made here until it is changed).
+    #[serde(default)]
+    pub text: ChartText,
 }
 
 /// Which cells of a chart's data are plotted, besides the ones with a number.
@@ -2065,6 +2137,7 @@ mod series_kind_tests {
             by_rows: false,
             pivot: None,
             plotted: Default::default(),
+            text: Default::default(),
         }
     }
 
@@ -2241,12 +2314,47 @@ mod tests {
             by_rows: false,
             pivot: None,
             plotted: Default::default(),
+            text: Default::default(),
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");
         json.as_object_mut().expect("chart object").remove("hole_size");
         let legacy: Chart = serde_json::from_value(json).expect("deserialize legacy chart");
         assert_eq!(legacy.hole_size, 50, "documents saved before hole_size existed keep the old 50% hole");
         assert_eq!(chart.hole_size, 75, "new charts keep Excel's 75% default");
+    }
+
+    #[test]
+    fn chart_text_sizes_are_optional_and_only_usable_sizes_count() {
+        let chart = Chart {
+            id: 1,
+            kind: ChartKind::Line,
+            anchor: Anchor::default(),
+            title: None,
+            series: vec![],
+            legend: LegendPos::Right,
+            data_labels: false,
+            data_table: None,
+            gridlines: false,
+            style: 1,
+            hole_size: 75,
+            first_slice_angle: 0,
+            x_title: None,
+            y_title: None,
+            source: None,
+            by_rows: false,
+            pivot: None,
+            plotted: Default::default(),
+            text: ChartText { chart: Some(18.0), ..ChartText::default() },
+        };
+        let mut json = serde_json::to_value(&chart).expect("serialize chart");
+        json.as_object_mut().expect("chart object").remove("text");
+        let legacy: Chart = serde_json::from_value(json).expect("deserialize a chart saved before the sizes existed");
+        assert_eq!(legacy.text, ChartText::default(), "a document without sizes says none");
+        assert_eq!(chart.text.title_pt().map(|t| (t * 10.0).round()), Some(216.0), "the title is 1.2 times the chart's size");
+        let hostile = ChartText { labels: Some(f32::NAN), legend: Some(0.5), data_labels: Some(1.0e6), ..ChartText::default() };
+        assert_eq!(hostile.labels_pt(), None);
+        assert_eq!(hostile.legend_pt(), None);
+        assert_eq!(hostile.data_labels_pt(), None);
     }
 }
 

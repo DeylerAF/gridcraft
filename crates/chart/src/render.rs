@@ -62,10 +62,46 @@ pub(crate) const MIN_BAR_PX: f32 = 0.25;
 /// capped instead of the chart dropping rings wholesale.
 pub(crate) const MAX_WEDGES: usize = 2_048;
 
+/// The sizes of a chart's letters in pixels: the ones its file says (`Chart::text`), else the
+/// sizes this drawing always had.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Sizes {
+    /// The titles of the axes.
+    pub(crate) axis_title: f32,
+    /// The labels of the axes.
+    pub(crate) label: f32,
+    /// The entries of the legend.
+    pub(crate) legend: f32,
+    /// The labels of the points.
+    pub(crate) data_labels: f32,
+    /// The rows and the columns of a data table.
+    pub(crate) data_table: f32,
+}
+
+impl Sizes {
+    /// What a chart that says no size is drawn with.
+    pub(crate) const DEFAULT: Sizes =
+        Sizes { axis_title: AXIS_TITLE_SIZE, label: LABEL_SIZE, legend: LABEL_SIZE, data_labels: LABEL_SIZE, data_table: LABEL_SIZE };
+
+    /// The sizes of `chart`: each part's own from its file, else the whole chart's, else the default.
+    pub(crate) fn of(chart: &Chart) -> Self {
+        let px = |pt: Option<f32>, default: f32| pt.map_or(default, |pt| pt * PT);
+        let (t, d) = (&chart.text, Sizes::DEFAULT);
+        Sizes {
+            axis_title: px(t.axis_titles_pt(), d.axis_title),
+            label: px(t.labels_pt(), d.label),
+            legend: px(t.legend_pt(), d.legend),
+            data_labels: px(t.data_labels_pt(), d.data_labels),
+            data_table: px(t.data_table_pt(), d.data_table),
+        }
+    }
+}
+
 struct Ctx<'a> {
     out: Vec<Prim>,
     m: &'a dyn Measure,
     region: &'static Region,
+    sz: Sizes,
 }
 
 #[cfg(test)]
@@ -238,12 +274,13 @@ pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &d
         return vec![];
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, region: labels.region };
+    let mut ctx = Ctx { out: Vec::new(), m, region: labels.region, sz: Sizes::of(chart) };
     ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
     if let Some(t) = chart_title(chart, &data) {
-        let size = TITLE_SIZE.min(h * 0.12).max(4.0);
+        // A size the file gives is kept as it is; the cut to the height is for the default one.
+        let size = chart.text.title_pt().map_or_else(|| TITLE_SIZE.min(h * 0.12).max(4.0), |pt| pt * PT);
         let t = ctx.fit(&t, size, area.w);
         ctx.text(w / 2.0, area.y, &t, size, TEXT, (HAlign::Center, VAlign::Top));
         let used = size * 1.3 + 4.0;

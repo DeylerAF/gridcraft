@@ -80,6 +80,7 @@ pub(super) fn insert_pivot_chart(s: &mut Session, p: &Json) -> Result<Json> {
         by_rows: false,
         pivot: Some(link),
         plotted: Default::default(),
+        text: Default::default(),
     };
     crate::cmd::refuse_locked_objects(s, si)?;
     edit(s, |cx| {

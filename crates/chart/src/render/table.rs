@@ -2,7 +2,7 @@
 
 use super::frame::{Bx, CatAxis, Labels, level_groups};
 use super::legend::{Swatch, cat_label, draw_swatch};
-use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAIRLINE, HAlign, LABEL_SIZE, TEXT, VAlign};
+use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAIRLINE, HAlign, TEXT, VAlign};
 
 pub(super) struct Layout {
     top: f32,
@@ -27,14 +27,14 @@ pub(super) fn reserve(ctx: &mut Ctx, chart: &Chart, data: &ChartData, mut area: 
     }
     let headers = data.category_levels.len() + 1;
     let rows = headers + data.series.len();
-    let row_height = LABEL_SIZE * 1.4 + 4.0;
+    let row_height = ctx.sz.data_table * 1.4 + 4.0;
     let height = row_height * rows as f32;
     let key_width = if chart.data_table.as_ref().is_some_and(|t| t.show_keys) { 22.0 } else { 0.0 };
-    let names = data.series.iter().take(32).map(|s| ctx.tw(&s.name, LABEL_SIZE)).fold(0.0f32, f32::max);
+    let names = data.series.iter().take(32).map(|s| ctx.tw(&s.name, ctx.sz.data_table)).fold(0.0f32, f32::max);
     let stub = (names + key_width + 10.0).clamp(24.0, (area.w * 0.3).max(24.0));
     if columns == 0 || columns > 128 || data.series.len() > 32 || height > area.h * 0.5 || (area.w * 0.6) / (columns as f32) < 18.0 {
-        let message = ctx.fit("Data table needs more space", LABEL_SIZE, area.w);
-        ctx.text(area.cx(), area.bottom(), &message, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+        let message = ctx.fit("Data table needs more space", ctx.sz.data_table, area.w);
+        ctx.text(area.cx(), area.bottom(), &message, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Bottom));
         area.h -= row_height;
         return (area, None);
     }
@@ -54,17 +54,17 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
     for (i, level) in data.category_levels.iter().rev().enumerate() {
         for (first, end) in level_groups(level, layout.columns) {
             let text = level.get(first).map(String::as_str).unwrap_or("");
-            let text = ctx.fit(text, LABEL_SIZE, (end - first) as f32 * cw - 4.0);
+            let text = ctx.fit(text, ctx.sz.data_table, (end - first) as f32 * cw - 4.0);
             let x = plot.x + (first + end) as f32 * cw / 2.0;
-            ctx.text(x, top + (i as f32 + 0.5) * layout.row_height, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Middle));
+            ctx.text(x, top + (i as f32 + 0.5) * layout.row_height, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
         }
     }
     let header_y = top + (layout.headers as f32 - 0.5) * layout.row_height;
     let n = data.categories.len().max(data.series.iter().map(|s| s.values.len()).max().unwrap_or(0));
     for j in 0..layout.columns {
         let text = if j < n { cat_label(data, j) } else { "".into() };
-        let text = ctx.fit(&text, LABEL_SIZE, cw - 4.0);
-        ctx.text(plot.x + (j as f32 + 0.5) * cw, header_y, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Middle));
+        let text = ctx.fit(&text, ctx.sz.data_table, cw - 4.0);
+        ctx.text(plot.x + (j as f32 + 0.5) * cw, header_y, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
     }
     for (i, series) in data.series.iter().enumerate() {
         let y = top + (layout.headers as f32 + i as f32 + 0.5) * layout.row_height;
@@ -77,13 +77,13 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
             };
             draw_swatch(ctx, swatch, x0 + 4.0, y, 7.0, series.color);
         }
-        let name = ctx.fit(&series.name, LABEL_SIZE, plot.x - name_x - 4.0);
-        ctx.text(name_x, y, &name, LABEL_SIZE, TEXT, (HAlign::Left, VAlign::Middle));
+        let name = ctx.fit(&series.name, ctx.sz.data_table, plot.x - name_x - 4.0);
+        ctx.text(name_x, y, &name, ctx.sz.data_table, TEXT, (HAlign::Left, VAlign::Middle));
         let fmt = Fmt::new(&series.number_format, ctx.region);
         for j in 0..layout.columns {
             let value = series.values.get(j).copied().flatten().map(|v| fmt.format(v, None)).unwrap_or_default();
-            let text = ctx.fit(&value, LABEL_SIZE, cw - 4.0);
-            ctx.text(plot.x + (j as f32 + 0.5) * cw, y, &text, LABEL_SIZE, TEXT, (HAlign::Center, VAlign::Middle));
+            let text = ctx.fit(&value, ctx.sz.data_table, cw - 4.0);
+            ctx.text(plot.x + (j as f32 + 0.5) * cw, y, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
         }
     }
     if settings.horizontal_border {

@@ -17,8 +17,10 @@ use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
 
 mod look;
+mod sizes;
 
 pub(crate) use look::{chartex_letters, chartex_text, chartex_title};
+pub(crate) use sizes::props_size;
 
 // ---------------------------------------------------------------- reading
 
@@ -729,6 +731,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         by_rows: false,
         pivot,
         plotted: root.and_then(|r| r.child("chart")).map(plotted).unwrap_or_default(),
+        text: sizes::chart_text(root, plot, x_ax, y_ax),
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
@@ -1244,10 +1247,10 @@ fn trendline_xml(t: &Trendline, own: Option<&str>, idx: usize, wb: &Workbook) ->
     x
 }
 
-fn dlbls(show: bool, g: G) -> String {
+fn dlbls(show: bool, g: G, size: u32) -> String {
     format!(
         "<c:dLbls>{}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
-        if show { look::labels(g) } else { String::new() },
+        if show { look::labels(g, size) } else { String::new() },
         show as u8
     )
 }
@@ -1256,7 +1259,7 @@ fn dlbls(show: bool, g: G) -> String {
 fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
     let sers: String =
         series.iter().map(|(i, s)| series_xml(s, *i, g, ch, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
-    let dl = dlbls(ch.data_labels, g);
+    let dl = dlbls(ch.data_labels, g, Letters::of(ch).data_labels);
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {
@@ -1307,7 +1310,41 @@ fn title_xml(t: &str, size: u32, upright: bool) -> String {
     s
 }
 
+/// The letter sizes of a chart in hundredths of a point: the ones its model says, else the sizes
+/// this writer always used.
+#[derive(Clone, Copy)]
+pub(crate) struct Letters {
+    pub(crate) chart: u32,
+    pub(crate) title: u32,
+    pub(crate) axis_title: u32,
+    pub(crate) labels: u32,
+    pub(crate) legend: u32,
+    pub(crate) data_labels: u32,
+    pub(crate) data_table: u32,
+}
+
+impl Letters {
+    /// The size of letters that say none, in hundredths of a point: the labels of the points of the kinds of 2016.
+    pub(crate) const DEFAULT_LABELS: u32 = look::LETTERS;
+
+    /// The sizes of `ch`'s letters in hundredths of a point; those of the kinds of 2016 are the same.
+    pub(crate) fn of(ch: &Chart) -> Self {
+        let t = &ch.text;
+        Letters {
+            chart: look::hundredths(t.chart_pt(), look::LETTERS),
+            title: look::hundredths(t.title_pt(), look::TITLE),
+            axis_title: look::hundredths(t.axis_titles_pt(), look::AXIS_TITLE),
+            labels: look::hundredths(t.labels_pt(), look::LETTERS),
+            legend: look::hundredths(t.legend_pt(), look::LETTERS),
+            data_labels: look::hundredths(t.data_labels_pt(), look::LETTERS),
+            data_table: look::hundredths(t.data_table_pt(), look::LETTERS),
+        }
+    }
+}
+
 struct Ax<'a> {
+    /// The sizes of the letters of the chart.
+    letters: Letters,
     cat: bool,
     id: u32,
     cross: u32,
@@ -1332,7 +1369,7 @@ fn axis_xml(a: &Ax<'_>) -> String {
         let _ = write!(s, "<c:majorGridlines>{}</c:majorGridlines>", look::line(look::GRID).replace("<a:noFill/><a:ln", "<a:ln"));
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t, look::AXIS_TITLE, matches!(a.pos, "l" | "r")));
+        s.push_str(&title_xml(t, a.letters.axis_title, matches!(a.pos, "l" | "r")));
     }
     let _ = write!(
         s,
@@ -1340,7 +1377,7 @@ fn axis_xml(a: &Ax<'_>) -> String {
         // At the edge of the plot, also where the axis itself crosses it further in, at zero.
         if a.crosses_max { "nextTo" } else { "low" },
         a.line.map_or_else(|| look::PLAIN.to_string(), look::line),
-        look::text(),
+        look::text(a.letters.labels),
         a.cross,
         if a.crosses_max { "max" } else { "autoZero" }
     );
@@ -1372,17 +1409,18 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         let _ = write!(s, "<c:pivotSource><c:name>[{}]{}</c:name><c:fmtId val=\"0\"/></c:pivotSource>", esc(book_name), esc(link));
     }
     s.push_str("<c:chart>");
+    let letters = Letters::of(ch);
     // `None` is the automatic title; an empty title is one that was turned off.
     match &ch.title {
         Some(t) if !t.is_empty() => {
-            s.push_str(&title_xml(t, look::TITLE, false));
+            s.push_str(&title_xml(t, letters.title, false));
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
         Some(_) => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
         None => {
             // The name of a lone series.
             if ch.series.len() == 1 {
-                let _ = write!(s, "<c:title><c:overlay val=\"0\"/>{}</c:title>", look::automatic_title());
+                let _ = write!(s, "<c:title><c:overlay val=\"0\"/>{}</c:title>", look::automatic_title(letters.title));
             }
             s.push_str("<c:autoTitleDeleted val=\"0\"/>");
         }
@@ -1472,6 +1510,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     };
     if primary_axes != Axes::None {
         s.push_str(&axis_xml(&Ax {
+            letters,
             cat,
             id: 1,
             cross: 2,
@@ -1483,6 +1522,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             line: Some(look::AXIS),
         }));
         s.push_str(&axis_xml(&Ax {
+            letters,
             cat: false,
             id: 2,
             cross: 1,
@@ -1506,8 +1546,20 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         Axes::Category => (true, "b", "r"),
     };
     if !cat_pos.is_empty() {
-        s.push_str(&axis_xml(&Ax { cat, id: 3, cross: 4, pos: cat_pos, delete: true, grid: false, title: None, crosses_max: false, line: None }));
         s.push_str(&axis_xml(&Ax {
+            letters,
+            cat,
+            id: 3,
+            cross: 4,
+            pos: cat_pos,
+            delete: true,
+            grid: false,
+            title: None,
+            crosses_max: false,
+            line: None,
+        }));
+        s.push_str(&axis_xml(&Ax {
+            letters,
             cat: false,
             id: 4,
             cross: 3,
@@ -1528,7 +1580,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             u8::from(t.outline),
             u8::from(t.show_keys),
             look::line(look::AXIS),
-            look::text()
+            look::text(letters.data_table)
         );
     }
     s.push_str(look::PLAIN);
@@ -1541,7 +1593,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         LegendPos::Right => Some("r"),
     };
     if let Some(p) = pos {
-        let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/>{}{}</c:legend>", look::PLAIN, look::text());
+        let _ = write!(s, "<c:legend><c:legendPos val=\"{p}\"/><c:overlay val=\"0\"/>{}{}</c:legend>", look::PLAIN, look::text(letters.legend));
     }
     let blanks = match ch.plotted.blanks {
         SparklineEmpty::Gap => "gap",
@@ -1552,7 +1604,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
         s,
         "<c:plotVisOnly val=\"{}\"/><c:dispBlanksAs val=\"{blanks}\"/></c:chart>{}</c:chartSpace>",
         u8::from(!ch.plotted.hidden),
-        look::chart_space()
+        look::chart_space(letters.chart)
     );
     s
 }

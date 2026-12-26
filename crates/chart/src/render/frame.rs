@@ -1,10 +1,7 @@
 use std::borrow::Cow;
 
 use super::legend::cat_label;
-use super::{
-    AXIS, AXIS_TITLE_SIZE, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAIRLINE, HAlign, LABEL_SIZE, NO_FILL, PI, Prim, Rgba, Scale, TEXT, VAlign,
-    WHITE,
-};
+use super::{AXIS, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAIRLINE, HAlign, NO_FILL, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bx {
@@ -50,20 +47,21 @@ pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
 }
 
 pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
-    let lh = AXIS_TITLE_SIZE * 1.4 + 2.0;
+    let size = ctx.sz.axis_title;
+    let lh = size * 1.4 + 2.0;
     if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, AXIS_TITLE_SIZE, area.w);
-        ctx.text(area.cx(), area.bottom(), &t, AXIS_TITLE_SIZE, TEXT, (HAlign::Center, VAlign::Bottom));
+        let t = ctx.fit(t, size, area.w);
+        ctx.text(area.cx(), area.bottom(), &t, size, TEXT, (HAlign::Center, VAlign::Bottom));
         area.h -= lh;
     }
     if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, AXIS_TITLE_SIZE, area.h);
+        let t = ctx.fit(t, size, area.h);
         if !t.is_empty() {
             ctx.out.push(Prim::Text {
                 x: area.x,
                 y: area.cy(),
                 text: t,
-                size: AXIS_TITLE_SIZE,
+                size,
                 color: TEXT,
                 bold: false,
                 align: HAlign::Center,
@@ -150,7 +148,7 @@ impl ValAxis<'_> {
 
 /// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
 pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: bool) -> Bx {
-    let ls = LABEL_SIZE;
+    let ls = ctx.sz.label;
     let lh = ls * 1.4;
     let ylabels = y.labels();
     let stub = match &cat {

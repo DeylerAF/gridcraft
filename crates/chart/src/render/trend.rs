@@ -1,8 +1,8 @@
 use super::frame::{Bx, value_range};
 use super::lines::decimate;
 use super::{
-    ChartKind, Ctx, HAlign, LABEL_SIZE, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, PT, Prim, SeriesData, TEXT, TrendlineKind, VAlign,
-    fit_trendline, moving_average, regional,
+    ChartKind, Ctx, HAlign, LineDash, MAX_LINE_PTS, MAX_POINTS, MAX_TRENDLINES, PT, Prim, SeriesData, TEXT, TrendlineKind, VAlign, fit_trendline,
+    moving_average, regional,
 };
 
 // ---------------------------------------------------------------- trendlines
@@ -159,13 +159,13 @@ pub(super) fn draw_trendlines(
 
 /// Trendline equation / R² labels, stacked in the plot's top-right corner.
 pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
-    let lh = LABEL_SIZE * 1.3;
+    let lh = ctx.sz.label * 1.3;
     for (i, t) in labels.iter().enumerate() {
         let y = plot.y + 4.0 + i as f32 * lh;
         if y + lh > plot.bottom() {
             break;
         }
-        let t = ctx.fit(&regional(t.clone(), ctx.region), LABEL_SIZE, plot.w - 8.0);
-        ctx.text(plot.right() - 4.0, y, &t, LABEL_SIZE, TEXT, (HAlign::Right, VAlign::Top));
+        let t = ctx.fit(&regional(t.clone(), ctx.region), ctx.sz.label, plot.w - 8.0);
+        ctx.text(plot.right() - 4.0, y, &t, ctx.sz.label, TEXT, (HAlign::Right, VAlign::Top));
     }
 }

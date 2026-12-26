@@ -6,8 +6,9 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, LegendPos, QuartileMethod, Series, Workbook};
+use gridcraft_model::{Chart, ChartKind, ChartText, LegendPos, QuartileMethod, Series, Workbook};
 
+use crate::chart::Letters;
 use crate::drawing::srgb;
 use crate::xml::{El, esc, esc_attr};
 
@@ -174,6 +175,25 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
             .join("\n");
         (!text.trim().is_empty()).then_some(text)
     };
+    // The sizes of the letters say where they are in the file: the chart space, the title, the axes,
+    // the legend and the labels of the points (the first series that has them).
+    let chart = root.and_then(|r| r.child("chart"));
+    let axis = |is_val: bool| {
+        root?
+            .path(&["chart", "plotArea"])?
+            .kids("axis")
+            .find(|a| if is_val { a.child("valScaling").is_some() } else { a.child("catScaling").is_some() })
+    };
+    let axes = [axis(false), axis(true)];
+    let text = ChartText {
+        chart: root.and_then(|r| r.child("txPr")).and_then(crate::chart::props_size),
+        title: chart.and_then(|c| c.child("title")).and_then(crate::chart::props_size),
+        axis_titles: axes.iter().flatten().find_map(|a| a.child("title").and_then(crate::chart::props_size)),
+        labels: axes.iter().flatten().find_map(|a| a.child("txPr").and_then(crate::chart::props_size)),
+        legend: chart.and_then(|c| c.child("legend")).and_then(|l| l.child("txPr")).and_then(crate::chart::props_size),
+        data_labels: series_els.iter().find_map(|s| s.child("dataLabels").and_then(|l| l.child("txPr")).and_then(crate::chart::props_size)),
+        data_table: None,
+    };
     Some(Chart {
         id: 0,
         kind,
@@ -195,6 +215,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         by_rows: false,
         pivot: None,
         plotted: Default::default(),
+        text,
     })
 }
 
@@ -320,8 +341,15 @@ fn accent(i: usize) -> String {
 
 /// The labels of the points: their values where `values`, and the names of the boxes and the rings of a hierarchy, which are always
 /// drawn, in white.
-fn labels_xml(hierarchy: bool, values: bool) -> String {
-    let look = if hierarchy { crate::chart::chartex_text("<a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill>") } else { String::new() };
+///
+/// `size` (hundredths of a point) is the letters' size when the model gives one, else none: a chart
+/// that says no size keeps the labels as they were.
+fn labels_xml(hierarchy: bool, values: bool, size: Option<u32>) -> String {
+    let look = if hierarchy {
+        crate::chart::chartex_text("<a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill>", size.unwrap_or(crate::chart::Letters::DEFAULT_LABELS))
+    } else {
+        size.map(|size| crate::chart::chartex_text(&format!("<a:solidFill>{GREY}</a:solidFill>"), size)).unwrap_or_default()
+    };
     format!(
         "<cx:dataLabels>{look}<cx:visibility seriesName=\"0\" categoryName=\"{}\" value=\"{}\"/></cx:dataLabels>",
         u8::from(hierarchy),
@@ -333,6 +361,7 @@ fn labels_xml(hierarchy: bool, values: bool) -> String {
 /// `names` (see [`NAME_PREFIX`]).
 pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<String>) -> String {
     let hierarchy = matches!(ch.kind, ChartKind::Treemap | ChartKind::Sunburst);
+    let letters = Letters::of(ch);
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<cx:chartSpace xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\"><cx:chartData>",
     );
@@ -350,7 +379,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             s,
             "<cx:title pos=\"t\" align=\"ctr\" overlay=\"0\"><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>",
             esc(t),
-            crate::chart::chartex_title(false)
+            crate::chart::chartex_title(letters.title)
         );
     }
     s.push_str("<cx:plotArea><cx:plotAreaRegion>");
@@ -395,7 +424,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             _ => {}
         }
         if ch.data_labels || hierarchy {
-            s.push_str(&labels_xml(hierarchy, ch.data_labels));
+            s.push_str(&labels_xml(hierarchy, ch.data_labels, ch.text.data_labels_pt().map(|_| letters.data_labels)));
         }
         let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
         match ch.kind {
@@ -445,7 +474,11 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     let title = |t: Option<&str>| {
         t.filter(|t| !t.is_empty())
             .map(|t| {
-                format!("<cx:title><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>", esc(t), crate::chart::chartex_title(true))
+                format!(
+                    "<cx:title><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>",
+                    esc(t),
+                    crate::chart::chartex_title(letters.axis_title)
+                )
             })
             .unwrap_or_default()
     };
@@ -483,7 +516,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     let _ = write!(
         s,
         "</cx:chart><cx:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr>{}</cx:chartSpace>",
-        crate::chart::chartex_letters()
+        crate::chart::chartex_letters(letters.chart)
     );
     s
 }

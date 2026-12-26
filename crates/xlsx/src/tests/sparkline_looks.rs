@@ -135,6 +135,7 @@ fn chart(plotted: Plotted) -> Chart {
         by_rows: false,
         pivot: None,
         plotted,
+        text: Default::default(),
     }
 }
 

@@ -478,6 +478,7 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             by_rows: false,
             pivot: None,
             plotted: Default::default(),
+            text: Default::default(),
         });
         cx.wb.sheets.insert(at, Arc::new(sheet));
         for nm in cx.wb.names_mut().iter_mut() {

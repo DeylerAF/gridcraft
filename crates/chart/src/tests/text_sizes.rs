@@ -1,0 +1,116 @@
+//! The sizes of a chart's letters: the ones its model gives are drawn, the layout makes room for
+//! them, and a chart that gives none is drawn as it always was.
+
+use super::*;
+use crate::render::PT;
+use gridcraft_model::ChartText;
+
+/// A clustered column chart with a legend under it and no data table.
+fn column(text: ChartText) -> Chart {
+    let mut c = chart(ChartKind::ColumnClustered);
+    c.legend = LegendPos::Bottom;
+    c.data_labels = false;
+    c.data_table = None;
+    c.text = text;
+    c
+}
+
+/// The height of the tallest column of the first series.
+fn tallest_column(prims: &[Prim], color: Rgba) -> f32 {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Rect { h, fill: Some(f), .. } if *f == color => Some(*h),
+            _ => None,
+        })
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn category_labels_are_drawn_at_the_size_the_model_gives() {
+    let d = sample(ChartKind::ColumnClustered);
+    let p = render(&column(ChartText { labels: Some(20.0), ..ChartText::default() }), &d, 600.0, 400.0, &ApproxMeasure);
+    assert_sane(&p, 600.0, 400.0);
+    // The categories are "Q1" to "Q6"; the title and the axis title start with a Q too, and keep their own sizes.
+    let sizes: Vec<f32> = p
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, size, .. } if text.len() == 2 && text.starts_with('Q') => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes.len(), 6, "every category is labelled");
+    assert!(sizes.iter().all(|s| (s - 20.0 * PT).abs() < 1e-3), "{sizes:?}");
+}
+
+#[test]
+fn data_labels_are_drawn_at_their_own_size() {
+    let d = sample(ChartKind::ColumnClustered);
+    let mut c = column(ChartText { data_labels: Some(25.0), ..ChartText::default() });
+    c.data_labels = true;
+    let p = render(&c, &d, 600.0, 400.0, &ApproxMeasure);
+    // The values are "$" amounts too, as the ticks of the value axis are: the values have 25 points,
+    // the ticks the size of the axis labels, 9 points.
+    let (values, ticks): (Vec<f32>, Vec<f32>) = p
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, size, .. } if text.contains('$') => Some(*size),
+            _ => None,
+        })
+        .partition(|s| (s - 25.0 * PT).abs() < 1e-3);
+    assert!(values.len() >= 6, "the values are labelled: {values:?}");
+    assert!(!ticks.is_empty() && ticks.iter().all(|s| (s - 9.0 * PT).abs() < 1e-3), "the ticks keep their size: {ticks:?}");
+}
+
+#[test]
+fn bigger_letters_make_the_plot_smaller() {
+    let d = sample(ChartKind::ColumnClustered);
+    let colour = d.series[0].color;
+    let small = render(&column(ChartText::default()), &d, 600.0, 400.0, &ApproxMeasure);
+    let big = ChartText { title: Some(30.0), axis_titles: Some(30.0), labels: Some(30.0), legend: Some(30.0), ..ChartText::default() };
+    let large = render(&column(big), &d, 600.0, 400.0, &ApproxMeasure);
+    assert_sane(&large, 600.0, 400.0);
+    let (before, after) = (tallest_column(&small, colour), tallest_column(&large, colour));
+    assert!(after > 0.0 && after < before, "columns {before} then {after}");
+}
+
+#[test]
+fn a_chart_that_gives_no_sizes_is_drawn_as_before() {
+    let d = sample(ChartKind::ColumnClustered);
+    let mut plain = column(ChartText::default());
+    plain.data_labels = true;
+    let mut same = plain.clone();
+    same.text = ChartText {
+        title: Some(14.0),
+        axis_titles: Some(10.0),
+        labels: Some(9.0),
+        legend: Some(9.0),
+        data_labels: Some(9.0),
+        ..ChartText::default()
+    };
+    let a = render(&plain, &d, 600.0, 400.0, &ApproxMeasure);
+    let b = render(&same, &d, 600.0, 400.0, &ApproxMeasure);
+    let dump = |p: &[Prim]| p.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>();
+    assert_eq!(dump(&a), dump(&b), "the sizes the drawing always used come out the same");
+}
+
+#[test]
+fn unusable_sizes_are_no_sizes_and_never_break_the_drawing() {
+    let d = sample(ChartKind::ColumnClustered);
+    let plain = render(&column(ChartText::default()), &d, 300.0, 200.0, &ApproxMeasure);
+    let nan = render(&column(ChartText { labels: Some(f32::NAN), legend: Some(-5.0), ..ChartText::default() }), &d, 300.0, 200.0, &ApproxMeasure);
+    let dump = |p: &[Prim]| p.iter().map(|p| format!("{p:?}")).collect::<Vec<_>>();
+    assert_eq!(dump(&plain), dump(&nan), "a size that is not a size is no size");
+}
+
+#[test]
+fn huge_sizes_in_small_charts_stay_inside_the_box() {
+    let d = sample(ChartKind::ColumnClustered);
+    let huge = ChartText { chart: Some(400.0), title: Some(1.0e9), labels: Some(399.0), ..ChartText::default() };
+    for (w, h) in [(60.0, 40.0), (120.0, 90.0), (300.0, 200.0)] {
+        let mut c = column(huge);
+        c.data_labels = true;
+        let p = render(&c, &d, w, h, &ApproxMeasure);
+        assert_sane(&p, w, h);
+    }
+}
