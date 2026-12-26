@@ -114,3 +114,23 @@ fn huge_sizes_in_small_charts_stay_inside_the_box() {
         assert_sane(&p, w, h);
     }
 }
+
+#[test]
+fn the_largest_size_a_file_may_give_is_drawn_at_its_size() {
+    // 400 points is the largest size a file may give; the layout makes room for it, so the drawing must not
+    // shrink it to a smaller cap.
+    let d = sample(ChartKind::ColumnClustered);
+    let mut c = column(ChartText { title: Some(ChartText::MAX_PT), ..ChartText::default() });
+    c.title = Some("Rev".to_string());
+    let p = render(&c, &d, 2400.0, 1600.0, &ApproxMeasure);
+    assert_sane(&p, 2400.0, 1600.0);
+    let title: Vec<f32> = p
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Text { text, size, .. } if text == "Rev" => Some(*size),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(title.len(), 1, "the title is drawn once");
+    assert!((title[0] - ChartText::MAX_PT * PT).abs() < 1e-3, "{title:?}");
+}

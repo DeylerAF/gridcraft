@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_core::Region;
-use gridcraft_model::{Chart, ChartKind, LineDash, QuartileMethod, SparklineEmpty, Theme, TrendlineKind};
+use gridcraft_model::{Chart, ChartKind, ChartText, LineDash, QuartileMethod, SparklineEmpty, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, nice_scale, regional};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -397,7 +397,8 @@ pub(crate) fn finalize(prims: Vec<Prim>, w: f32, h: f32) -> Vec<Prim> {
                 if !(fin(x) && fin(y) && fin(size) && fin(rotation)) || text.is_empty() {
                     return None;
                 }
-                Some(Prim::Text { x: cx(x), y: cy(y), text, size: size.clamp(1.0, 200.0), color, bold, align, valign, rotation })
+                // The largest size a file may give a letter (400 points) is drawn as it is; a bigger one is cut to it.
+                Some(Prim::Text { x: cx(x), y: cy(y), text, size: size.clamp(1.0, ChartText::MAX_PT * PT), color, bold, align, valign, rotation })
             }
         })
         .collect()
