@@ -10,7 +10,8 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind, Workbook,
+    Chart, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind,
+    Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -1247,10 +1248,12 @@ fn trendline_xml(t: &Trendline, own: Option<&str>, idx: usize, wb: &Workbook) ->
     x
 }
 
-fn dlbls(show: bool, g: G, size: u32) -> String {
+/// The labels of a point. Off, they keep the letters of `size` only when the file gave them one (`sized`),
+/// so that a save does not lose the size of labels that are hidden now and shown again later.
+fn dlbls(show: bool, g: G, size: u32, sized: bool) -> String {
     format!(
         "<c:dLbls>{}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
-        if show { look::labels(g, size) } else { String::new() },
+        if show || sized { look::labels(g, size) } else { String::new() },
         show as u8
     )
 }
@@ -1259,7 +1262,7 @@ fn dlbls(show: bool, g: G, size: u32) -> String {
 fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
     let sers: String =
         series.iter().map(|(i, s)| series_xml(s, *i, g, ch, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
-    let dl = dlbls(ch.data_labels, g, Letters::of(ch).data_labels);
+    let dl = dlbls(ch.data_labels, g, Letters::of(ch).data_labels, ChartText::clean(ch.text.data_labels).is_some());
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     match g {
         G::Bar { bar, grouping } => {

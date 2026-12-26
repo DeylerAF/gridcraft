@@ -159,3 +159,15 @@ fn a_chartex_chart_keeps_the_sizes_of_its_axes_and_legend() {
     assert_eq!(back.text.labels, Some(13.0), "the axes' labels are written and read again");
     assert_eq!(back.text.legend, Some(14.0), "the legend is written and read again");
 }
+
+#[test]
+fn the_labels_of_a_hidden_data_label_part_keep_their_size() {
+    // The labels are off, but the file still gives their letters a size: a save keeps it.
+    let mut ch = read(&line_chart("", ""));
+    ch.data_labels = false;
+    ch.text = ChartText { data_labels: Some(25.0), ..ChartText::default() };
+    let xml = write_chart(&Workbook::default(), 0, &ch, "Book1");
+    let back = read(&xml);
+    assert!(!back.data_labels, "the labels stay off");
+    assert_eq!(back.text.data_labels, Some(25.0), "the size of the hidden labels is written and read again");
+}
