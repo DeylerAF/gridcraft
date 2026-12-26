@@ -58,7 +58,8 @@ pub(super) fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mut us
     for r in e.kids("cfRule") {
         let style = Box::new(r.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)).cloned().unwrap_or_default());
         let formulas: Vec<String> = r.kids("formula").map(|f| from_file(f.text.trim())).collect();
-        // The x14 id that links a data bar to its Excel 2010 extension (solid fill lives there).
+        // The x14 id that links this rule to its Excel 2010 extension: a data bar's solid fill lives there, and a
+        // set of 2010 may replace this 2007 placeholder.
         let ext_id =
             r.child("extLst").and_then(|l| l.kids("ext").find_map(|x| x.child("id"))).map(|i| i.text.trim().to_string()).filter(|i| !i.is_empty());
         let ty = r.attr("type").unwrap_or("");
@@ -243,8 +244,10 @@ fn quoted(text: &str) -> String {
 /// `xm:f` formulas, an inline `x14:dxf` and priorities shared with the main-section rules.
 /// Read: cellIs, expression, the rules about texts, blanks, errors, dates and duplicate or unique
 /// values, top10, aboveAverage, colour scales, data bars and icon sets (the sets of Excel 2010
-/// and the icons chosen one by one are only here). The x14 extension a main-section data bar links
-/// to by `x14:id` adds no rule, only how that bar looks.
+/// and the icons chosen one by one are only here). A rule of the main section that an x14 rule
+/// names by `x14:id` is the 2007 placeholder of that x14 rule: the x14 rule takes its place, with
+/// the main section's ranges, priority and stop-if-true. Two data bars only share how the bar
+/// looks, which the main section cannot say. A rule that cannot be read leaves the placeholder.
 pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mut usize) {
     for cf in e.kids("conditionalFormatting") {
         let ranges = parse_sqref(cf.child("sqref").map(|s| s.text.as_str()));
@@ -261,7 +264,15 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mu
                             (*min, *max) = (lo.clone(), hi.clone());
                         }
                     }
-                    _ => cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped")),
+                    (Some(placeholder), _) => {
+                        let style = Box::new(r.child("dxf").map(|x| crate::styles::read_x14_dxf(x, &cx.palette, &cx.num_fmts)).unwrap_or_default());
+                        let formulas: Vec<String> = r.kids("f").map(|f| from_file(f.text.trim())).collect();
+                        match cf_rule(cx, r, ty, formulas, style, true) {
+                            Some(rule) => placeholder.rule = rule,
+                            None => cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped")),
+                        }
+                    }
+                    (None, _) => cx.warn(format!("Excel 2010 conditional format extension \"{ty}\" was skipped")),
                 }
                 continue;
             }

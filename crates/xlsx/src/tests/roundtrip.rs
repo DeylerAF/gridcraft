@@ -1355,6 +1355,67 @@ fn the_looks_of_data_bars_and_icon_sets_round_trip() {
     assert_eq!(found.len(), rules.len());
 }
 
+/// Excel 2010 rules that a main-section placeholder names by `x14:id`: a set of 2010 with chosen icons takes the place
+/// of its 2007 placeholder, two such rules can share a block, and a broken extension leaves the placeholder and says so.
+const LINKED_CF_SHEET: &str = r#"<sheetData/>
+  <conditionalFormatting sqref="D1:D3"><cfRule type="iconSet" priority="1"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{00000000-0000-0000-0000-000000000020}</x14:id></ext></extLst></cfRule></conditionalFormatting>
+  <conditionalFormatting sqref="E1:E3"><cfRule type="iconSet" priority="2"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{00000000-0000-0000-0000-000000000021}</x14:id></ext></extLst></cfRule></conditionalFormatting>
+  <conditionalFormatting sqref="F1:F3"><cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet><extLst><ext uri="{B025F937-C7B1-47D3-B67F-A62EFF666E3E}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{00000000-0000-0000-0000-000000000022}</x14:id></ext></extLst></cfRule></conditionalFormatting>
+  <extLst><ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings>
+    <x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+      <x14:cfRule type="iconSet" priority="9" id="{00000000-0000-0000-0000-000000000020}"><x14:iconSet iconSet="3Stars" custom="1" showValue="0"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="percent"><xm:f>33</xm:f></x14:cfvo><x14:cfvo type="percent"><xm:f>67</xm:f></x14:cfvo><x14:cfIcon iconSet="3Stars" iconId="2"/><x14:cfIcon iconSet="NoIcons" iconId="0"/><x14:cfIcon iconSet="5Boxes" iconId="4"/></x14:iconSet></x14:cfRule>
+      <x14:cfRule type="iconSet" priority="8" id="{00000000-0000-0000-0000-000000000021}"><x14:iconSet iconSet="3Symbols2" reverse="1"><x14:cfvo type="percent"><xm:f>0</xm:f></x14:cfvo><x14:cfvo type="formula"><xm:f>Lists!$A$1</xm:f></x14:cfvo><x14:cfvo type="percent"><xm:f>67</xm:f></x14:cfvo></x14:iconSet></x14:cfRule>
+      <xm:sqref>D1:D3 E1:E3</xm:sqref></x14:conditionalFormatting>
+    <x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="iconSet" priority="7" id="{00000000-0000-0000-0000-000000000022}"/><xm:sqref>F1:F3</xm:sqref></x14:conditionalFormatting>
+  </x14:conditionalFormattings></ext></extLst>"#;
+
+/// Each linked rule takes the look, the priority and the ranges the main section gives it; the broken one stays the
+/// placeholder, with a warning. A save writes each rule once, and a second read finds the same rules.
+#[test]
+fn a_linked_excel_2010_rule_takes_the_place_of_its_placeholder() {
+    let (wb, rep) = read_xlsx(&super::minimal(LINKED_CF_SHEET, &[], "", "")).unwrap();
+    let mut cfs = wb.sheet(0).unwrap().cond_formats.clone();
+    cfs.sort_by_key(|cf| cf.priority);
+    assert_eq!(cfs.iter().map(|cf| cf.priority).collect::<Vec<_>>(), [1, 2, 3], "{cfs:?}");
+    let [stars, symbols, broken] = &cfs[..] else { panic!("{cfs:?}") };
+    assert_eq!(stars.ranges, [rr("D1:D3")]);
+    match &stars.rule {
+        CfRule::IconSet { set, thresholds, reverse: false, show_value: false, look: Some(look) } => {
+            assert_eq!(set, "3Stars");
+            assert_eq!(thresholds.as_slice(), [0.0, 33.0, 67.0].map(CfValueKind::Percent).as_slice());
+            assert_eq!(look.icons, vec![Some(("3Stars".into(), 2)), None, Some(("5Boxes".into(), 4))]);
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(symbols.ranges, [rr("E1:E3")]);
+    match &symbols.rule {
+        CfRule::IconSet { set, thresholds, reverse: true, look: None, .. } => {
+            assert_eq!(set, "3Symbols2");
+            assert_eq!(thresholds.as_slice(), [CfValueKind::Percent(0.0), CfValueKind::Formula("Lists!$A$1".into()), CfValueKind::Percent(67.0)]);
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(broken.ranges, [rr("F1:F3")]);
+    assert!(matches!(&broken.rule, CfRule::IconSet { set, .. } if set == "3Arrows"), "{:?}", broken.rule);
+    let skipped: Vec<_> = rep.warnings.iter().filter(|w| w.contains("conditional format")).collect();
+    assert_eq!(skipped.len(), 1, "{:?}", rep.warnings);
+    assert!(skipped[0].contains("Excel 2010 conditional format extension"), "{:?}", rep.warnings);
+
+    let bytes = write_xlsx(&wb).unwrap();
+    let (xml, _) = sheet1_xml(&bytes);
+    let (main, _) = xml.split_once("<x14:conditionalFormattings").expect("an extension");
+    assert_eq!(xml.matches("iconSet=\"3Arrows\"").count(), 1, "{xml}");
+    assert!(!main.contains("3Stars") && !main.contains("3Symbols2"), "the rules of 2010 are in the extension alone: {main}");
+    let (back, rep2) = read_xlsx(&bytes).unwrap();
+    assert!(!rep2.warnings.iter().any(|w| w.contains("conditional format")), "{:?}", rep2.warnings);
+    let mut found = back.sheets[0].cond_formats.clone();
+    found.sort_by_key(|cf| cf.priority);
+    assert_eq!(found.len(), 3, "{found:?}");
+    for (own, read) in cfs.iter().zip(&found) {
+        assert_eq!(own, read);
+    }
+}
+
 /// A rule referring to another sheet is written in the x14 extension (as the LibreOffice-saved
 /// file that motivated this places it), ahead of the sparklines in the one `extLst`; other rules
 /// stay in the main section, and so does a rule with a 3-D span, which MS-XLSX 2.6.27 forbids in
