@@ -4,6 +4,7 @@ use super::{
     Json, PivotCalcField, PivotDateGroup, PivotField, PivotFilter, PivotFunc, PivotShowAs, PivotTable, PivotValue, Result, Session, Workbook, bad,
     bool_param, edit, find_pivot, json, ok, other, pv, str_param, u32_param,
 };
+use gridcraft_numfmt::NumberFormat;
 
 // ---------------------------------------------------------------- layout editing (pure)
 
@@ -612,7 +613,7 @@ pub(super) fn value_settings(s: &mut Session, p: &Json) -> Result<Json> {
             v.show_as = sa;
         }
         match &fmt {
-            Some(Json::String(f)) if !f.is_empty() && f.len() <= 255 => v.number_format = Some(f.clone()),
+            Some(Json::String(f)) if !f.is_empty() && f.len() <= 255 && NumberFormat::is_valid(f) => v.number_format = Some(f.clone()),
             Some(Json::Null) => v.number_format = None,
             Some(Json::String(f)) if f.is_empty() => v.number_format = None,
             Some(_) => return Err(bad(C, "`numberFormat` is a format code or null")),

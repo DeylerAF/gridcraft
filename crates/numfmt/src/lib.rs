@@ -226,6 +226,13 @@ impl NumberFormat {
         NumberFormat { inner: Arc::new(Inner { code: code.to_string(), general: false, sections, num_sections, text_section, invalid: false }) }
     }
 
+    /// Whether a file can hold `code`. [`NumberFormat::parse`] makes something of any text, but Excel repairs a workbook, and takes
+    /// the formats out of it, when a code of it has an open quote or bracket, more than four sections or more than
+    /// [`MAX_FORMAT_CODE_CHARS`] characters, or when it is one that `parse` rejects.
+    pub fn is_valid(code: &str) -> bool {
+        !too_long(code) && parse::is_whole(code) && !NumberFormat::parse(code).inner.invalid
+    }
+
     pub fn general() -> NumberFormat {
         NumberFormat::parse("General")
     }

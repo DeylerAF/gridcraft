@@ -5,6 +5,7 @@ use gridcraft_model::style::{GradientFill, GradientKind, GradientStop, MAX_GRADI
 use gridcraft_model::{
     BorderLine, BorderStyle, Borders, Color, Fill, HAlign, NumFmt, Sheet, Style, StyleId, Theme, Underline, VAlign, VertAlign, Workbook,
 };
+use gridcraft_numfmt::NumberFormat;
 use serde_json::{Value as Json, json};
 
 use super::{
@@ -810,6 +811,13 @@ fn format_cells(s: &mut Session, p: &Json) -> Result<Json> {
         fill.entry("gradient").or_insert(Json::Null);
     }
     check_patch_gradient(s, &patch)?;
+    if let Some(code) = patch.get("num_fmt").and_then(Json::as_str)
+        && !NumberFormat::is_valid(code)
+        // a whole style that came from a cell has the code of its file
+        && !s.doc()?.wb.styles.iter().any(|(_, style)| style.num_fmt.as_str() == code)
+    {
+        return Err(bad("home.formatCells", NO_CODE));
+    }
     if let Some(fields) = patch.as_object_mut() {
         if let Some(id) = fields.get("xlsx_builtin_num_fmt").filter(|id| !id.is_null()) {
             let id = id.as_u64().and_then(|id| u32::try_from(id).ok());
@@ -1107,6 +1115,9 @@ pub fn format_code_for(name: &str) -> &str {
     }
 }
 
+/// Why a number format is refused (see [`NumberFormat::is_valid`]).
+pub(crate) const NO_CODE: &str = "Excel can't use this number format: it has an open quote or bracket, ends too early or has too many sections";
+
 /// Applies a named number format or an explicit format code.
 /// The Accounting preset follows the saved currency preferences unless an explicit code is supplied.
 fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
@@ -1120,6 +1131,9 @@ fn number_format(s: &mut Session, p: &Json) -> Result<Json> {
             })
         })
         .ok_or_else(|| bad("home.numberFormat", "missing `format` or `code`"))?;
+    if !NumberFormat::is_valid(&code) {
+        return Err(bad("home.numberFormat", NO_CODE));
+    }
     set_fmt(s, p, &code)
 }
 
@@ -1433,6 +1447,25 @@ mod tests {
         s.execute("cell.set", json!({"cell": "G1", "input": "=SEQUENCE(1,2,1,1234566.891)"})).unwrap();
         s.execute("home.numberFormat", json!({"range": "H1", "code": "#,##0.000"})).unwrap();
         assert!(col(&s, 7).0 > default, "H widens for the value it shows");
+    }
+
+    /// Excel repairs a workbook with a code that is left open, and takes the formats of its cells away.
+    #[test]
+    fn a_number_format_that_excel_cannot_use_is_refused() {
+        let (mut s, _) = book();
+        let code = |s: &Session| active_style(s).unwrap().num_fmt.as_str().to_string();
+        s.execute("home.numberFormat", json!({"range": "A1", "code": "0.0"})).unwrap();
+        for wrong in ["0.0\"open", "[Red", "0_", "0;0;0;@;0"] {
+            assert!(s.execute("home.numberFormat", json!({"range": "A1", "code": wrong})).is_err(), "{wrong}");
+            assert!(s.execute("home.formatCells", json!({"range": "A1", "style": {"numFmt": wrong}})).is_err(), "{wrong}");
+            assert_eq!(code(&s), "0.0", "{wrong}");
+        }
+        // One that a file brought stays, also when the whole style of its cell is given back.
+        let wb = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().wb);
+        let odd = wb.styles.derive(StyleId::DEFAULT, |st| st.num_fmt = NumFmt::new("0.0\"open"));
+        std::sync::Arc::make_mut(&mut wb.sheets[0]).set_style(CellRef::parse("A1").unwrap(), odd);
+        s.execute("home.formatCells", json!({"range": "A1", "style": {"numFmt": "0.0\"open", "font": {"bold": true}}})).unwrap();
+        assert_eq!(code(&s), "0.0\"open");
     }
 
     /// A date that is typed is seen as it was typed, and not as ####.

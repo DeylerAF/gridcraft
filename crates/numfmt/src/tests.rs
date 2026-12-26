@@ -1537,3 +1537,28 @@ fn round_as_displayed_matches_excel() {
     assert_eq!(r("0", f64::MAX), f64::MAX);
     assert_eq!(r("0.0E+0", f64::MIN_POSITIVE), 2.2e-308);
 }
+
+#[test]
+fn a_code_that_is_left_open_is_none_for_a_file() {
+    let good = [
+        "",
+        "General",
+        "checkbox",
+        "#,##0.00;[Red](#,##0.00);\\-;@",
+        "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
+        "0.0\"; [\"",
+        "[$-F800]dddd, mmmm dd, yyyy",
+        "[<=9999999]###-####;(###) ###-####",
+        "B2yyyy",
+        "0\\\"",
+        "0]",
+        "\"\\\"0",
+    ];
+    for code in good {
+        assert!(NumberFormat::is_valid(code), "{code}");
+    }
+    let long = "0".repeat(MAX_FORMAT_CODE_CHARS + 1);
+    for code in ["0.0\"open", "0\"\"\"", "[Red", "0;[$€", "0\\", "0_", "* ;0*", "0;0;0;@;0", "0;;;;", "B3dd", &long] {
+        assert!(!NumberFormat::is_valid(code), "{code}");
+    }
+}

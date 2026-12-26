@@ -231,6 +231,29 @@ fn split_sections(code: &str) -> Vec<String> {
     out
 }
 
+/// Whether a code ends what it begins: each quote and each bracket is closed, a character comes after each `\`, `_` and `*`, and
+/// there are no more than four sections.
+pub(crate) fn is_whole(code: &str) -> bool {
+    let mut chars = code.chars();
+    let mut sections = 1;
+    while let Some(c) = chars.next() {
+        let whole = match c {
+            '"' => chars.any(|c| c == '"'),
+            '[' => chars.any(|c| c == ']'),
+            '\\' | '_' | '*' => chars.next().is_some(),
+            ';' => {
+                sections += 1;
+                sections <= MAX_SECTIONS
+            }
+            _ => true,
+        };
+        if !whole {
+            return false;
+        }
+    }
+    true
+}
+
 fn starts_with_ci(cs: &[char], i: usize, pat: &str) -> bool {
     let mut k = i;
     for p in pat.chars() {
