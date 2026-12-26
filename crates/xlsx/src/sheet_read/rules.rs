@@ -246,8 +246,9 @@ fn quoted(text: &str) -> String {
 /// values, top10, aboveAverage, colour scales, data bars and icon sets (the sets of Excel 2010
 /// and the icons chosen one by one are only here). A rule of the main section that an x14 rule
 /// names by `x14:id` is the 2007 placeholder of that x14 rule: the x14 rule takes its place, with
-/// the main section's ranges, priority and stop-if-true. Two data bars only share how the bar
-/// looks, which the main section cannot say. A rule that cannot be read leaves the placeholder.
+/// the main section's ranges, priority and stop-if-true, and its look where the x14 rule says none.
+/// Two data bars only share how the bar looks, which the main section cannot say. A rule that cannot
+/// be read leaves the placeholder.
 pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mut usize) {
     for cf in e.kids("conditionalFormatting") {
         let ranges = parse_sqref(cf.child("sqref").map(|s| s.text.as_str()));
@@ -265,7 +266,8 @@ pub(super) fn read_x14_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet, kept: &mu
                         }
                     }
                     (Some(placeholder), _) => {
-                        let style = Box::new(r.child("dxf").map(|x| crate::styles::read_x14_dxf(x, &cx.palette, &cx.num_fmts)).unwrap_or_default());
+                        let own = r.child("dxf").map(|x| crate::styles::read_x14_dxf(x, &cx.palette, &cx.num_fmts));
+                        let style = Box::new(own.or_else(|| placeholder.rule.style().cloned()).unwrap_or_default());
                         let formulas: Vec<String> = r.kids("f").map(|f| from_file(f.text.trim())).collect();
                         match cf_rule(cx, r, ty, formulas, style, true) {
                             Some(rule) => placeholder.rule = rule,

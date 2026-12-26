@@ -1417,6 +1417,48 @@ fn a_linked_excel_2010_rule_takes_the_place_of_its_placeholder() {
     }
 }
 
+/// A linked rule that says no look of its own has the one of its placeholder (`dxfId`), and one that says it has its own.
+#[test]
+fn a_linked_excel_2010_rule_without_a_look_keeps_the_one_of_its_placeholder() {
+    let styles = r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dxfs count="1"><dxf><font><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs></styleSheet>"#;
+    let rels = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>"#;
+    let main = |cells: &str, priority: u32, id: u32| {
+        format!(
+            r#"<conditionalFormatting sqref="{cells}"><cfRule type="expression" dxfId="0" priority="{priority}"><formula>A1&gt;1</formula><extLst><ext uri="{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:id>{{00000000-0000-0000-0000-0000000000{id}}}</x14:id></ext></extLst></cfRule></conditionalFormatting>"#
+        )
+    };
+    let twin = |cells: &str, id: u32, look: &str| {
+        format!(
+            r#"<x14:conditionalFormatting xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:cfRule type="expression" priority="9" id="{{00000000-0000-0000-0000-0000000000{id}}}"><xm:f>A1&gt;2</xm:f>{look}</x14:cfRule><xm:sqref>{cells}</xm:sqref></x14:conditionalFormatting>"#
+        )
+    };
+    let sheet = format!(
+        r#"<sheetData/>{}{}<extLst><ext uri="{{78C0D931-6437-407d-A8EE-F0AAD7539E65}}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main"><x14:conditionalFormattings>{}{}</x14:conditionalFormattings></ext></extLst>"#,
+        main("A1:A3", 1, 20),
+        main("B1:B3", 2, 21),
+        twin("A1:A3", 20, ""),
+        twin("B1:B3", 21, r#"<x14:dxf><font><color rgb="FF006100"/></font></x14:dxf>"#),
+    );
+    let (wb, _) = read_xlsx(&super::minimal(&sheet, &[("xl/styles.xml", styles)], rels, "")).unwrap();
+    let looks = |wb: &Workbook| {
+        let mut rules = wb.sheets[0].cond_formats.clone();
+        rules.sort_by_key(|cf| cf.priority);
+        let look = |cf: &CondFormat| match &cf.rule {
+            CfRule::Expression { formula, style } => (formula.clone(), style.font.color, style.fill.clone()),
+            r => panic!("{r:?}"),
+        };
+        rules.iter().map(look).collect::<Vec<_>>()
+    };
+    let found = looks(&wb);
+    assert_eq!(
+        found.iter().map(|(formula, color, _)| (formula.as_str(), *color)).collect::<Vec<_>>(),
+        [("A1>2", Color::Rgb(0x9C0006)), ("A1>2", Color::Rgb(0x006100))]
+    );
+    assert_ne!(found[0].2, found[1].2, "the shading of the placeholder is the one of the first rule alone");
+    let (back, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
+    assert_eq!(looks(&back), found);
+}
+
 /// A rule referring to another sheet is written in the x14 extension (as the LibreOffice-saved
 /// file that motivated this places it), ahead of the sparklines in the one `extLst`; other rules
 /// stay in the main section, and so does a rule with a 3-D span, which MS-XLSX 2.6.27 forbids in
