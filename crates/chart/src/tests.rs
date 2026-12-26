@@ -63,6 +63,7 @@ fn chart(kind: ChartKind) -> Chart {
         first_slice_angle: 0,
         x_title: Some("Quarter".into()),
         y_title: Some("Revenue".into()),
+        y2_title: None,
         source: None,
         by_rows: false,
         pivot: None,

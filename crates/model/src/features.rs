@@ -787,7 +787,7 @@ pub struct ChartText {
     pub x: AxisText,
     /// The axis of the values.
     pub y: AxisText,
-    /// The axis of the values of the series that have one of their own (`Series::secondary`), whose title is not kept.
+    /// The axis of the values of the series that have one of their own (`Series::secondary`).
     pub y2: AxisText,
     /// The legend.
     pub legend: Option<f32>,
@@ -863,6 +863,9 @@ pub struct Chart {
     pub first_slice_angle: u16,
     pub x_title: Option<String>,
     pub y_title: Option<String>,
+    /// The name of the axis of the values of the series that have one of their own (`Series::secondary`).
+    #[serde(default)]
+    pub y2_title: Option<String>,
     /// Source range when created from a selection (for Switch Row/Column).
     pub source: Option<String>,
     pub by_rows: bool,
@@ -2196,6 +2199,7 @@ mod series_kind_tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            y2_title: None,
             source: None,
             by_rows: false,
             pivot: None,
@@ -2376,6 +2380,7 @@ mod tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            y2_title: None,
             source: None,
             by_rows: false,
             pivot: None,
@@ -2409,6 +2414,7 @@ mod tests {
             first_slice_angle: 0,
             x_title: None,
             y_title: None,
+            y2_title: None,
             source: None,
             by_rows: false,
             pivot: None,

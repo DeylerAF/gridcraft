@@ -305,6 +305,7 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         first_slice_angle: 0,
         x_title: None,
         y_title: None,
+        y2_title: None,
         source: (areas.len() == 1).then(|| format!("{}!{}", gridcraft_formula::quote_sheet(&sh.name), bounds.a1())),
         by_rows,
         pivot: None,
@@ -392,17 +393,23 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             c.style = v.clamp(1, 48);
         }
         set_bars(c, p)?;
+        if let Some(vary) = p.get("varyColors") {
+            set_vary(c, vary.as_bool())?;
+        }
         if let Some(v) = u32_param(p, "holeSize") {
             c.hole_size = v.clamp(10, 90) as u8;
         }
         if let Some(v) = u32_param(p, "firstSliceAngle") {
             c.first_slice_angle = (v % 360) as u16;
         }
-        if let Some(t) = p.get("xTitle") {
-            c.x_title = t.as_str().map(str::to_string);
+        for (key, name) in [("xTitle", &mut c.x_title), ("yTitle", &mut c.y_title), ("y2Title", &mut c.y2_title)] {
+            if let Some(t) = p.get(key) {
+                // An empty name is none: a file would keep room for it.
+                *name = t.as_str().filter(|t| !t.trim().is_empty()).map(str::to_string);
+            }
         }
-        if let Some(t) = p.get("yTitle") {
-            c.y_title = t.as_str().map(str::to_string);
+        if p.get("y2Title").is_some() && c.y2_title.is_some() && !c.series.iter().any(|series| series.secondary) {
+            return Err(bad("chart.set", "no series of this chart is on the second axis"));
         }
         if let Some(at) = at {
             c.anchor.cell = at;
@@ -447,34 +454,52 @@ fn set_kind(c: &mut Chart, kind: ChartKind) {
     c.kind = kind;
 }
 
-/// The width of the bars, how much of one lies over the one before it, and whether every point has a colour of its own.
+/// The room between the bars and how much of one lies over the one before it, of those on one axis (`barsOn`) or of all.
 fn set_bars(c: &mut Chart, p: &Json) -> Result<()> {
-    let number = |key: &str| match p.get(key) {
+    let refused = |why: &str| bad("chart.set", why);
+    let number = |key: &str, least: i64, most: i64| match p.get(key) {
         None | Some(Json::Null) => Ok(None),
-        Some(v) => v.as_i64().map(Some).ok_or_else(|| bad("chart.set", format!("`{key}` is a whole number of percent"))),
+        Some(v) => v
+            .as_i64()
+            .filter(|v| (least..=most).contains(v))
+            .map(Some)
+            .ok_or_else(|| refused(&format!("`{key}` must be a whole number from {least} to {most}, or null for the usual one"))),
     };
-    let (gap, overlap) = (number("gapWidth")?, number("overlap")?);
-    let kinds = c.series_kinds();
-    if (gap.is_some() || overlap.is_some()) && !kinds.iter().any(|kind| kind.has_bars()) {
-        return Err(bad("chart.set", "this chart has no bars"));
-    }
-    let second: Vec<bool> = c.series.iter().map(|series| series.secondary).collect();
-    for (at, spacing) in c.bars.iter_mut().enumerate() {
-        let kind = kinds.iter().zip(&second).find(|(kind, second)| kind.has_bars() && **second == (at == 1)).map_or(c.kind, |(kind, _)| *kind);
+    let most = i64::from(BarSpacing::MAX_OVERLAP);
+    let (gap, overlap) = (number("gapWidth", 0, i64::from(BarSpacing::MAX_GAP))?, number("overlap", -most, most)?);
+    let changed = match str_param(p, "barsOn") {
+        None => [true, true],
+        Some("y") => [true, false],
+        Some("y2") => [false, true],
+        Some(_) => return Err(refused("`barsOn` must be y or y2")),
+    };
+    let series_kinds = c.series_kinds();
+    let mut any = false;
+    for (on, spacing) in c.bars.iter_mut().enumerate().filter(|(on, _)| changed[*on]) {
+        // The kind of the bars on this axis.
+        let bars = c.series.iter().zip(&series_kinds).find(|(s, kind)| kind.has_bars() && usize::from(s.secondary) == on).map(|(_, kind)| *kind);
+        any |= bars.is_some();
         // `null` is the usual one again.
         let of = |key: &str, new: Option<i64>, now: Option<i64>| if p.get(key).is_some() { new } else { now };
-        *spacing = BarSpacing::new(of("gapWidth", gap, spacing.gap.map(i64::from)), of("overlap", overlap, spacing.overlap.map(i64::from)), kind);
+        let (gap, overlap) = (of("gapWidth", gap, spacing.gap.map(i64::from)), of("overlap", overlap, spacing.overlap.map(i64::from)));
+        *spacing = BarSpacing::new(gap, overlap, bars.unwrap_or(c.kind));
     }
-    if let Some(vary) = p.get("varyColors") {
-        c.vary = vary.as_bool();
-        if c.varied() || c.vary != Some(true) {
-            return Ok(());
-        }
-        // Colours by point need a series that has none of its own.
-        match c.series.as_mut_slice() {
-            [only] => only.color = None,
-            _ => return Err(bad("chart.set", "only a chart of one series has a colour for each point")),
-        }
+    if (gap.is_some() || overlap.is_some()) && !any {
+        return Err(refused(if changed == [true, true] { "this chart has no bars" } else { "no bars of this chart are on that axis" }));
+    }
+    Ok(())
+}
+
+/// Whether every point of the only series has a colour of its own.
+fn set_vary(c: &mut Chart, vary: Option<bool>) -> Result<()> {
+    c.vary = vary;
+    if c.varied() || vary != Some(true) {
+        return Ok(());
+    }
+    // Colours by point need a series that has none of its own.
+    match c.series.as_mut_slice() {
+        [only] => only.color = None,
+        _ => return Err(bad("chart.set", "only a chart of one series has a colour for each point")),
     }
     Ok(())
 }

@@ -135,6 +135,7 @@ fn empty_cells_are_gaps_zeros_or_gone_over() {
         data_labels: false,
         x_title: None,
         y_title: None,
+        y2_title: None,
         gridlines: false,
         legend: LegendPos::None,
         ..chart(kind)

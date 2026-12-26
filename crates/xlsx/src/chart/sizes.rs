@@ -81,7 +81,7 @@ pub(crate) fn chart_text(root: Option<&El>, plot: Option<&El>, [x, y, y2]: [Opti
         title: chart.and_then(|c| c.child("title")).and_then(title_size),
         x: axis_text(x),
         y: axis_text(y),
-        y2: AxisText { title: None, ..axis_text(y2) },
+        y2: axis_text(y2),
         legend: chart.and_then(|c| c.child("legend")).and_then(|l| l.child("txPr")).and_then(props_size),
         data_labels,
         data_table: plot.and_then(|p| p.child("dTable")).and_then(|t| t.child("txPr")).and_then(props_size),

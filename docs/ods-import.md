@@ -50,7 +50,9 @@ Very hidden sheets are written as hidden, and threaded comments are written as n
 
 The axes of a chart keep their ends, steps, order, crossing, number format, labels and marks, and its
 bars their gap and overlap. The display unit of an axis is written in the extension LibreOffice uses for
-it (`loext:display-units`), which has the units from hundreds to trillions and no others.
+it (`loext:display-units`), which has the units from hundreds to trillions and no others. The small step
+of an axis is written as how many of them are in the large one: a step that is no whole part of the large
+one is rounded to one that is, and named as a loss, as is one beside an automatic large step.
 
 ## Example
 

@@ -49,10 +49,7 @@ pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
             "dataLabels" => c.data_labels = on,
             "dataTable" => crate::cmd::insert::update_data_table(c, p, Some(on))?,
             "gridlines" => c.gridlines = on,
-            "axisTitles" => {
-                c.x_title = on.then(|| c.x_title.clone().unwrap_or_else(|| "Axis Title".into()));
-                c.y_title = on.then(|| c.y_title.clone().unwrap_or_else(|| "Axis Title".into()));
-            }
+            "axisTitles" => name_axes(c, on),
             "smooth" => {
                 for s in &mut c.series {
                     s.smooth = on;
@@ -91,6 +88,14 @@ pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(())
     })
+}
+
+/// Gives each axis a name where it has none, the second one of the values when there are series on it; or takes their names away.
+fn name_axes(c: &mut Chart, on: bool) {
+    let second = c.series.iter().any(|series| series.secondary);
+    for (name, on) in [(&mut c.x_title, on), (&mut c.y_title, on), (&mut c.y2_title, on && second)] {
+        *name = on.then(|| name.take().unwrap_or_else(|| "Axis Title".into()));
+    }
 }
 
 /// The trendline `new` in the place of `old`: it keeps its name, its line and, while it is of the same kind, its intercept.
@@ -143,13 +148,7 @@ pub(super) fn quick_layout(s: &mut Session, p: &Json) -> Result<Json> {
         c.legend = legend;
         c.data_labels = labels;
         c.gridlines = grid;
-        if axes {
-            c.x_title.get_or_insert_with(|| "Axis Title".into());
-            c.y_title.get_or_insert_with(|| "Axis Title".into());
-        } else {
-            c.x_title = None;
-            c.y_title = None;
-        }
+        name_axes(c, axes);
         Ok(())
     })
 }
@@ -373,6 +372,9 @@ pub(super) fn format_series(s: &mut Session, p: &Json) -> Result<Json> {
         Some(_) => return Err(refused(mixed)),
     };
     with_chart(s, p, |c| {
+        if idx >= c.series.len() {
+            return Err(refused("no such series"));
+        }
         if secondary == Some(true) {
             if !second_axis_allowed(c, idx) {
                 return Err(refused("this series cannot have a second axis"));

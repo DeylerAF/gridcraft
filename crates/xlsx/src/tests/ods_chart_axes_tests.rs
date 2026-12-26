@@ -175,6 +175,21 @@ fn every_axis_reads_back_as_it_was_written() {
 }
 
 #[test]
+fn each_axis_has_its_own_name() {
+    let mut ch = made(ChartKind::ColumnClustered, true);
+    let names = ["Months", "Money", "Share & more"].map(|name| Some(name.to_string()));
+    [ch.x_title, ch.y_title, ch.y2_title] = names.clone();
+    let read = back(&ch);
+    assert_eq!([read.x_title, read.y_title, read.y2_title], names);
+    ch.y_title = None;
+    let read = back(&ch);
+    assert_eq!((read.y_title, read.y2_title.as_deref()), (None, Some("Share & more")));
+    // There is no such axis without a series on it.
+    ch.series[1].secondary = false;
+    assert_eq!(back(&ch).y2_title, None);
+}
+
+#[test]
 fn what_a_file_cannot_say_of_an_axis_is_told() {
     let report = |change: &dyn Fn(&mut ChartAxis)| {
         let mut ch = made(ChartKind::ColumnClustered, false);
@@ -184,6 +199,11 @@ fn what_a_file_cannot_say_of_an_axis_is_told() {
     assert_eq!(report(&|_| {}), "");
     assert!(report(&|a| a.log_base = Some(2.0)).contains("logarithmic axes"));
     assert!(report(&|a| a.unit = Some(AxisUnit { factor: 12.0, label: None })).contains("units of chart axes"));
+    let steps = |major, minor| report(&|a| (a.major, a.minor) = (major, Some(minor)));
+    assert_eq!((steps(Some(10.0), 2.5), steps(Some(0.3), 0.1), steps(Some(1000.0), 1.0)), Default::default());
+    for (major, minor) in [(Some(10.0), 4.0), (Some(10.0), 40.0), (Some(1e6), 1.0), (None, 4.0)] {
+        assert!(steps(major, minor).contains("small steps of chart axes"), "{major:?} {minor}");
+    }
     // The labels of another base stay at its powers.
     let mut ch = made(ChartKind::ColumnClustered, false);
     ch.axes.y.log_base = Some(100.0);

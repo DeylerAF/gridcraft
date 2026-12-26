@@ -182,6 +182,8 @@ pub(super) struct Ax<'a> {
     pub(super) line: Option<look::Grey>,
     /// The categories stand on the marks of this axis of values.
     pub(super) on_marks: bool,
+    /// The number format of its labels while they have that of the numbers.
+    pub(super) format: &'a str,
 }
 
 /// The side where `axis` stands, `near` or the one across from it, when it crosses `other`.
@@ -252,7 +254,7 @@ pub(super) fn axis_xml(a: &Ax<'_>) -> String {
         s.push_str(&title_xml(t, a.letters.title, upright));
     }
     let own = axis.number_format.as_deref();
-    let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"{}\"/>", esc_attr(own.unwrap_or("General")), u8::from(own.is_none()));
+    let _ = write!(s, "<c:numFmt formatCode=\"{}\" sourceLinked=\"{}\"/>", esc_attr(own.unwrap_or(a.format)), u8::from(own.is_none()));
     val(&mut s, "majorTickMark", name_of(&MARKS, &axis.marks));
     val(&mut s, "minorTickMark", name_of(&MARKS, &axis.minor_marks));
     val(&mut s, "tickLblPos", name_of(&LABELS, &axis.labels));

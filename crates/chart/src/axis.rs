@@ -22,8 +22,9 @@ pub struct Scale {
 }
 
 impl Scale {
-    /// Most labels an axis has: with a step of its own that needs more, the axis shows one in so many.
-    const MAX_TICKS: f64 = 50.0;
+    /// Most steps from one end of an axis to the other. Its ends at round values may add one at each side.
+    const MAX_STEPS: f64 = 50.0;
+    const MAX_TICKS: f64 = Self::MAX_STEPS + 2.0;
     /// Most small lines of a grid.
     const MAX_MINOR: usize = 500;
 
@@ -32,7 +33,7 @@ impl Scale {
         Scale { min, max, step, log: None, reversed: false }
     }
 
-    /// Tick values from `min` to `max` (at most 51); none is past `max`.
+    /// Tick values from `min` to `max` (at most 53); none is past `max`.
     pub fn ticks(&self) -> Vec<f64> {
         let span = self.max - self.min;
         if !(span.is_finite() && self.step.is_finite() && self.step > 0.0 && span > 0.0) {
@@ -61,7 +62,7 @@ impl Scale {
         if !(self.min > 0.0 && self.step > 1.0) {
             return vec![self.min];
         }
-        let n = ((self.max / self.min).ln() / self.step.ln() + 1e-6).floor();
+        let n = ((self.max.ln() - self.min.ln()) / self.step.ln() + 1e-6).floor();
         let every = (n / Self::MAX_TICKS).ceil().max(1.0);
         let times = self.step.powf(every);
         let n = (n / every).floor() as usize;
@@ -98,7 +99,7 @@ impl Scale {
     /// logarithmic scale has no place for what is not above zero: that is at its smallest value.
     pub(crate) fn place(&self, v: f64) -> f64 {
         let at = match self.log {
-            Some(_) if v > 0.0 => (v / self.min).ln() / (self.max / self.min).ln(),
+            Some(_) if v > 0.0 => (v.ln() - self.min.ln()) / (self.max.ln() - self.min.ln()),
             Some(_) => 0.0,
             None => (v - self.min) / (self.max - self.min),
         };
@@ -183,7 +184,8 @@ impl Extent {
             let room = from.abs().max(to.abs()).max(1.0);
             if min.is_some() { to = from + room } else { from = to - room }
         }
-        let step = axis.major_step().unwrap_or_else(|| nice_step(from, to));
+        let own = axis.major_step().and_then(|step| apart((to - from) / step).map(|times| step * times));
+        let step = own.unwrap_or_else(|| nice_step(from, to));
         let round = |end: f64| Some(clean(end * step)).filter(|v| (v / step).is_finite());
         let min = min.or_else(|| round((from / step + 1e-9).floor())).unwrap_or(from);
         let max = max.or_else(|| round((to / step - 1e-9).ceil())).unwrap_or(to);
@@ -207,8 +209,20 @@ impl Extent {
             min = max / base;
         }
         let step = axis.major_step().filter(|step| *step > 1.0).unwrap_or(base);
-        Scale { log: Some(base), ..Scale::even(min, max, step) }
+        let apart = apart((max.ln() - min.ln()) / step.ln()).unwrap_or(1.0);
+        Scale { log: Some(base), ..Scale::even(min, max, step.powf(apart)) }
     }
+}
+
+/// How many of its `steps` an axis has from one label to the next: one, else as many as leave few enough labels, and a round number
+/// of them, so that the labels are at round values. None when no number of them would do.
+fn apart(steps: f64) -> Option<f64> {
+    let needed = steps / Scale::MAX_STEPS;
+    if needed <= 1.0 {
+        return Some(1.0);
+    }
+    let power = 10f64.powf(needed.log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|times| times * power).find(|apart| *apart >= needed).filter(|apart| apart.is_finite())
 }
 
 pub(crate) fn clean(v: f64) -> f64 {
@@ -334,7 +348,8 @@ fn general_text(v: f64, step: Option<f64>) -> String {
     }
     match step {
         Some(s) if s.is_finite() && s > 0.0 && v.abs() < 1e11 && v.abs() >= 1e-9 => {
-            let d = (-s.log10().floor()).clamp(0.0, 10.0) as usize;
+            // A step worked out as a little less than 1 is 1.
+            let d = (-(s.log10() + 1e-9).floor()).clamp(0.0, 10.0) as usize;
             let t = format!("{:.*}", d, v);
             if t.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { "0".into() } else { t }
         }

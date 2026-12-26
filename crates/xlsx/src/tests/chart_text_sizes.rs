@@ -204,13 +204,14 @@ fn each_axis_keeps_its_own_sizes() {
         group("lineChart", 1, (3, 4)),
         ax("catAx", 1, "b", 0, title("1200") + &props("1800")),
         ax("valAx", 2, "l", 0, title("1600") + &props("1000")),
-        ax("valAx", 4, "r", 0, props("2000")),
+        ax("valAx", 4, "r", 0, title("1100") + &props("2000")),
         ax("catAx", 3, "b", 1, props("700")),
         "</c:plotArea></c:chart></c:chartSpace>".to_string(),
     ]
     .concat();
     let first = read(&xml);
-    let own = ChartText { x: axis(Some(12.0), Some(18.0)), y: axis(Some(16.0), Some(10.0)), y2: axis(None, Some(20.0)), ..ChartText::default() };
+    let own =
+        ChartText { x: axis(Some(12.0), Some(18.0)), y: axis(Some(16.0), Some(10.0)), y2: axis(Some(11.0), Some(20.0)), ..ChartText::default() };
     assert_eq!(first.text, own);
     assert!(first.series[1].secondary, "the line is on the second pair");
     let again = read(&write_chart(&Workbook::default(), 0, &first, "Book1"));

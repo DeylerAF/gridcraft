@@ -49,7 +49,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Axis",
             ["Format", "Current Selection"],
             None,
-            "{chart?, axis?: x|y|y2 (y2: of the series on the second axis; default y), shown?: bool, line?: bool|null (as usual), labels?: low|nextTo|high|none, marks?: none|in|out|cross, minorMarks?: none|in|out|cross, reversed?: bool, min?: number|null (from the data), max?: number|null, major?: number|null, minor?: number|null, logBase?: 2..1000|null, numberFormat?: code|null (that of the numbers), unit?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions|number, unitLabel?: bool|text, crosses?: auto|min|max|number (where it stands on the other axis), grid?: bool, minorGrid?: bool, onMarks?: bool (x: the first and the last category at the edges), labelEvery?: count|null}",
+            "{chart?, axis?: x|y|y2 (y2: of the series on the second axis; default y), shown?: bool, line?: bool|null (as usual), labels?: low|nextTo|high|none, marks?: none|in|out|cross, minorMarks?: none|in|out|cross, reversed?: bool, min?: number|null (from the data), max?: number|null, major?: number|null, minor?: number|null, logBase?: 2..1000|null, numberFormat?: code|null (that of the numbers), unit?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions|number above zero, unitLabel?: bool|text, crosses?: auto|min|max|number (where it stands on the other axis), grid?: bool, minorGrid?: bool, onMarks?: bool (x: the first and the last category at the edges), labelEvery?: count|null}",
             has_doc,
             set_axis
         ),

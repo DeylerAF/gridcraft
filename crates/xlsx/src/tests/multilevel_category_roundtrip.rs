@@ -52,6 +52,7 @@ fn workbook(categories: &str, values: &str) -> Workbook {
         first_slice_angle: 0,
         x_title: None,
         y_title: None,
+        y2_title: None,
         source: None,
         by_rows: false,
         pivot: None,

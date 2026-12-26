@@ -160,9 +160,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         Some("l") => LegendPos::Left,
         Some(_) => LegendPos::Right,
     };
-    let axis_title = |is_val: bool| -> Option<String> {
+    let axis_title = |scaling: &str, nth: usize| -> Option<String> {
         let pa = root?.path(&["chart", "plotArea"])?;
-        let ax = pa.kids("axis").find(|a| if is_val { a.child("valScaling").is_some() } else { a.child("catScaling").is_some() })?;
+        let ax = pa.kids("axis").filter(|a| a.child(scaling).is_some()).nth(nth)?;
         let title = ax.child("title")?;
         if let Some(v) = title.path(&["tx", "txData", "v"]).map(|v| v.text.trim()).filter(|t| !t.is_empty()) {
             return Some(v.to_string());
@@ -189,7 +189,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         title: chart.and_then(|c| c.child("title")).and_then(crate::chart::chartex_title_size),
         x: sizes("catScaling", 0),
         y: sizes("valScaling", 0),
-        y2: AxisText { title: None, ..sizes("valScaling", 1) },
+        y2: sizes("valScaling", 1),
         legend: chart.and_then(|c| c.child("legend")).and_then(|l| l.child("txPr")).and_then(crate::chart::props_size),
         data_labels: series_els.iter().find_map(|s| s.child("dataLabels").and_then(|l| l.child("txPr")).and_then(crate::chart::props_size)),
         data_table: None,
@@ -213,8 +213,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
-        x_title: dc.axis_titles.0.or_else(|| axis_title(false)),
-        y_title: dc.axis_titles.1.or_else(|| axis_title(true)),
+        x_title: dc.axis_titles.0.or_else(|| axis_title("catScaling", 0)),
+        y_title: dc.axis_titles.1.or_else(|| axis_title("valScaling", 0)),
+        y2_title: axis_title("valScaling", 1),
         source: None,
         by_rows: false,
         pivot: None,
@@ -512,7 +513,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         let own = labels(ch.text.y2, letters.y2.labels);
         let hidden = if ch.axes.y2.hidden { " hidden=\"1\"" } else { "" };
         let shown = if ch.axes.y2.labels == AxisLabels::None { "" } else { "<cx:tickLabels/>" };
-        let _ = write!(s, "<cx:axis id=\"2\"{hidden}><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/>{shown}{own}</cx:axis>");
+        let name = title(ch.y2_title.as_deref(), letters.y2.title);
+        let _ =
+            write!(s, "<cx:axis id=\"2\"{hidden}><cx:valScaling max=\"1\" min=\"0\"/>{name}<cx:units unit=\"percentage\"/>{shown}{own}</cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {

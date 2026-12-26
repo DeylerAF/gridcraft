@@ -2,6 +2,7 @@
 //! what the labels say, and their lines, marks and grids.
 
 use super::*;
+use crate::axis::Extent;
 use gridcraft_model::{AxisCrosses, AxisLabels, AxisMarks, AxisUnit, ChartAxis};
 
 const W: f32 = 600.0;
@@ -107,6 +108,29 @@ fn ends_that_leave_nothing_between_them_are_worked_out_from_the_numbers() {
     let c = bare(ChartKind::ColumnClustered, |c| c.axes.y.major = Some(0.001));
     let count = texts(&drawn(&c, &numbers)).len();
     assert!((3..=60).contains(&count), "{count}");
+}
+
+#[test]
+fn a_step_that_needs_too_many_labels_has_them_at_round_values() {
+    let ticks = |lo, hi, axis: ChartAxis| Extent::between(lo, hi).scale(true, &axis).ticks();
+    let step = |major| ChartAxis { major: Some(major), ..ChartAxis::default() };
+    // Ends from the numbers, and steps of next to nothing: halves.
+    let tiny = ticks(-3.0, 10.0, step(1e-10));
+    assert!((20..=52).contains(&tiny.len()) && tiny.contains(&0.0), "{tiny:?}");
+    assert!(tiny.iter().all(|v| (v * 2.0 - (v * 2.0).round()).abs() < 1e-6), "{tiny:?}");
+    // Between two ends that are fixed they begin at the first one.
+    let ends = |min, major| ChartAxis { min: Some(min), max: Some(5000.0), ..step(major) };
+    assert_eq!(ticks(0.0, 4000.0, ends(0.0, 0.3)), (0..=33).map(|n| f64::from(n) * 150.0).collect::<Vec<_>>());
+    assert_eq!(ticks(0.0, 4000.0, ends(7.0, 1.0))[..3], [7.0, 107.0, 207.0]);
+    // As many as an axis can have are all there.
+    assert_eq!(ticks(0.0, 4000.0, ends(0.0, 100.0)).len(), 51);
+    let powers = ChartAxis { log_base: Some(10.0), min: Some(1e-200), max: Some(1e200), ..ChartAxis::default() };
+    let powers = ticks(0.0, 1e100, powers);
+    assert!(powers.len() == 41 && powers.iter().any(|v| (v - 1.0).abs() < 1e-6), "{powers:?}");
+    // One that no number of steps makes usable leaves the axis its automatic ones.
+    assert_eq!(ticks(0.0, 4e299, ChartAxis { min: Some(0.0), max: Some(1e300), ..step(1e-299) }).len(), 6);
+    let p = drawn(&bare(ChartKind::ColumnClustered, |c| c.axes.y = step(1e-10)), &data(ChartKind::ColumnClustered, &[1.0, 5.0, -3.0, 10.0]));
+    assert!(texts(&p).iter().all(|t| t.len() <= 4), "{:?}", texts(&p));
 }
 
 #[test]
@@ -333,12 +357,39 @@ fn the_name_of_an_axis_is_beside_that_axis() {
     assert!(months.1 < a.1 && money.0 > hundred.0);
 }
 
-#[test]
-fn the_second_scale_has_an_axis_of_its_own() {
+/// Columns, and a line on the second axis.
+fn two_scales() -> ChartData {
     let mut numbers = data(ChartKind::ColumnClustered, &[120.0, 180.0]);
     let mut rate = series("Rate", &[0.2, 0.35], ORANGE, ChartKind::Line);
     (rate.secondary, rate.number_format) = (true, "0.00".into());
     numbers.series.push(rate);
+    numbers
+}
+
+#[test]
+fn the_second_axis_has_a_name_at_its_side() {
+    let named = |numbers: &ChartData, change: &dyn Fn(&mut Chart)| {
+        let c = bare(ChartKind::Combo, |c| {
+            (c.y_title, c.y2_title) = (Some("Money".into()), Some("Share".into()));
+            change(c);
+        });
+        drawn(&c, numbers)
+    };
+    let p = named(&two_scales(), &|_| {});
+    assert!(at(&p, "Money").0 < at(&p, "100").0 && at(&p, "Share").0 > at(&p, "0.30").0);
+    // Both at one side: each has room of its own.
+    let p = named(&two_scales(), &|c| c.axes.x.reversed = true);
+    assert!(at(&p, "Money").0 > at(&p, "100").0 && at(&p, "Share").0 < at(&p, "0.30").0);
+    let p = named(&two_scales(), &|c| c.axes.y2.crosses = AxisCrosses::Min);
+    assert!(at(&p, "Money").0 + 5.0 < at(&p, "Share").0 && at(&p, "Share").0 < at(&p, "100").0.min(at(&p, "0.30").0));
+    // Without a series on it there is no such axis, and nothing is written of it.
+    let p = named(&data(ChartKind::ColumnClustered, &[120.0, 180.0]), &|_| {});
+    assert!(!texts(&p).contains(&"Share"));
+}
+
+#[test]
+fn the_second_scale_has_an_axis_of_its_own() {
+    let numbers = two_scales();
     let drawn = |change: &dyn Fn(&mut ChartAxis)| {
         let p = drawn(&bare(ChartKind::Combo, |c| change(&mut c.axes.y2)), &numbers);
         texts(&p).into_iter().map(|text| (text.to_string(), at(&p, text).0)).collect::<Vec<_>>()

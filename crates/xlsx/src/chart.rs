@@ -551,33 +551,34 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         .unwrap_or_default();
     // The axis titles are the primary pair's (an axis of another pair, or of an empty group, holds
     // another scale's titles), else the first of their kind in the file; a shown axis before a
-    // deleted one.
+    // deleted one, but for the values the one of a secondary pair, which is an axis of its own here.
     let primary = |a: &El| a.child_val("axId").is_some_and(|id| primary_axes.contains(&id));
     let shown = |a: &El| !a.child("delete").is_some_and(|c| c.flag("val", true));
-    let first_of = |tags: &[&str], pos: &[&str]| -> Option<&El> {
+    // The value axis of the secondary pair: the last of its group, as the other one of a scatter is a value axis too,
+    // along the bottom or the top.
+    let secondary = pairs.iter().filter(|ids| !primary_axes.is_empty() && **ids != primary_axes);
+    let seconds: HashSet<&str> = secondary.filter_map(|ids| ids.iter().rev().copied().find(|id| val_sides.contains_key(id))).collect();
+    let of_second = |a: &El| a.child_val("axId").is_some_and(|id| seconds.contains(id));
+    let first_of = |tags: &[&str], pos: &[&str], values: bool| -> Option<&El> {
         let fits = |a: &&El| tags.contains(&a.name.as_str()) && (pos.is_empty() || a.child_val("axPos").is_some_and(|p| pos.contains(&p)));
         let axes = plot.into_iter().flat_map(|p| p.children.iter()).filter(fits);
-        let ranked: [&dyn Fn(&El) -> bool; 4] = [&|a| primary(a) && shown(a), &shown, &primary, &|_| true];
+        let ranked: [&dyn Fn(&El) -> bool; 4] = [&|a| primary(a) && shown(a), &|a| shown(a) && !(values && of_second(a)), &primary, &|_| true];
         ranked.into_iter().find_map(|r| axes.clone().find(|a| r(a)))
     };
     // The primary pair's group says whether its axes are both value axes (a scatter's).
     let primary_kind = drawing.iter().zip(&pairs).find(|(_, ids)| **ids == primary_axes).map_or(first_kind, |((_, k), _)| *k);
     let of_numbers = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
     let (x_ax, y_ax) = if of_numbers {
-        (first_of(&["valAx"], &["b", "t"]), first_of(&["valAx"], &["l", "r"]))
+        (first_of(&["valAx"], &["b", "t"], false), first_of(&["valAx"], &["l", "r"], true))
     } else {
-        (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
+        (first_of(&["catAx", "dateAx"], &[], false), first_of(&["valAx"], &[], true))
     };
-    // The value axis of the secondary pair: the last of its group, as the other one of a scatter is a value axis too,
-    // along the bottom or the top.
-    let secondary = pairs.iter().filter(|ids| !primary_axes.is_empty() && **ids != primary_axes);
-    let seconds: HashSet<&str> = secondary.filter_map(|ids| ids.iter().rev().copied().find(|id| val_sides.contains_key(id))).collect();
-    let of_second = |a: &El| a.child_val("axId").is_some_and(|id| seconds.contains(id));
     let of_second = |a: &&El| of_second(a) && !y_ax.is_some_and(|y| std::ptr::eq(y, *a));
     let of_seconds: Vec<&El> = plot.into_iter().flat_map(|p| p.kids("valAx")).filter(of_second).collect();
     let second = of_seconds.iter().find(|a| shown(a)).or(of_seconds.first()).copied();
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
+    let second_title = title_of(second);
     // Each series element with its axes and the kind its group draws it as (a line's markers and
     // a scatter's lines are the series' own), in the order the shared reader lists them.
     let ser_els: Vec<(&El, bool, ChartKind)> = groups
@@ -769,6 +770,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         first_slice_angle: dc.first_slice_angle,
         x_title: axis_titles.0,
         y_title: axis_titles.1,
+        y2_title: second_title,
         source: None,
         by_rows: false,
         pivot,
@@ -873,6 +875,16 @@ fn fit_axes(g: G, family: Axes) -> G {
         Axes::Horizontal => G::Bar { bar: true, grouping: "clustered" },
         Axes::Values => G::Scatter { lines: true },
     }
+}
+
+/// The format of the labels of an axis that takes the one of its numbers: Excel says percentages for stacks of 100 percent, and
+/// LibreOffice shows what the file says.
+fn linked_format(groups: &[(G, Vec<(usize, &Series)>)]) -> &'static str {
+    let percent = |g: &G| match g {
+        G::Bar { grouping, .. } | G::Line { grouping, .. } | G::Area { grouping } => *grouping == "percentStacked",
+        _ => false,
+    };
+    if !groups.is_empty() && groups.iter().all(|(g, _)| percent(g)) { "0%" } else { "General" }
 }
 
 fn group_for(k: ChartKind) -> G {
@@ -1560,6 +1572,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             title: ch.x_title.as_deref(),
             line: Some(look::AXIS),
             on_marks: false,
+            format: "General",
         }));
         s.push_str(&axis_xml(&Ax {
             letters: letters.y,
@@ -1576,6 +1589,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
                 _ => (primary_axes == Axes::Values).then_some(look::AXIS),
             },
             on_marks: x.on_marks,
+            format: linked_format(&primary),
         }));
     }
     // The secondary axes: their categories (or x values) hidden, in the order of the others, and their values on the far side.
@@ -1598,6 +1612,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             title: None,
             line: None,
             on_marks: false,
+            format: "General",
         }));
         s.push_str(&axis_xml(&Ax {
             letters: letters.y2,
@@ -1607,9 +1622,10 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             pos: side(val_pos, y2, &hidden),
             axis: y2,
             grid: y2.grid,
-            title: None,
+            title: ch.y2_title.as_deref(),
             line: None,
             on_marks: x.on_marks,
+            format: linked_format(&sec),
         }));
     }
     if let Some(t) = &ch.data_table {

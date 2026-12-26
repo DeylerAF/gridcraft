@@ -40,6 +40,7 @@ fn full(kind: ChartKind) -> Chart {
         data_labels: true,
         x_title: Some("Across".into()),
         y_title: Some("Up".into()),
+        y2_title: None,
         legend: LegendPos::Bottom,
         data_table: Some(ChartDataTable::default()),
         ..chart(1, kind, "A6", Some("A title"), list)

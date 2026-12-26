@@ -331,7 +331,13 @@ fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         Radar => radar(ctx, chart, data, area),
         _ => {
             let lying = matches!(chart.kind, BarClustered | BarStacked | BarStacked100);
-            let area = axis_titles(ctx, chart, area, lying);
+            // The one of the percentages of a Pareto chart, or that of the series which are not on the first one.
+            let second = match chart.kind {
+                Scatter | ScatterLines | Bubble | Histogram | Waterfall | BoxWhisker | Stock => false,
+                Pareto => true,
+                _ => !lying && data.series.iter().any(|s| s.secondary) && data.series.iter().any(|s| !s.secondary),
+            };
+            let area = axis_titles(ctx, chart, area, lying, second);
             if !area.ok() {
                 return;
             }

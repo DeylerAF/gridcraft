@@ -120,15 +120,36 @@ fn what_no_axis_can_have_changes_nothing() {
         json!({"labelEvery": 1.5}),
         json!({"axis": "z", "max": 80}),
         json!({"axis": "y2", "max": 80}),
+        // More than a file can say.
+        json!({"min": -1e301}),
+        json!({"max": 1e301}),
+        json!({"major": 1e305}),
+        json!({"crosses": 1e308}),
+        json!({"unit": 1e301}),
+        json!({"numberFormat": "0.0\"open"}),
+        // The names of the categories have no scale, and values are not one after another.
+        json!({"axis": "x", "min": 1}),
+        json!({"axis": "x", "logBase": 10}),
+        json!({"axis": "x", "unit": "thousands"}),
+        json!({"axis": "y", "onMarks": true}),
+        json!({"axis": "y", "labelEvery": 2}),
     ] {
         assert!(s.execute("chart.setAxis", wrong.clone()).is_err(), "{wrong}");
         assert_eq!(chart(&s), before, "{wrong}");
     }
     assert_eq!(s.execute("history.list", json!({})).unwrap(), steps);
-    for kind in ["pie", "doughnut", "treemap", "sunburst"] {
+    // Nothing of what it cannot have is no wrong word.
+    s.execute("chart.setAxis", json!({"axis": "x", "min": null, "unit": "none", "unitLabel": false})).unwrap();
+    s.execute("chart.setAxis", json!({"axis": "y", "onMarks": false, "labelEvery": null})).unwrap();
+    assert_eq!(chart(&s), before);
+    for kind in ["pie", "doughnut", "treemap", "sunburst", "funnel"] {
         let mut s = charted(json!({"type": kind}));
-        assert!(s.execute("chart.setAxis", json!({"max": 80})).is_err(), "{kind}");
+        assert!(s.execute("chart.setAxis", json!({"shown": false})).is_err(), "{kind}");
     }
+    // The axis across a scatter chart is one of values too.
+    let mut s = charted(json!({"type": "scatter"}));
+    assert_eq!(set(&mut s, "x", json!({"min": 1, "max": 5})).max, Some(5.0));
+    assert!(s.execute("chart.setAxis", json!({"axis": "x", "onMarks": true})).is_err());
 }
 
 #[test]
@@ -140,8 +161,10 @@ fn a_unit_has_its_name_beside_the_axis_unless_told_otherwise() {
     assert_eq!(unit(json!({"unit": 12})), Some((12.0, None)), "another unit keeps that");
     assert_eq!(unit(json!({"unitLabel": " dozens "})), Some((12.0, Some("dozens".into()))));
     assert_eq!(unit(json!({"unitLabel": true})), Some((12.0, Some(String::new()))));
-    assert_eq!(unit(json!({"unit": "none"})), None);
-    assert_eq!(unit(json!({"unitLabel": "of nothing"})), None);
+    assert_eq!(unit(json!({"unit": "none", "unitLabel": false})), None);
+    assert!(s.execute("chart.setAxis", json!({"unitLabel": "of nothing"})).is_err());
+    let error = s.execute("chart.setAxis", json!({"unit": "dozens"})).unwrap_err().to_string();
+    assert!(error.contains("trillions or a number above zero"), "{error}");
 }
 
 #[test]
@@ -155,7 +178,12 @@ fn a_series_goes_to_the_second_axis_and_back() {
     assert_eq!(set(&mut s, "y2", json!({"max": 90, "grid": true})), ChartAxis { max: Some(90.0), grid: true, ..c.axes.y2 });
     // One has to stay on the first one.
     assert!(s.execute("chart.formatSelection", json!({"series": 0, "secondary": true})).is_err());
-    assert!(s.execute("chart.formatSelection", json!({"series": 7, "secondary": true})).is_err());
+    for change in [json!({"secondary": true}), json!({"color": "#C00000"}), json!({"smooth": true}), json!({})] {
+        let mut missing = json!({"series": 2});
+        missing.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        let error = s.execute("chart.formatSelection", missing).unwrap_err().to_string();
+        assert!(error.contains("no such series"), "{error}");
+    }
     s.execute("chart.formatSelection", json!({"series": 1, "secondary": false})).unwrap();
     assert!(chart(&s).series.iter().all(|series| !series.secondary));
     // Without a word on either the series gets its automatic colour, as before.
@@ -277,12 +305,59 @@ fn bars_take_a_gap_and_an_overlap() {
     assert_eq!(bars(json!({"gapWidth": 50, "overlap": -20})), both(Some(50), Some(-20)));
     assert_eq!(bars(json!({"overlap": 30})), both(Some(50), Some(30)), "the other one stays");
     assert_eq!(bars(json!({"gapWidth": null, "overlap": null})), both(None, None));
-    assert_eq!(bars(json!({"gapWidth": 9000, "overlap": -900})), both(Some(500), Some(-100)));
+    assert_eq!(bars(json!({"gapWidth": 500, "overlap": -100})), both(Some(500), Some(-100)));
     assert_eq!(bars(json!({"gapWidth": 150, "overlap": 0})), both(None, None), "the usual ones are not said");
-    assert!(s.execute("chart.set", json!({"gapWidth": "wide"})).is_err());
+    for wrong in [json!({"gapWidth": "wide"}), json!({"gapWidth": 501}), json!({"gapWidth": -1}), json!({"overlap": 101}), json!({"overlap": 2.5})] {
+        assert!(s.execute("chart.set", wrong.clone()).is_err(), "{wrong}");
+        assert_eq!(chart(&s).bars, both(None, None), "{wrong}");
+    }
     let mut s = charted(json!({"type": "line"}));
     assert!(s.execute("chart.set", json!({"gapWidth": 50, "title": "Changed"})).is_err());
     assert_ne!(chart(&s).title.as_deref(), Some("Changed"));
+}
+
+#[test]
+fn the_bars_of_each_axis_have_a_gap_of_their_own() {
+    let mut s = charted(json!({"type": "column"}));
+    assert!(s.execute("chart.set", json!({"gapWidth": 40, "barsOn": "y2"})).is_err(), "all are on the first axis");
+    s.execute("chart.formatSelection", json!({"series": 1, "secondary": true})).unwrap();
+    let mut gaps = |change: Json| {
+        s.execute("chart.set", change).unwrap();
+        chart(&s).bars.map(|bars| (bars.gap, bars.overlap))
+    };
+    assert_eq!(gaps(json!({"gapWidth": 40, "barsOn": "y2"})), [(None, None), (Some(40), None)]);
+    assert_eq!(gaps(json!({"gapWidth": 300, "overlap": 25, "barsOn": "y"})), [(Some(300), Some(25)), (Some(40), None)]);
+    assert_eq!(gaps(json!({"gapWidth": 60})), [(Some(60), Some(25)), (Some(60), None)], "without a word of an axis all of them");
+    assert_eq!(gaps(json!({"gapWidth": null, "overlap": null, "barsOn": "y"})), [(None, None), (Some(60), None)]);
+    assert!(s.execute("chart.set", json!({"gapWidth": 40, "barsOn": "both"})).is_err());
+    // A line has none.
+    s.execute("chart.formatSelection", json!({"series": 1, "type": "line"})).unwrap();
+    assert!(s.execute("chart.set", json!({"gapWidth": 40, "barsOn": "y2"})).is_err());
+}
+
+#[test]
+fn the_second_axis_has_a_name_while_there_are_series_on_it() {
+    let mut s = charted(json!({"type": "column"}));
+    let names = |s: &Session| {
+        let c = chart(s);
+        [c.x_title, c.y_title, c.y2_title].map(Option::unwrap_or_default)
+    };
+    assert!(s.execute("chart.set", json!({"y2Title": "Share"})).is_err());
+    s.execute("chart.addElement", json!({"element": "axisTitles"})).unwrap();
+    assert_eq!(names(&s), ["Axis Title", "Axis Title", ""]);
+    s.execute("chart.formatSelection", json!({"series": 1, "secondary": true})).unwrap();
+    s.execute("chart.set", json!({"yTitle": "Money", "y2Title": "Share"})).unwrap();
+    s.execute("chart.addElement", json!({"element": "axisTitles"})).unwrap();
+    assert_eq!(names(&s), ["Axis Title", "Money", "Share"], "it gives a name only where there is none");
+    s.execute("chart.quickLayout", json!({"layout": 1})).unwrap();
+    assert_eq!(names(&s), ["", "", ""]);
+    s.execute("chart.quickLayout", json!({"layout": 5})).unwrap();
+    assert_eq!(names(&s), ["Axis Title"; 3]);
+    s.execute("chart.set", json!({"y2Title": null})).unwrap();
+    assert_eq!(names(&s), ["Axis Title", "Axis Title", ""]);
+    // An emptied name is none, not a name without letters.
+    s.execute("chart.set", json!({"xTitle": "", "yTitle": " "})).unwrap();
+    assert_eq!((chart(&s).x_title, chart(&s).y_title), (None, None));
 }
 
 #[test]
@@ -332,11 +407,12 @@ fn a_saved_chart_keeps_its_axes_and_its_bars() {
     set(&mut s, "x", json!({"reversed": true, "labels": "high", "line": true}));
     set(&mut s, "y", json!({"min": 1, "max": 90, "major": 30, "logBase": 3, "unit": "hundreds", "line": false}));
     set(&mut s, "y2", json!({"max": 90, "numberFormat": "0.00", "crosses": "min", "line": true}));
-    s.execute("chart.set", json!({"gapWidth": 33, "overlap": 10})).unwrap();
+    s.execute("chart.set", json!({"gapWidth": 33, "overlap": 10, "y2Title": "Share"})).unwrap();
+    s.execute("chart.set", json!({"gapWidth": 75, "barsOn": "y2"})).unwrap();
     let before = chart(&s);
     let bytes = gridcraft_xlsx::write_xlsx(&s.doc().unwrap().wb).unwrap();
     let (again, _) = gridcraft_xlsx::read_xlsx(&bytes).unwrap();
     let after = again.active().unwrap().charts[0].clone();
-    assert_eq!((after.axes, after.bars, after.vary), (before.axes, before.bars, before.vary));
+    assert_eq!((after.axes, after.bars, after.vary, after.y2_title), (before.axes, before.bars, before.vary, before.y2_title));
     assert_eq!(after.series.iter().map(|series| series.secondary).collect::<Vec<_>>(), [false, true]);
 }

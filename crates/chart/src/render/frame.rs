@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use super::axes::is_far;
 use super::legend::cat_label;
 use super::{Chart, ChartData, Ctx, DARK_TEXT, Fmt, HAlign, NO_FILL, Rgba, Scale, TEXT, VAlign, WHITE};
-use gridcraft_model::ChartAxis;
+use gridcraft_model::{ChartAxes, ChartAxis};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bx {
@@ -53,23 +53,28 @@ pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
 }
 
 /// Writes the names of the axes, each beside its own, and returns the room that they leave. `lying`: the values go to the right,
-/// so their axis is the one below.
-pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx, lying: bool) -> Bx {
-    let (x, y) = (&chart.axes.x, &chart.axes.y);
-    let x_name = (chart.x_title.as_deref(), ctx.sz.x.title, is_far(x, y));
-    let y_name = (chart.y_title.as_deref(), ctx.sz.y.title, is_far(y, x));
-    let (below, beside) = if lying { (y_name, x_name) } else { (x_name, y_name) };
+/// so their axis is the one below. `second`: some of the series have an axis of their own.
+pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx, lying: bool, second: bool) -> Bx {
+    let ChartAxes { x, y, y2 } = &chart.axes;
+    let names = [
+        (chart.x_title.as_deref(), ctx.sz.x.title, is_far(x, y), lying),
+        (chart.y_title.as_deref(), ctx.sz.y.title, is_far(y, x), !lying),
+        (chart.y2_title.as_deref().filter(|_| second), ctx.sz.y2.title, is_far(y2, x), !lying),
+    ];
     let row = |size: f32| size * 1.4 + 2.0;
-    let written = |name: Option<&str>| name.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
-    if let (Some(t), size, above) = (written(below.0), below.1, below.2) {
-        let t = ctx.fit(&t, size, area.w);
+    let written = |beside: bool| {
+        let own = names.into_iter().filter(move |name| name.3 == beside);
+        own.filter_map(|(name, size, far, _)| Some((name.map(str::trim).filter(|t| !t.is_empty())?, size, far)))
+    };
+    for (name, size, above) in written(false) {
+        let t = ctx.fit(name, size, area.w);
         let (at, align) = if above { (area.y, VAlign::Top) } else { (area.bottom(), VAlign::Bottom) };
         ctx.text(area.cx(), at, &t, size, TEXT, (HAlign::Center, align));
         area.h -= row(size);
         area.y += if above { row(size) } else { 0.0 };
     }
-    if let (Some(t), size, right) = (written(beside.0), beside.1, beside.2) {
-        let t = ctx.fit(&t, size, area.h);
+    for (name, size, right) in written(true) {
+        let t = ctx.fit(name, size, area.h);
         ctx.turned(if right { area.right() - row(size) } else { area.x }, area.cy(), &t, size);
         area.w -= row(size);
         area.x += if right { 0.0 } else { row(size) };

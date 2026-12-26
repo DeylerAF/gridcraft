@@ -144,8 +144,8 @@ impl Default for ChartAxis {
 }
 
 impl ChartAxis {
-    /// The largest number a file may give an axis: bigger ones are none.
-    const MAX_ABS: f64 = 1e300;
+    /// The largest number an axis can have: bigger ones are none.
+    pub const MAX_ABS: f64 = 1e300;
 
     fn number(value: Option<f64>) -> Option<f64> {
         value.filter(|v| v.is_finite() && v.abs() <= Self::MAX_ABS)

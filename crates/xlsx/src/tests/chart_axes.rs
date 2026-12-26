@@ -147,6 +147,29 @@ fn the_first_pair_is_known_when_its_categories_go_backwards() {
     assert_eq!(ch.series.iter().map(|s| (s.kind.is_some_and(ChartKind::has_bars), s.secondary)).collect::<Vec<_>>(), [(true, false), (false, true)]);
 }
 
+/// Columns whose values have no axis in sight, and a line on an axis of its own at the right, with a name.
+#[test]
+fn a_hidden_first_axis_of_the_values_is_not_the_second_one() {
+    let axis = |name: &str, id: u32, cross: u32, more: &str| format!("<c:{name}><c:axId val=\"{id}\"/>{more}<c:crossAx val=\"{cross}\"/></c:{name}>");
+    let title = "<c:title><c:tx><c:rich><a:p><a:r><a:t>Share</a:t></a:r></a:p></c:rich></c:tx></c:title>";
+    let limits = |max: u32| format!("<c:scaling><c:max val=\"{max}\"/></c:scaling>");
+    let plot = [
+        group("barChart", [1, 2]),
+        group("lineChart", [3, 4]),
+        axis("catAx", 1, 2, "<c:delete val=\"0\"/><c:axPos val=\"b\"/>"),
+        axis("valAx", 2, 1, &format!("{}<c:delete val=\"1\"/><c:axPos val=\"l\"/>", limits(5))),
+        axis("valAx", 4, 3, &format!("{}<c:delete val=\"0\"/><c:axPos val=\"r\"/>{title}<c:crosses val=\"max\"/>", limits(9))),
+        axis("catAx", 3, 4, "<c:delete val=\"1\"/><c:axPos val=\"b\"/>"),
+    ];
+    let first = read_plot(&plot.concat(), false);
+    let said = |ch: &Chart| {
+        let [y, y2] = [&ch.axes.y, &ch.axes.y2].map(|axis| (axis.hidden, axis.max));
+        (y, y2, ch.y_title.clone(), ch.y2_title.clone(), ch.series.iter().map(|s| s.secondary).collect::<Vec<_>>())
+    };
+    assert_eq!(said(&first), ((true, Some(5.0)), (false, Some(9.0)), None, Some("Share".into()), vec![false, true]));
+    assert_eq!(said(&again(&first).1), said(&first), "a save changes nothing of it");
+}
+
 /// Two series of columns, the second one on the second axis when `second`.
 fn made(second: bool) -> Chart {
     let mut list: Vec<Series> = ["B", "C"].map(|c| series(&format!("Data!${c}$1"), "Data!$A$2:$A$4", &format!("Data!${c}$2:${c}$4"))).into();
@@ -299,6 +322,25 @@ fn an_axis_is_written_in_the_order_of_the_schema() {
 }
 
 #[test]
+fn a_stack_of_a_hundred_percent_says_percentages() {
+    let codes = |change: &dyn Fn(&mut Chart)| {
+        let mut ch = made(true);
+        change(&mut ch);
+        let (root, back) = again(&ch);
+        assert_eq!((back.axes.y.number_format, back.axes.y2.number_format), (ch.axes.y.number_format.clone(), None));
+        let plot = root.path(&["chart", "plotArea"]).expect("a plot area");
+        let code = |el: &El| el.child("numFmt").and_then(|f| f.attr("formatCode")).map(str::to_string);
+        plot.kids("valAx").filter_map(code).collect::<Vec<_>>()
+    };
+    assert_eq!(codes(&|_| {}), ["General", "General"]);
+    assert_eq!(codes(&|ch| ch.kind = ChartKind::ColumnStacked), ["General", "General"]);
+    assert_eq!(codes(&|ch| ch.kind = ChartKind::ColumnStacked100), ["0%", "0%"]);
+    assert_eq!(codes(&|ch| (ch.kind, ch.axes.y.number_format) = (ChartKind::LineStacked100, Some("0.0".into()))), ["0.0", "0%"]);
+    // Only the axis of the stack.
+    assert_eq!(codes(&|ch| (ch.kind, ch.series[0].kind) = (ChartKind::Combo, Some(ChartKind::AreaStacked100))), ["0%", "General"]);
+}
+
+#[test]
 fn an_axis_says_the_side_where_it_stands() {
     let sides = |change: &dyn Fn(&mut Chart)| {
         let mut ch = made(true);
@@ -341,4 +383,7 @@ fn the_kinds_of_2016_keep_what_their_axes_say() {
     (ch.axes.y2.hidden, ch.gridlines) = (true, false);
     let read = back(&ch);
     assert_eq!((read.axes.y2.hidden, read.gridlines), (true, false));
+    [ch.x_title, ch.y_title, ch.y2_title] = [None, Some("Count".into()), Some("Part of all".into())];
+    let read = back(&ch);
+    assert_eq!([read.x_title, read.y_title, read.y2_title], [ch.x_title.clone(), ch.y_title.clone(), ch.y2_title.clone()]);
 }

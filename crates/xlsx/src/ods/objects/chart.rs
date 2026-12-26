@@ -345,6 +345,7 @@ fn read(root: &El, map: &SheetMap, theme: &Theme) -> Option<(Chart, Option<Strin
         first_slice_angle: first_slice(plot_props),
         x_title: x_axis.and_then(title_of),
         y_title: y_axis.and_then(title_of),
+        y2_title: axes::find(plot, "y", true).and_then(title_of),
         source: None,
         by_rows: false,
         pivot: None,

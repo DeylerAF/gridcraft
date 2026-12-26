@@ -73,7 +73,8 @@ pub(super) fn axes(styles: &mut Styles, chart: &Chart, plot: &Plot, losses: &mut
     xml.push_str(&one(styles, "y", "primary-y", &y, label, &y_title, losses));
     if chart.series.iter().any(|series| series.secondary) {
         let second = One { axis: &all.y2, reversed: all.y2.reversed, more: second, line: false, grid: all.y2.grid };
-        xml.push_str(&one(styles, "y", "secondary-y", &second, label, "", losses));
+        let name = styles.title(chart.y2_title.as_deref(), 10, super::TEXT, up);
+        xml.push_str(&one(styles, "y", "secondary-y", &second, label, &name, losses));
     }
     xml
 }
@@ -120,8 +121,16 @@ fn props(axis: &ChartAxis, reversed: bool, losses: &mut Losses) -> String {
     if log.is_some_and(|base| base != 10.0) {
         losses.features.insert("the bases of logarithmic axes (written as those of base 10)");
     }
-    if let Some(parts) = step.zip(axis.minor_step()).filter(|_| log.is_none()).map(|(step, minor)| (step / minor).round()).filter(|n| *n >= 1.0) {
-        say("chart:interval-minor-divisor", &parts.min(MAX_PARTS));
+    if let Some(minor) = axis.minor_step().filter(|_| log.is_none()) {
+        // The file says how many of them are in the distance between two labels.
+        let parts = step.map_or(0.0, |step| step / minor);
+        let whole = parts.round().min(MAX_PARTS);
+        if whole >= 1.0 {
+            say("chart:interval-minor-divisor", &whole);
+        }
+        if whole < 1.0 || (parts / whole - 1.0).abs() > 1e-6 {
+            losses.features.insert("small steps of chart axes that are not a whole part of the large ones");
+        }
     }
     say("chart:reverse-direction", &reversed);
     for (marks, inner, outer) in [
