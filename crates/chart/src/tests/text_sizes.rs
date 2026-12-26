@@ -134,3 +134,30 @@ fn the_largest_size_a_file_may_give_is_drawn_at_its_size() {
     assert_eq!(title.len(), 1, "the title is drawn once");
     assert!((title[0] - ChartText::MAX_PT * PT).abs() < 1e-3, "{title:?}");
 }
+
+#[test]
+fn the_value_of_a_tree_map_is_below_its_name() {
+    let d = sample(ChartKind::Treemap);
+    for (labels, data_labels) in [(9.0, 9.0), (24.0, 8.0), (8.0, 24.0)] {
+        let mut c = chart(ChartKind::Treemap);
+        c.data_labels = true;
+        c.text = ChartText { labels: Some(labels), data_labels: Some(data_labels), ..ChartText::default() };
+        let p = render(&c, &d, 900.0, 600.0, &ApproxMeasure);
+        assert_sane(&p, 900.0, 600.0);
+        let at = |starts: &dyn Fn(&str) -> bool| -> Vec<(f32, f32, f32)> {
+            let texts = p.iter().filter_map(|p| match p {
+                Prim::Text { x, y, text, size, .. } if starts(text) => Some((*x, *y, *size)),
+                _ => None,
+            });
+            texts.collect()
+        };
+        let names = at(&|text| text.len() == 2 && text.starts_with('Q'));
+        let values = at(&|text| text.starts_with('$'));
+        assert!(!values.is_empty() && names.len() >= values.len(), "{names:?} {values:?}");
+        for (x, y, _) in values {
+            let above = names.iter().filter(|(name_x, name_y, _)| *name_x == x && *name_y < y).max_by(|a, b| a.1.total_cmp(&b.1));
+            let (_, name_y, size) = above.unwrap_or_else(|| panic!("a value without a name: {names:?}"));
+            assert!((y - name_y - size * 1.4).abs() < 0.01, "{labels} {data_labels}: {name_y} + {size}, {y}");
+        }
+    }
+}

@@ -704,9 +704,9 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
         if b.w > 24.0 && b.h > ctx.sz.label * 1.6 {
             let name = ctx.fit(&cat_label(data, j), ctx.sz.label, b.w - 8.0);
             ctx.text(b.x + 4.0, b.y + 4.0, &name, ctx.sz.label, on(fill), (HAlign::Left, VAlign::Top));
-            if chart.data_labels && b.h > ctx.sz.data_labels * 3.2 {
+            if chart.data_labels && b.h > (ctx.sz.label + ctx.sz.data_labels) * 1.6 {
                 let t = ctx.fit(&f.format(v, None), ctx.sz.data_labels, b.w - 8.0);
-                ctx.text(b.x + 4.0, b.y + 4.0 + ctx.sz.data_labels * 1.4, &t, ctx.sz.data_labels, on(fill), (HAlign::Left, VAlign::Top));
+                ctx.text(b.x + 4.0, b.y + 4.0 + ctx.sz.label * 1.4, &t, ctx.sz.data_labels, on(fill), (HAlign::Left, VAlign::Top));
             }
         }
     }
