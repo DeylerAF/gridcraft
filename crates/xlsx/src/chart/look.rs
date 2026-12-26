@@ -16,6 +16,8 @@ pub(super) const TEXT: Grey = Grey(65_000, 35_000);
 const LABEL: Grey = Grey(75_000, 25_000);
 /// Grid lines, and the border of the chart.
 pub(super) const GRID: Grey = Grey(15_000, 85_000);
+/// The lines of the grid between those.
+pub(super) const MINOR_GRID: Grey = Grey(5_000, 95_000);
 /// The line of an axis, and those of a data table.
 pub(super) const AXIS: Grey = Grey(25_000, 75_000);
 /// The lines and the bodies of a stock chart.

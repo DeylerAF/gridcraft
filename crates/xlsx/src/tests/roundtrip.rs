@@ -525,6 +525,9 @@ fn sample() -> Workbook {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     };
     for kind in [
         ChartKind::ColumnClustered,
@@ -3116,6 +3119,9 @@ fn issue_778_xlsx_xml_import_save_reopen_roundtrip() {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     });
     wb.sheets[0] = Arc::new(s);
 

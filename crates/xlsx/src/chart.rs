@@ -10,16 +10,20 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    AxisText, Chart, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind,
-    Workbook,
+    AxisText, BarSpacing, Chart, ChartAxes, ChartAxis, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series,
+    SparklineEmpty, Trendline, TrendlineKind, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
 
+mod axes;
 mod look;
 mod sizes;
 
+use axes::{Ax, axis_xml, side};
+
+pub(crate) use axes::{ChartexAx, chartex_axis_xml, read_chartex as read_chartex_axes};
 pub(crate) use look::{chartex_letters, chartex_text, chartex_title};
 pub(crate) use sizes::{chartex_title_size, props_size};
 
@@ -160,11 +164,13 @@ const MAX_CHART_CACHED_POINTS: usize = 16_777_216;
 pub(crate) struct ChartReadBudget {
     remaining: usize,
     pub(crate) exceeded: bool,
+    /// Excel 2007 wrote the workbook: what its charts leave out is what was usual in it, not what the standard says.
+    pub(crate) excel_2007: bool,
 }
 
 impl ChartReadBudget {
     pub(crate) fn new() -> Self {
-        Self { remaining: MAX_CHART_CACHED_POINTS, exceeded: false }
+        Self { remaining: MAX_CHART_CACHED_POINTS, exceeded: false, excel_2007: false }
     }
 }
 
@@ -517,12 +523,19 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     let first_kind = drawing.first().map_or_else(|| map_chart_type(dc.kind, plot), |(_, k)| *k);
     // The primary axes are the pair whose value axis sits left or bottom (a secondary pair is on
     // the right or top), else the first group's; series on other axes are secondary.
+    let backwards: HashSet<&str> = plot
+        .into_iter()
+        .flat_map(|p| p.children.iter())
+        .filter(|a| a.path(&["scaling", "orientation"]).and_then(|o| o.attr("val")) == Some("maxMin"))
+        .filter_map(|a| a.child_val("axId"))
+        .collect();
     let mut val_sides: HashMap<&str, &str> = HashMap::new();
     for a in plot.into_iter().flat_map(|p| p.kids("valAx")) {
         #[cfg(test)]
         VAL_AXIS_VISITS.with(|n| n.set(n.get().saturating_add(1)));
         if let (Some(id), Some(pos)) = (a.child_val("axId"), a.child_val("axPos")) {
-            val_sides.entry(id).or_insert(pos);
+            let backwards = a.child_val("crossAx").is_some_and(|other| backwards.contains(other));
+            val_sides.entry(id).or_insert(axes::usual_side(pos, backwards));
         }
     }
     let pairs: Vec<Vec<&str>> = drawing.iter().map(|(g, _)| ax_ids(g)).collect();
@@ -549,7 +562,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     };
     // The primary pair's group says whether its axes are both value axes (a scatter's).
     let primary_kind = drawing.iter().zip(&pairs).find(|(_, ids)| **ids == primary_axes).map_or(first_kind, |((_, k), _)| *k);
-    let (x_ax, y_ax) = if matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble) {
+    let of_numbers = matches!(primary_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    let (x_ax, y_ax) = if of_numbers {
         (first_of(&["valAx"], &["b", "t"]), first_of(&["valAx"], &["l", "r"]))
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
@@ -559,7 +573,9 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     let secondary = pairs.iter().filter(|ids| !primary_axes.is_empty() && **ids != primary_axes);
     let seconds: HashSet<&str> = secondary.filter_map(|ids| ids.iter().rev().copied().find(|id| val_sides.contains_key(id))).collect();
     let of_second = |a: &El| a.child_val("axId").is_some_and(|id| seconds.contains(id));
-    let second = plot.into_iter().flat_map(|p| p.kids("valAx")).find(|a| of_second(a) && shown(a) && !y_ax.is_some_and(|y| std::ptr::eq(y, *a)));
+    let of_second = |a: &&El| of_second(a) && !y_ax.is_some_and(|y| std::ptr::eq(y, *a));
+    let of_seconds: Vec<&El> = plot.into_iter().flat_map(|p| p.kids("valAx")).filter(of_second).collect();
+    let second = of_seconds.iter().find(|a| shown(a)).or(of_seconds.first()).copied();
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
     // Each series element with its axes and the kind its group draws it as (a line's markers and
@@ -575,6 +591,10 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         .collect();
     let series_labels = dc.series.iter().any(|s| s.data_labels == Some(true));
     let pivot = dc.pivot_source.as_deref().map(strip_book).filter(|n| !n.is_empty()).map(str::to_string);
+    // Whether each point has a colour of its own, where the chart says other than its kind has anyway.
+    let round = matches!(first_kind, ChartKind::Pie | ChartKind::Doughnut);
+    let vary = drawing.first().map(|(g, _)| g.child("varyColors").is_some_and(|c| c.flag("val", true))).filter(|vary| *vary != round);
+    let varied = vary.unwrap_or(round) && (round || dc.series.len() == 1);
     let mut of_first = None;
     let series = dc
         .series
@@ -585,10 +605,11 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 Some((el, sec, k)) => (Some(el), sec, k),
                 None => (None, s.secondary_axis, s.kind.map_or(first_kind, |k| map_chart_type(k, plot))),
             };
-            let filled = {
+            let of_lines = {
                 use ChartKind::*;
-                !matches!(drawn, Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines | Radar)
+                matches!(drawn, Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers | Scatter | ScatterLines)
             };
+            let filled = !of_lines && drawn != ChartKind::Radar;
             // The line around a shape is not its colour, but where nothing else of it shows.
             let of_line = if filled && s.fill.is_none() { None } else { s.line.as_ref() };
             let color = s
@@ -622,7 +643,8 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             // The first one has the colour of the first series, if that has one.
             let of_first = *of_first.get_or_insert(color);
             let first = if round { of_first } else { color };
-            let automatic = |at: u32| if round && (at > 0 || first.is_none()) { accent(at) } else { first };
+            let varied = varied && (round || color.is_none());
+            let automatic = |at: u32| if varied && (at > 0 || first.is_none()) { accent(at) } else { first };
             let points = sel
                 .into_iter()
                 .flat_map(|e| e.kids("dPt"))
@@ -649,7 +671,11 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
                 secondary: sec,
                 kind: None,
                 quartiles: Default::default(),
-                smooth: sel.map_or(s.smooth, |e| e.child("smooth").is_some_and(|c| c.flag("val", true))),
+                // A line that says nothing of it is a curve, but in a file of Excel 2007.
+                smooth: sel.map_or(s.smooth, |e| match e.child("smooth") {
+                    Some(own) => own.flag("val", true),
+                    None => !budget.excel_2007 && of_lines && drawn != ChartKind::Scatter,
+                }),
                 trendlines: s.trendlines.iter().map(|t| map_trendline(t, trendline_els.next())).collect(),
                 points,
                 number_format: values_el
@@ -683,6 +709,14 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             s
         })
         .collect();
+    // How wide the bars of each pair of axes are.
+    let bars = [false, true].map(|second| {
+        let of = drawing
+            .iter()
+            .zip(&pairs)
+            .find(|((g, _), ids)| matches!(g.name.as_str(), "barChart" | "bar3DChart") && (!ids.is_empty() && **ids != primary_axes) == second);
+        of.map_or_else(BarSpacing::default, |((g, kind), _)| bar_spacing(g, *kind))
+    });
     let legend = match dc.legend.as_deref() {
         None => LegendPos::None,
         Some("b") => LegendPos::Bottom,
@@ -703,6 +737,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         },
         None => dc.title,
     };
+    let (axes, gridlines) = axes::read([x_ax, y_ax, second], of_numbers, budget.excel_2007);
     let mut ch = Chart {
         id: 0,
         kind: first_kind,
@@ -717,7 +752,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
             vertical_border: t.vertical_border,
             outline: t.outline,
         }),
-        gridlines: dc.gridlines,
+        gridlines,
         // Excel can wrap the legacy chart style in mc:AlternateContent.
         // The c14 Choice uses different IDs, so read the c:style Fallback.
         style: root
@@ -739,10 +774,25 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         pivot,
         plotted: root.and_then(|r| r.child("chart")).map(plotted).unwrap_or_default(),
         text: sizes::chart_text(root, plot, [x_ax, y_ax, second]),
+        axes,
+        bars,
+        vary,
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
     (ch, caches)
+}
+
+/// How wide the bars of a group of them, of `kind`, are. Excel has the bars of a stack beside each other when the group does not say
+/// how much of them lies over each other, but not those with depth, which cannot say it.
+fn bar_spacing(group: &El, kind: ChartKind) -> BarSpacing {
+    // A strict file has a percent sign after them.
+    let number = |name: &str| {
+        let own = group.child_val(name)?.trim().trim_end_matches('%').parse::<f64>().ok()?;
+        own.is_finite().then(|| own.round() as i64)
+    };
+    let overlap = if group.name == "bar3DChart" { None } else { number("overlap").or(group.kids("ser").nth(1).map(|_| 0)) };
+    BarSpacing::new(number("gapWidth"), overlap, kind)
 }
 
 /// Which cells of its data a chart plots. Excel leaves out the elements of what it does by default.
@@ -1270,35 +1320,44 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
         series.iter().map(|(i, s)| series_xml(s, *i, g, ch, kinds.get(*i).copied().unwrap_or(ChartKind::ColumnClustered), wb, si)).collect();
     let dl = dlbls(ch.data_labels, g, Letters::of(ch).data_labels, ChartText::clean(ch.text.data_labels).is_some());
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
+    let vary = u8::from(ch.vary.unwrap_or(matches!(g, G::Pie | G::Doughnut)));
     match g {
         G::Bar { bar, grouping } => {
-            let overlap = if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() };
+            let kind = if grouping == "clustered" { ChartKind::ColumnClustered } else { ChartKind::ColumnStacked };
+            // The pair of axes that the second one of the values belongs to has the higher numbers.
+            let spacing = ch.bars[usize::from(axes.0 > 2)];
+            let (gap, overlap) = (spacing.gap(kind), spacing.overlap(kind));
+            let overlap = if overlap == 0 && grouping == "clustered" { String::new() } else { format!("<c:overlap val=\"{overlap}\"/>") };
             format!(
-                "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/>{overlap}{ax}</c:barChart>",
+                "<c:barChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"{vary}\"/>{sers}{dl}<c:gapWidth val=\"{gap}\"/>{overlap}{ax}</c:barChart>",
                 if bar { "bar" } else { "col" }
             )
         }
         // Each series states its own markers; an empty group's say whether the chart has them.
         G::Line { grouping, markers } => format!(
-            "<c:lineChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:marker val=\"{}\"/>{ax}</c:lineChart>",
+            "<c:lineChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"{vary}\"/>{sers}{dl}<c:marker val=\"{}\"/>{ax}</c:lineChart>",
             u8::from(markers || !series.is_empty())
         ),
-        G::Pie => format!("<c:pieChart><c:varyColors val=\"1\"/>{sers}{dl}<c:firstSliceAng val=\"{}\"/></c:pieChart>", ch.first_slice_angle % 360),
+        G::Pie => {
+            format!("<c:pieChart><c:varyColors val=\"{vary}\"/>{sers}{dl}<c:firstSliceAng val=\"{}\"/></c:pieChart>", ch.first_slice_angle % 360)
+        }
         G::Doughnut => format!(
-            "<c:doughnutChart><c:varyColors val=\"1\"/>{sers}{dl}<c:firstSliceAng val=\"{}\"/><c:holeSize val=\"{}\"/></c:doughnutChart>",
+            "<c:doughnutChart><c:varyColors val=\"{vary}\"/>{sers}{dl}<c:firstSliceAng val=\"{}\"/><c:holeSize val=\"{}\"/></c:doughnutChart>",
             ch.first_slice_angle % 360,
             ch.hole_size.clamp(10, 90)
         ),
-        G::Area { grouping } => format!("<c:areaChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:areaChart>"),
+        G::Area { grouping } => format!("<c:areaChart><c:grouping val=\"{grouping}\"/><c:varyColors val=\"{vary}\"/>{sers}{dl}{ax}</c:areaChart>"),
         // Each series states its own lines; an empty group's style says whether the chart has them.
         G::Scatter { lines } => {
             let style = if lines || !series.is_empty() { "lineMarker" } else { "marker" };
-            format!("<c:scatterChart><c:scatterStyle val=\"{style}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:scatterChart>")
+            format!("<c:scatterChart><c:scatterStyle val=\"{style}\"/><c:varyColors val=\"{vary}\"/>{sers}{dl}{ax}</c:scatterChart>")
         }
         G::Bubble => {
-            format!("<c:bubbleChart><c:varyColors val=\"0\"/>{sers}{dl}<c:bubbleScale val=\"100\"/><c:showNegBubbles val=\"0\"/>{ax}</c:bubbleChart>")
+            format!(
+                "<c:bubbleChart><c:varyColors val=\"{vary}\"/>{sers}{dl}<c:bubbleScale val=\"100\"/><c:showNegBubbles val=\"0\"/>{ax}</c:bubbleChart>"
+            )
         }
-        G::Radar => format!("<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:radarChart>"),
+        G::Radar => format!("<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"{vary}\"/>{sers}{dl}{ax}</c:radarChart>"),
         G::Stock => format!(
             "<c:stockChart>{sers}{dl}<c:hiLowLines>{}</c:hiLowLines>{}{ax}</c:stockChart>",
             look::line_as_wide(look::STOCK, 15_875),
@@ -1309,13 +1368,18 @@ fn group_xml(g: G, series: &[(usize, &Series)], kinds: &[ChartKind], ch: &Chart,
 
 /// The title `t` in letters of `size`, read upwards when it stands beside an axis (`upright`).
 fn title_xml(t: &str, size: u32, upright: bool) -> String {
+    format!("<c:title>{}<c:overlay val=\"0\"/></c:title>", rich_xml(t, size, upright))
+}
+
+/// The text `t` of a title, or of the unit of an axis.
+fn rich_xml(t: &str, size: u32, upright: bool) -> String {
     let turn = if upright { " rot=\"-5400000\" vert=\"horz\"" } else { "" };
-    let mut s = format!("<c:title><c:tx><c:rich><a:bodyPr{turn}/><a:lstStyle/>");
+    let mut s = format!("<c:tx><c:rich><a:bodyPr{turn}/><a:lstStyle/>");
     let (all, run) = (look::letters("defRPr", size, look::TEXT), look::letters("rPr", size, look::TEXT));
     for line in t.split('\n') {
         let _ = write!(s, "<a:p><a:pPr>{all}</a:pPr><a:r>{run}<a:t>{}</a:t></a:r></a:p>", esc(line));
     }
-    s.push_str("</c:rich></c:tx><c:overlay val=\"0\"/></c:title>");
+    s.push_str("</c:rich></c:tx>");
     s
 }
 
@@ -1362,52 +1426,6 @@ impl Letters {
             data_table: look::hundredths(t.data_table_pt(), look::LETTERS),
         }
     }
-}
-
-struct Ax<'a> {
-    letters: AxisLetters,
-    cat: bool,
-    id: u32,
-    cross: u32,
-    pos: &'a str,
-    delete: bool,
-    grid: bool,
-    title: Option<&'a str>,
-    crosses_max: bool,
-    /// The grey of its line; without one it has none.
-    line: Option<look::Grey>,
-}
-
-fn axis_xml(a: &Ax<'_>) -> String {
-    let mut s = format!(
-        "<c:{0}><c:axId val=\"{1}\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"{2}\"/><c:axPos val=\"{3}\"/>",
-        if a.cat { "catAx" } else { "valAx" },
-        a.id,
-        a.delete as u8,
-        a.pos
-    );
-    if a.grid {
-        let _ = write!(s, "<c:majorGridlines>{}</c:majorGridlines>", look::line(look::GRID).replace("<a:noFill/><a:ln", "<a:ln"));
-    }
-    if let Some(t) = a.title {
-        s.push_str(&title_xml(t, a.letters.title, matches!(a.pos, "l" | "r")));
-    }
-    let _ = write!(
-        s,
-        "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"{}\"/>{}{}<c:crossAx val=\"{}\"/><c:crosses val=\"{}\"/>",
-        // At the edge of the plot, also where the axis itself crosses it further in, at zero.
-        if a.crosses_max { "nextTo" } else { "low" },
-        a.line.map_or_else(|| look::PLAIN.to_string(), look::line),
-        look::text(a.letters.labels),
-        a.cross,
-        if a.crosses_max { "max" } else { "autoZero" }
-    );
-    if a.cat {
-        s.push_str("<c:auto val=\"1\"/><c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"0\"/></c:catAx>");
-    } else {
-        s.push_str("<c:crossBetween val=\"between\"/></c:valAx>");
-    }
-    s
 }
 
 /// A PivotChart link without the workbook in brackets: `[Book.xlsx]Sheet2!PT` → `Sheet2!PT`.
@@ -1523,6 +1541,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     let family = |gs: &[(G, Vec<(usize, &Series)>)]| gs.iter().map(|(g, _)| axes_of(*g)).find(|a| *a != Axes::None).unwrap_or(Axes::None);
     let primary_axes = family(&primary);
     // The primary axes, placed by their kind.
+    let ChartAxes { x, y, y2 } = &ch.axes;
     let (cat, cat_pos, val_pos) = match primary_axes {
         Axes::None => (true, "", ""),
         Axes::Values => (false, "b", "l"),
@@ -1535,61 +1554,62 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             cat,
             id: 1,
             cross: 2,
-            pos: cat_pos,
-            delete: false,
-            grid: false,
+            pos: side(cat_pos, x, y),
+            axis: x,
+            grid: x.grid,
             title: ch.x_title.as_deref(),
-            crosses_max: false,
             line: Some(look::AXIS),
+            on_marks: false,
         }));
         s.push_str(&axis_xml(&Ax {
             letters: letters.y,
             cat: false,
             id: 2,
             cross: 1,
-            pos: val_pos,
-            delete: false,
+            pos: side(val_pos, y, x),
+            axis: y,
             grid: ch.gridlines,
             title: ch.y_title.as_deref(),
-            crosses_max: false,
             // That of a scatter chart is where x is nothing; those of a radar chart are its spokes.
             line: match ch.kind {
                 ChartKind::Radar => Some(look::GRID),
                 _ => (primary_axes == Axes::Values).then_some(look::AXIS),
             },
+            on_marks: x.on_marks,
         }));
     }
-    // The secondary axes: their categories (or x values) hidden, their values on the far side.
+    // The secondary axes: their categories (or x values) hidden, in the order of the others, and their values on the far side.
     let (cat, cat_pos, val_pos) = match family(&sec) {
         Axes::None => (true, "", ""),
-        Axes::Values => (false, "b", "r"),
-        Axes::Horizontal => (true, "l", "t"),
-        Axes::Category => (true, "b", "r"),
+        Axes::Values => (false, "b", "l"),
+        Axes::Horizontal => (true, "l", "b"),
+        Axes::Category => (true, "b", "l"),
     };
     if !cat_pos.is_empty() {
+        let hidden = ChartAxis { hidden: true, line: Some(false), reversed: x.reversed, ..ChartAxis::default() };
         s.push_str(&axis_xml(&Ax {
             letters: letters.x,
             cat,
             id: 3,
             cross: 4,
-            pos: cat_pos,
-            delete: true,
+            pos: side(cat_pos, &hidden, y2),
+            axis: &hidden,
             grid: false,
             title: None,
-            crosses_max: false,
             line: None,
+            on_marks: false,
         }));
         s.push_str(&axis_xml(&Ax {
             letters: letters.y2,
             cat: false,
             id: 4,
             cross: 3,
-            pos: val_pos,
-            delete: false,
-            grid: false,
+            pos: side(val_pos, y2, &hidden),
+            axis: y2,
+            grid: y2.grid,
             title: None,
-            crosses_max: true,
             line: None,
+            on_marks: x.on_marks,
         }));
     }
     if let Some(t) = &ch.data_table {

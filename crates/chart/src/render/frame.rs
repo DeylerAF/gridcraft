@@ -1,7 +1,9 @@
 use std::borrow::Cow;
 
+use super::axes::is_far;
 use super::legend::cat_label;
-use super::{AXIS, Chart, ChartData, Ctx, DARK_TEXT, Fmt, GRID, HAIRLINE, HAlign, NO_FILL, PI, Prim, Rgba, Scale, TEXT, VAlign, WHITE};
+use super::{Chart, ChartData, Ctx, DARK_TEXT, Fmt, HAlign, NO_FILL, Rgba, Scale, TEXT, VAlign, WHITE};
+use gridcraft_model::ChartAxis;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Bx {
@@ -27,6 +29,10 @@ impl Bx {
     pub(super) fn cy(&self) -> f32 {
         self.y + self.h / 2.0
     }
+    /// Whether a point is in it, or as good as on its edge.
+    pub(super) fn holds(&self, [x, y]: [f32; 2]) -> bool {
+        (self.x - 0.5..=self.right() + 0.5).contains(&x) && (self.y - 0.5..=self.bottom() + 0.5).contains(&y)
+    }
 }
 
 /// Text colour readable on `fill`; what has none is as light as the chart.
@@ -46,31 +52,27 @@ pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
     }
 }
 
-pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
-    let (size, upright) = (ctx.sz.x.title, ctx.sz.y.title);
+/// Writes the names of the axes, each beside its own, and returns the room that they leave. `lying`: the values go to the right,
+/// so their axis is the one below.
+pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx, lying: bool) -> Bx {
+    let (x, y) = (&chart.axes.x, &chart.axes.y);
+    let x_name = (chart.x_title.as_deref(), ctx.sz.x.title, is_far(x, y));
+    let y_name = (chart.y_title.as_deref(), ctx.sz.y.title, is_far(y, x));
+    let (below, beside) = if lying { (y_name, x_name) } else { (x_name, y_name) };
     let row = |size: f32| size * 1.4 + 2.0;
-    if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, size, area.w);
-        ctx.text(area.cx(), area.bottom(), &t, size, TEXT, (HAlign::Center, VAlign::Bottom));
+    let written = |name: Option<&str>| name.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string);
+    if let (Some(t), size, above) = (written(below.0), below.1, below.2) {
+        let t = ctx.fit(&t, size, area.w);
+        let (at, align) = if above { (area.y, VAlign::Top) } else { (area.bottom(), VAlign::Bottom) };
+        ctx.text(area.cx(), at, &t, size, TEXT, (HAlign::Center, align));
         area.h -= row(size);
+        area.y += if above { row(size) } else { 0.0 };
     }
-    if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, upright, area.h);
-        if !t.is_empty() {
-            ctx.out.push(Prim::Text {
-                x: area.x,
-                y: area.cy(),
-                text: t,
-                size: upright,
-                color: TEXT,
-                bold: false,
-                align: HAlign::Center,
-                valign: VAlign::Top,
-                rotation: -PI / 2.0,
-            });
-        }
-        area.x += row(upright);
-        area.w -= row(upright);
+    if let (Some(t), size, right) = (written(beside.0), beside.1, beside.2) {
+        let t = ctx.fit(&t, size, area.h);
+        ctx.turned(if right { area.right() - row(size) } else { area.x }, area.cy(), &t, size);
+        area.w -= row(size);
+        area.x += if right { 0.0 } else { row(size) };
     }
     area
 }
@@ -113,7 +115,7 @@ impl<'a> Labels<'a> {
         }
     }
     /// Widest of the first 2,000 labels at `size`.
-    fn widest(&self, ctx: &Ctx, size: f32) -> f32 {
+    pub(super) fn widest(&self, ctx: &Ctx, size: f32) -> f32 {
         (0..self.len().min(2000)).map(|j| ctx.tw(&self.get(j), size)).fold(0.0f32, f32::max)
     }
 }
@@ -121,10 +123,29 @@ impl<'a> Labels<'a> {
 pub(super) enum CatAxis<'a> {
     /// Category labels and, for a multi-level axis, the outer levels (nearest the labels first;
     /// one entry per category, non-empty where a group starts; a missing entry counts as empty).
-    Labels(Labels<'a>, &'a [&'a [String]]),
+    /// With `on_marks` the first category stands at one end of the axis and the last one at the other.
+    Labels {
+        labels: Labels<'a>,
+        outer: &'a [&'a [String]],
+        on_marks: bool,
+    },
     /// A data table supplies the labels below a vertical chart. Its stub must clear the plot.
     Table(Labels<'a>, f32),
-    Numeric(Scale, &'a Fmt),
+    Numeric(ValAxis<'a>),
+}
+
+impl<'a> CatAxis<'a> {
+    /// These labels, each one in the middle of its place.
+    pub(super) fn of(labels: Labels<'a>) -> Self {
+        CatAxis::Labels { labels, outer: &[], on_marks: false }
+    }
+    /// How many places for a category the axis has.
+    pub(super) fn slots(&self) -> usize {
+        match self {
+            CatAxis::Labels { labels, .. } | CatAxis::Table(labels, _) => labels.len().max(1),
+            CatAxis::Numeric(_) => 1,
+        }
+    }
 }
 
 /// Groups of an outer category level: `(first, end)` index pairs, a group starting at every
@@ -135,165 +156,19 @@ pub(super) fn level_groups(level: &[String], n: usize) -> Vec<(usize, usize)> {
     starts.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).collect()
 }
 
+/// An axis of numbers.
 pub(super) struct ValAxis<'a> {
     pub(super) scale: Scale,
     pub(super) fmt: &'a Fmt,
+    pub(super) axis: &'a ChartAxis,
 }
 
 impl ValAxis<'_> {
-    fn labels(&self) -> Vec<(f64, String)> {
-        self.scale.ticks().into_iter().map(|v| (v, self.fmt.format(v, Some(self.scale.step)))).collect()
-    }
-}
-
-/// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
-pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: bool) -> Bx {
-    // the letters of the categories (or of the x values), of the values and of those of the second scale
-    let (ls, ys, y2s) = (ctx.sz.x.labels, ctx.sz.y.labels, ctx.sz.y2.labels);
-    let (lh, yh) = (ls * 1.4, ys * 1.4);
-    let ylabels = y.labels();
-    let stub = match &cat {
-        CatAxis::Table(_, width) => *width,
-        _ => 0.0,
-    };
-    let maxw = |ctx: &Ctx, l: &[(f64, String)], size: f32| l.iter().map(|(_, t)| ctx.tw(t, size)).fold(0.0f32, f32::max);
-    if !horizontal {
-        let left = (maxw(ctx, &ylabels, ys) + 6.0).min(area.w * 0.4).max(stub);
-        let y2labels = y2.map(ValAxis::labels);
-        let right = match (&y2labels, &cat) {
-            (Some(l), _) => (maxw(ctx, l, y2s) + 6.0).min(area.w * 0.3),
-            (None, CatAxis::Numeric(s, f)) => (ctx.tw(&f.format(s.max, Some(s.step)), ls) / 2.0).min(area.w * 0.2),
-            _ => 4.0,
-        };
-        let levels = match &cat {
-            CatAxis::Labels(_, o) => o.len() as f32,
-            CatAxis::Numeric(..) | CatAxis::Table(..) => 0.0,
-        };
-        // the label at the top of a scale stands half above the plot
-        let top = if y2labels.is_some() { yh.max(y2s * 1.4) } else { yh } * 0.5;
-        let plot = Bx { x: area.x + left, y: area.y + top, w: area.w - left - right, h: area.h - top - 4.0 - lh * (levels + 1.0) };
-        if !plot.ok() {
-            return plot;
-        }
-        for (v, t) in &ylabels {
-            let yy = plot.bottom() - y.scale.frac(*v) * plot.h;
-            if grid {
-                ctx.hline(plot.x, plot.right(), yy, GRID, HAIRLINE);
-            }
-            ctx.text(plot.x - 4.0, yy, t, ys, TEXT, (HAlign::Right, VAlign::Middle));
-        }
-        if let (Some(a), Some(l)) = (y2, &y2labels) {
-            for (v, t) in l {
-                let yy = plot.bottom() - a.scale.frac(*v) * plot.h;
-                ctx.text(plot.right() + 4.0, yy, t, y2s, TEXT, (HAlign::Left, VAlign::Middle));
-            }
-        }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
-        let y0 = plot.bottom() - y.scale.frac(zero) * plot.h;
-        ctx.hline(plot.x, plot.right(), y0, AXIS, HAIRLINE);
-        match cat {
-            CatAxis::Table(..) => {}
-            CatAxis::Labels(l, outer) => {
-                let n = l.len().max(1);
-                let cw = plot.w / n as f32;
-                let lw = l.widest(ctx, ls);
-                let k = (((lw + 6.0) / cw.max(1e-3)).ceil() as usize).clamp(1, n);
-                for j in (0..l.len()).step_by(k) {
-                    let t = ctx.fit(&l.get(j), ls, cw * k as f32 - 2.0);
-                    ctx.text(plot.x + (j as f32 + 0.5) * cw, plot.bottom() + 3.0, &t, ls, TEXT, (HAlign::Center, VAlign::Top));
-                }
-                // Outer levels, one row each below the labels: a group's name centred under its
-                // categories, and a separator at each group boundary down through the rows.
-                for (i, level) in outer.iter().enumerate() {
-                    let top = plot.bottom() + 3.0 + lh * (i as f32 + 1.0);
-                    for (first, end) in level_groups(level, n) {
-                        let (x0, x1) = (plot.x + first as f32 * cw, plot.x + end as f32 * cw);
-                        if let Some(t) = level.get(first).filter(|t| !t.is_empty()) {
-                            let t = ctx.fit(t, ls, x1 - x0 - 2.0);
-                            ctx.text((x0 + x1) / 2.0, top, &t, ls, TEXT, (HAlign::Center, VAlign::Top));
-                        }
-                        if first > 0 {
-                            ctx.vline(x0, plot.bottom(), top + lh - 2.0, AXIS, HAIRLINE);
-                        }
-                    }
-                    ctx.vline(plot.right(), plot.bottom(), top + lh - 2.0, AXIS, HAIRLINE);
-                }
-            }
-            CatAxis::Numeric(s, f) => {
-                let ticks = s.ticks();
-                let labels: Vec<String> = ticks.iter().map(|v| f.format(*v, Some(s.step))).collect();
-                let lw = labels.iter().map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max);
-                let slot = plot.w / ticks.len().max(1) as f32;
-                let k = (((lw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
-                for (v, t) in ticks.iter().zip(&labels).step_by(k) {
-                    let xx = plot.x + s.frac(*v) * plot.w;
-                    ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, (HAlign::Center, VAlign::Top));
-                }
-                if s.min <= 0.0 && s.max >= 0.0 {
-                    let xx = plot.x + s.frac(0.0) * plot.w;
-                    ctx.vline(xx, plot.y, plot.bottom(), AXIS, HAIRLINE);
-                }
-            }
-        }
-        plot
-    } else {
-        let (labels, outer): (Labels, &[&[String]]) = match cat {
-            CatAxis::Labels(l, o) => (l, o),
-            CatAxis::Table(l, _) => (l, &[]),
-            CatAxis::Numeric(..) => (Labels::List(&[]), &[]),
-        };
-        let lw = (labels.widest(ctx, ls) + 6.0).min(area.w * 0.35);
-        // Outer levels stand in columns left of the labels, each as wide as its longest name.
-        let level_w: Vec<f32> =
-            outer.iter().map(|l| (l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.15)).collect();
-        let levels_w: f32 = level_w.iter().sum();
-        let right = ylabels.last().map(|(_, t)| ctx.tw(t, ys) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + 2.0;
-        let left = (lw + levels_w).max(stub);
-        let plot = Bx { x: area.x + left, y: area.y + 2.0, w: area.w - left - right, h: area.h - yh - 6.0 };
-        if !plot.ok() {
-            return plot;
-        }
-        let vw = maxw(ctx, &ylabels, ys);
-        let slot = plot.w / ylabels.len().max(1) as f32;
-        let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
-        for (i, (v, t)) in ylabels.iter().enumerate() {
-            let xx = plot.x + y.scale.frac(*v) * plot.w;
-            if grid {
-                ctx.vline(xx, plot.y, plot.bottom(), GRID, HAIRLINE);
-            }
-            if i % k == 0 {
-                ctx.text(xx, plot.bottom() + 3.0, t, ys, TEXT, (HAlign::Center, VAlign::Top));
-            }
-        }
-        let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
-        let x0 = plot.x + y.scale.frac(zero) * plot.w;
-        ctx.vline(x0, plot.y, plot.bottom(), AXIS, HAIRLINE);
-        let n = labels.len().max(1);
-        let ch = plot.h / n as f32;
-        let k = ((lh / ch.max(1e-3)).ceil() as usize).clamp(1, n);
-        for j in (0..labels.len()).step_by(k) {
-            let t = ctx.fit(&labels.get(j), ls, lw - 6.0);
-            ctx.text(plot.x - 4.0, plot.bottom() - (j as f32 + 0.5) * ch, &t, ls, TEXT, (HAlign::Right, VAlign::Middle));
-        }
-        // Outer levels: a group's name centred beside its categories, separators at the
-        // boundaries running right to the axis.
-        let mut x1 = plot.x - lw;
-        for (level, w) in outer.iter().zip(&level_w) {
-            let x0 = x1 - w;
-            for (first, end) in level_groups(level, n) {
-                let (y0, y1) = (plot.bottom() - end as f32 * ch, plot.bottom() - first as f32 * ch);
-                if let Some(t) = level.get(first).filter(|t| !t.is_empty()) {
-                    let t = ctx.fit(t, ls, w - 4.0);
-                    ctx.text((x0 + x1) / 2.0, (y0 + y1) / 2.0, &t, ls, TEXT, (HAlign::Center, VAlign::Middle));
-                }
-                if first > 0 {
-                    ctx.hline(x0, plot.x, y1, AXIS, HAIRLINE);
-                }
-            }
-            ctx.hline(x0, plot.x, plot.y, AXIS, HAIRLINE);
-            x1 = x0;
-        }
-        plot
+    /// Its labels, each with the number where it stands.
+    pub(super) fn labels(&self) -> Vec<(f64, String)> {
+        let factor = self.axis.factor();
+        let step = self.scale.precision().map(|step| step / factor);
+        self.scale.ticks().into_iter().map(|v| (v, self.fmt.format(v / factor, step))).collect()
     }
 }
 

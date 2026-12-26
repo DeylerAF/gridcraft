@@ -3,8 +3,8 @@ use std::borrow::Cow;
 use super::frame::Bx;
 use super::trend::supports_trendline;
 use super::{
-    Chart, ChartData, ChartKind, Ctx, DOWN, HAIRLINE, HAlign, MARKER, MAX_SERIES, MAX_TRENDLINES, PT, Prim, Rgba, Sizes, TEXT, Theme, UP, VAlign,
-    auto_name, points_per_series, series_color,
+    Chart, ChartData, ChartKind, Ctx, DOWN, HAIRLINE, HAlign, MARKER, MAX_SERIES, MAX_TRENDLINES, PT, Prim, Rgba, SeriesData, Sizes, TEXT, Theme, UP,
+    VAlign, auto_name, points_per_series, series_color,
 };
 use gridcraft_core::Region;
 use gridcraft_core::region::EN_US;
@@ -24,13 +24,18 @@ pub enum Swatch {
     Marker,
 }
 
-/// Colour of point `j` for charts that colour by point (pie, doughnut, treemap, sunburst).
-pub(super) fn point_color(data: &ChartData, j: usize) -> Rgba {
-    data.series.first().and_then(|s| s.point(j)).unwrap_or_else(|| automatic_color(data, j))
+/// The colour of point `j` of the series `s`: its own, else one for each point where the chart varies them, else that of the series.
+pub(super) fn paint(chart: &Chart, data: &ChartData, s: &SeriesData, j: usize) -> Rgba {
+    s.point(j).unwrap_or_else(|| if chart.varied() { automatic_color(data, j) } else { s.color })
 }
 
-/// The colour of point `j` that states none.
-pub(super) fn automatic_color(data: &ChartData, j: usize) -> Rgba {
+/// Colour of point `j` for charts that show only their first series (pie, treemap, sunburst).
+pub(super) fn point_color(chart: &Chart, data: &ChartData, j: usize) -> Rgba {
+    data.series.first().map_or_else(|| automatic_color(data, j), |s| paint(chart, data, s, j))
+}
+
+/// The colour of point `j` where every point has one of its own and this one states none.
+fn automatic_color(data: &ChartData, j: usize) -> Rgba {
     match (j, data.series.first()) {
         (0, Some(s)) => s.color,
         _ => j.checked_rem(data.palette.len()).and_then(|k| data.palette.get(k)).copied().unwrap_or_else(|| series_color(&Theme::default(), j)),
@@ -93,12 +98,14 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
         return vec![];
     }
     match chart.kind {
-        // Pie, doughnut (Excel's default `varyColors=1`, so every ring repeats the category colours
-        // and the legend names categories rather than series), treemap and sunburst.
-        ChartKind::Pie | ChartKind::Doughnut | ChartKind::Treemap | ChartKind::Sunburst => {
+        // Where every point has a colour of its own the legend names the categories rather than the series: in a pie, a ring
+        // (every ring repeats the colours of the categories), a treemap, a sunburst, and any other chart of one series that says so.
+        // The slices of a pie in one colour are named too.
+        kind if chart.varied() || kind == ChartKind::Pie || (kind == ChartKind::Doughnut && data.series.len() == 1) => {
             let n = first_len(data).min(points_per_series(data.series.len()));
             let n = area.map_or(n, |area| legend_capacity(chart.legend, area, n, Sizes::of(chart).legend));
-            (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(data, j), Swatch::Box)).collect()
+            let swatch = data.series.first().map_or(Swatch::Box, |s| swatch_of(s.kind));
+            (0..n).map(|j| (cat_label(data, j).into_owned(), point_color(chart, data, j), swatch)).collect()
         }
         ChartKind::Histogram | ChartKind::Funnel | ChartKind::Stock => vec![],
         ChartKind::Pareto => match data.series.first() {
@@ -114,20 +121,7 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
         }
         _ => {
             let series = data.series.iter().take(MAX_SERIES);
-            let mut out: Vec<(String, Rgba, Swatch)> = series
-                .clone()
-                .map(|s| {
-                    let sw = match s.kind {
-                        ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::Radar | ChartKind::ScatterLines => {
-                            Swatch::Line
-                        }
-                        ChartKind::LineMarkers | ChartKind::LineStacked100Markers => Swatch::LineMarker,
-                        ChartKind::Scatter | ChartKind::Bubble => Swatch::Marker,
-                        _ => Swatch::Box,
-                    };
-                    (s.name.clone(), s.color, sw)
-                })
-                .collect();
+            let mut out: Vec<(String, Rgba, Swatch)> = series.clone().map(|s| (s.name.clone(), s.color, swatch_of(s.kind))).collect();
             if names_last_first(chart) {
                 out.reverse();
             }
@@ -140,6 +134,16 @@ pub(super) fn legend_entries_capped(chart: &Chart, data: &ChartData, labels: &Ch
             }
             out
         }
+    }
+}
+
+/// What stands for a series of `kind` in the legend.
+fn swatch_of(kind: ChartKind) -> Swatch {
+    match kind {
+        ChartKind::Line | ChartKind::LineStacked | ChartKind::LineStacked100 | ChartKind::Radar | ChartKind::ScatterLines => Swatch::Line,
+        ChartKind::LineMarkers | ChartKind::LineStacked100Markers => Swatch::LineMarker,
+        ChartKind::Scatter | ChartKind::Bubble => Swatch::Marker,
+        _ => Swatch::Box,
     }
 }
 

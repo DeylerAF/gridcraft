@@ -13,6 +13,7 @@ use super::{
     ok, split_sheet, str_param, target_range, target_ranges, target_sheet, u32_param,
 };
 
+mod axes;
 mod cells;
 mod chart;
 mod data;
@@ -20,6 +21,7 @@ mod objects;
 mod scripts;
 mod window;
 
+use axes::set_axis;
 pub(crate) use cells::is_checkbox_cell;
 use cells::{background, checkbox, draw_border, new_cell_style, recently_used, theme_colors, theme_fonts, toggle_checkbox, use_in_formula};
 use chart::{add_element, change_colors, format_series, move_chart, quick_layout, select_data, set_scatter_series_x, set_values_range};
@@ -38,9 +40,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Chart Element",
             ["Chart Design", "Chart Layouts"],
             None,
-            "{chart?, element: title|legend|dataLabels|dataTable|gridlines|axisTitles|smooth|trendline, on?: bool, position?: bottom|top|left|right; dataTable: dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool; trendline: series?: index (default all), type?: linear|exponential|linearForecast|movingAverage|logarithmic|power|polynomial, order?: 2..6, period?: 2..255, forward?, backward?, displayEquation?, displayRSquared?}",
+            "{chart?, element: title|legend|dataLabels|dataTable|gridlines|axisTitles|smooth|trendline, on?: bool, position?: bottom|top|left|right; dataTable: dataTableKeys?: bool, dataTableHorizontalBorder?: bool, dataTableVerticalBorder?: bool, dataTableOutline?: bool; trendline: series?: index (default all), replace?: bool (in the place of the ones it has), type?: linear|exponential|linearForecast|movingAverage|logarithmic|power|polynomial, order?: 2..6, period?: 2..255, forward?, backward?, displayEquation?, displayRSquared?}",
             has_doc,
             add_element
+        ),
+        cmd!(
+            "chart.setAxis",
+            "Format Axis",
+            ["Format", "Current Selection"],
+            None,
+            "{chart?, axis?: x|y|y2 (y2: of the series on the second axis; default y), shown?: bool, line?: bool|null (as usual), labels?: low|nextTo|high|none, marks?: none|in|out|cross, minorMarks?: none|in|out|cross, reversed?: bool, min?: number|null (from the data), max?: number|null, major?: number|null, minor?: number|null, logBase?: 2..1000|null, numberFormat?: code|null (that of the numbers), unit?: none|hundreds|thousands|tenThousands|hundredThousands|millions|tenMillions|hundredMillions|billions|trillions|number, unitLabel?: bool|text, crosses?: auto|min|max|number (where it stands on the other axis), grid?: bool, minorGrid?: bool, onMarks?: bool (x: the first and the last category at the edges), labelEvery?: count|null}",
+            has_doc,
+            set_axis
         ),
         cmd!("chart.quickLayout", "Quick Layout", ["Chart Design", "Chart Layouts"], None, "{chart?, layout: 1..6}", has_doc, quick_layout),
         cmd!(
@@ -96,7 +107,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Format Selection",
             ["Format", "Current Selection"],
             None,
-            "{chart?, series?: index, color?: hex}",
+            "{chart?, series?: index, color?: hex|{theme, tint}|null (the automatic one, also when nothing else is said), secondary?: bool (on the second axis), smooth?: bool, type?: column|line|area (drawn as this beside the others, in a combination), subtype?: stacked|stacked100|markers (line)}",
             has_doc,
             format_series
         ),

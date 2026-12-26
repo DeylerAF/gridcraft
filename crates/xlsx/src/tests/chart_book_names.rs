@@ -90,6 +90,9 @@ fn chart_names_are_written_qualified() {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     });
     wb.sheets = vec![Arc::new(s), Arc::new(Sheet::new("My Data"))];
     *wb.names_mut() = vec![
@@ -173,6 +176,9 @@ fn chart_names_keep_spaces_around_a_quoted_sheet_name() {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     });
     wb.sheets = vec![Arc::new(s), Arc::new(Sheet::new(" Sales "))];
     *wb.names_mut() = vec![

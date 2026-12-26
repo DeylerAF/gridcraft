@@ -1,3 +1,5 @@
+use gridcraft_model::{BarSpacing, ChartAxes};
+
 use super::{
     Anchor, CellRef, Chart, ChartKind, EngineError, Json, LegendPos, MAX_COLS, MAX_ROWS, RangeRef, Result, Series, Session, Sheet, anchor_mode_param,
     bad, block, bool_param, cell_param_on, edit, f64_param, json, size_cap, split_sheet, str_param, target_ranges, target_sheet, u32_param,
@@ -308,6 +310,9 @@ pub fn build_chart(s: &Session, p: &Json) -> Result<(usize, Chart)> {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: ChartAxes::of(kind),
+        bars: Default::default(),
+        vary: None,
     };
     Ok((sheet, chart))
 }
@@ -352,15 +357,7 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         c.plotted.blanks = blanks.unwrap_or(c.plotted.blanks);
         c.plotted.hidden = bool_param(p, "hiddenCells").unwrap_or(c.plotted.hidden);
         if let Some(t) = str_param(p, "type") {
-            let kind = chart_kind(t, str_param(p, "subtype").unwrap_or(""));
-            // A new type (other than a combo) applies to every series, as choosing it did before
-            // series kept their own: their markers or lines from a file go with the old type.
-            if kind != c.kind && kind != ChartKind::Combo {
-                for series in &mut c.series {
-                    series.kind = None;
-                }
-            }
-            c.kind = kind;
+            set_kind(c, chart_kind(t, str_param(p, "subtype").unwrap_or("")));
             if !c.supports_data_table() {
                 c.data_table = None;
             }
@@ -394,6 +391,7 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             // supported ID even though GridCraft does not render Excel's full style catalogue.
             c.style = v.clamp(1, 48);
         }
+        set_bars(c, p)?;
         if let Some(v) = u32_param(p, "holeSize") {
             c.hole_size = v.clamp(10, 90) as u8;
         }
@@ -423,6 +421,62 @@ pub(super) fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
         }
         Ok(Json::Null)
     })
+}
+
+/// Gives a chart another kind, with what a new chart of that kind has where the old one had something else.
+fn set_kind(c: &mut Chart, kind: ChartKind) {
+    if kind == c.kind {
+        return;
+    }
+    // A new type (other than a combo) applies to every series, as choosing it did before
+    // series kept their own: their markers or lines from a file go with the old type.
+    if kind != ChartKind::Combo {
+        for series in &mut c.series {
+            series.kind = None;
+        }
+    }
+    // The bars of a stack stand on each other, and those of a cluster beside each other.
+    let usual = BarSpacing::default();
+    if usual.overlap(kind) != usual.overlap(c.kind) {
+        c.bars.iter_mut().for_each(|bars| bars.overlap = None);
+    }
+    let [before, now] = [c.kind, kind].map(|kind| ChartAxes::of(kind).x.on_marks);
+    if before != now {
+        c.axes.x.on_marks = now;
+    }
+    c.kind = kind;
+}
+
+/// The width of the bars, how much of one lies over the one before it, and whether every point has a colour of its own.
+fn set_bars(c: &mut Chart, p: &Json) -> Result<()> {
+    let number = |key: &str| match p.get(key) {
+        None | Some(Json::Null) => Ok(None),
+        Some(v) => v.as_i64().map(Some).ok_or_else(|| bad("chart.set", format!("`{key}` is a whole number of percent"))),
+    };
+    let (gap, overlap) = (number("gapWidth")?, number("overlap")?);
+    let kinds = c.series_kinds();
+    if (gap.is_some() || overlap.is_some()) && !kinds.iter().any(|kind| kind.has_bars()) {
+        return Err(bad("chart.set", "this chart has no bars"));
+    }
+    let second: Vec<bool> = c.series.iter().map(|series| series.secondary).collect();
+    for (at, spacing) in c.bars.iter_mut().enumerate() {
+        let kind = kinds.iter().zip(&second).find(|(kind, second)| kind.has_bars() && **second == (at == 1)).map_or(c.kind, |(kind, _)| *kind);
+        // `null` is the usual one again.
+        let of = |key: &str, new: Option<i64>, now: Option<i64>| if p.get(key).is_some() { new } else { now };
+        *spacing = BarSpacing::new(of("gapWidth", gap, spacing.gap.map(i64::from)), of("overlap", overlap, spacing.overlap.map(i64::from)), kind);
+    }
+    if let Some(vary) = p.get("varyColors") {
+        c.vary = vary.as_bool();
+        if c.varied() || c.vary != Some(true) {
+            return Ok(());
+        }
+        // Colours by point need a series that has none of its own.
+        match c.series.as_mut_slice() {
+            [only] => only.color = None,
+            _ => return Err(bad("chart.set", "only a chart of one series has a colour for each point")),
+        }
+    }
+    Ok(())
 }
 
 /// Shared by Chart Properties and Add Chart Element; no separate UI state.

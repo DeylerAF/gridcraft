@@ -21,12 +21,12 @@ fn entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
 }
 
 /// The `content.xml` of the only chart object of a package.
-fn content_of(bytes: &[u8]) -> String {
+pub(super) fn content_of(bytes: &[u8]) -> String {
     String::from_utf8(entry(bytes, "Object 1/content.xml").expect("the chart has a content")).expect("text")
 }
 
 /// The content of a chart object whose styles are `styles` and whose `chart:chart` holds `body`.
-fn object(class: &str, styles: &str, body: &str) -> Vec<u8> {
+pub(super) fn object(class: &str, styles: &str, body: &str) -> Vec<u8> {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content{ns} office:version=\"1.3\"><office:automatic-styles>{styles}</office:automatic-styles>\
          <office:body><office:chart><chart:chart svg:width=\"8cm\" svg:height=\"7cm\" chart:class=\"chart:{class}\">{body}</chart:chart></office:chart></office:body>\
@@ -37,7 +37,7 @@ fn object(class: &str, styles: &str, body: &str) -> Vec<u8> {
 }
 
 /// A spreadsheet with one sheet of numbers, `Sheet1`, and a chart object in its cell F1.
-fn file_with(object: Vec<u8>, more: &[(&str, Vec<u8>)]) -> Vec<u8> {
+pub(super) fn file_with(object: Vec<u8>, more: &[(&str, Vec<u8>)]) -> Vec<u8> {
     let number = |n: u32| format!("<table:table-cell office:value-type=\"float\" office:value=\"{n}\"><text:p>{n}</text:p></table:table-cell>");
     let text = |t: &str| format!("<table:table-cell office:value-type=\"string\"><text:p>{t}</text:p></table:table-cell>");
     let frame = "<table:table-cell/><table:table-cell><draw:frame svg:x=\"0.1in\" svg:y=\"0.1in\" svg:width=\"8cm\" svg:height=\"7cm\">\
@@ -197,6 +197,20 @@ fn shown(chart: &Chart) -> Chart {
     Chart { id: 0, anchor: Default::default(), ..chart.clone() }
 }
 
+/// The file states which axes have a line: the categories have one, and the values of numbers beside numbers and of a round chart.
+fn lines_stated(chart: &mut Chart) {
+    if matches!(chart.kind, ChartKind::Pie | ChartKind::Doughnut) {
+        return;
+    }
+    if chart.kind != ChartKind::Radar {
+        chart.axes.x.line.get_or_insert(true);
+    }
+    chart.axes.y.line.get_or_insert(matches!(chart.kind, ChartKind::Scatter | ChartKind::Radar));
+    if chart.series.iter().any(|series| series.secondary) {
+        chart.axes.y2.line.get_or_insert(false);
+    }
+}
+
 /// `charts` as a file gives them back.
 fn back(charts: Vec<Chart>) -> Vec<Chart> {
     let mut sheet = data_sheet("Data");
@@ -265,6 +279,7 @@ fn the_parts_of_a_chart_read_back_as_written() {
             line.width.get_or_insert(1.5);
             line.dash.get_or_insert(LineDash::SysDot);
         }
+        lines_stated(&mut written);
         let mut read = shown(read);
         for (line, was) in read.series.iter_mut().zip(&written.series).flat_map(|(a, b)| a.trendlines.iter_mut().zip(&b.trendlines)) {
             assert!((line.width.unwrap() - was.width.unwrap()).abs() < 0.02, "{:?} is as wide as {:?}", line, was);
@@ -286,7 +301,9 @@ fn prices_read_back_in_the_order_of_the_window() {
     let mut four = three.clone();
     four.series.insert(0, column('E'));
     for (read, written) in back(vec![three.clone(), four.clone()]).iter().zip([three, four]) {
-        assert_eq!(shown(read), shown(&written));
+        let mut written = shown(&written);
+        lines_stated(&mut written);
+        assert_eq!(shown(read), written);
     }
 }
 

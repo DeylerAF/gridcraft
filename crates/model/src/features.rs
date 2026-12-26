@@ -9,11 +9,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::style::{Color, Style};
 
+mod axes;
+mod bars;
 mod graded;
 mod pivot;
 mod print;
 mod sparkline;
 
+pub use axes::{AxisCrosses, AxisLabels, AxisMarks, AxisUnit, ChartAxes, ChartAxis};
+pub use bars::BarSpacing;
 pub use graded::{BarAxis, BarDirection, BarLook, IconLook};
 pub use print::ErrorPrintMode;
 
@@ -872,6 +876,16 @@ pub struct Chart {
     /// The sizes of its letters that the file says (none for a chart made here until it is changed).
     #[serde(default)]
     pub text: ChartText,
+    /// How its axes stand.
+    #[serde(default)]
+    pub axes: ChartAxes,
+    /// How wide its bars are: those on the first axis of the values, and those on the second one.
+    #[serde(default)]
+    pub bars: [BarSpacing; 2],
+    /// Whether every point has a colour of its own, which only a chart of one series can have. None is the usual of its kind: the
+    /// slices of a pie and of a ring have one, the bars of a chart do not.
+    #[serde(default)]
+    pub vary: Option<bool>,
 }
 
 /// Which cells of a chart's data are plotted, besides the ones with a number.
@@ -887,6 +901,9 @@ pub struct Plotted {
     /// Whether the first series of an area chart is in front of the others, and that of a ring chart around them, as in
     /// LibreOffice. In Excel the last one is.
     pub first_in_front: bool,
+    /// Whether the bars of the second axis stand beside those of the first one, which LibreOffice can do. In Excel they are in
+    /// front of them.
+    pub side_by_side: bool,
 }
 
 /// Whether a series of kind `b` can be drawn in a chart of kind `a` without making it a combo:
@@ -947,6 +964,14 @@ fn grouped(k: ChartKind) -> Option<Grouped> {
         Line | LineMarkers | LineStacked | LineStacked100 | LineStacked100Markers => Some(Grouped::Line),
         Area | AreaStacked | AreaStacked100 => Some(Grouped::Area),
         _ => None,
+    }
+}
+
+impl ChartKind {
+    /// Whether its series stand upright over the categories: columns, lines and areas, which can be in one chart
+    /// together and on a second axis of the values.
+    pub fn combines(self) -> bool {
+        grouped(self).is_some()
     }
 }
 
@@ -1012,6 +1037,16 @@ impl Chart {
         }
     }
 
+    /// Whether every point has a colour of its own ([`Chart::vary`]). The colour that a series states is that of all its points, but
+    /// in a round chart.
+    pub fn varied(&self) -> bool {
+        match (self.kind, self.vary) {
+            (ChartKind::Treemap | ChartKind::Sunburst, _) => true,
+            (ChartKind::Pie | ChartKind::Doughnut, vary) => vary.unwrap_or(true),
+            (_, vary) => vary == Some(true) && matches!(self.series.as_slice(), [only] if only.color.is_none()),
+        }
+    }
+
     /// The kind every series is drawn as ([`Chart::series_kind`]), in one pass.
     pub fn series_kinds(&self) -> Vec<ChartKind> {
         if self.kind != ChartKind::Combo {
@@ -1060,6 +1095,27 @@ impl Chart {
                 s.kind = Some(k);
             }
         }
+    }
+
+    /// Draws series `i` as `kind`, a column, a line or an area, whatever the others are: the chart is a combination
+    /// while they differ. It is stacked where those of its type on its axes are. `false`, and nothing changes, when
+    /// there is no such series or the chart has one that cannot stand beside it, as a pie.
+    pub fn draw_series_as(&mut self, i: usize, kind: ChartKind) -> bool {
+        let mut drawn = self.series_kinds();
+        if !kind.combines() || !drawn.iter().all(|k| k.combines()) {
+            return false;
+        }
+        let secondary = self.series.get(i).is_some_and(|s| s.secondary);
+        let beside = self
+            .series
+            .iter()
+            .zip(&drawn)
+            .enumerate()
+            .find_map(|(j, (s, k))| (j != i && s.secondary == secondary && grouped(*k) == grouped(kind)).then_some(*k));
+        let Some(own) = drawn.get_mut(i) else { return false };
+        *own = beside.map_or(kind, |k| regroup(kind, k));
+        self.set_drawn_kinds(&drawn, kind);
+        true
     }
 
     /// Data tables belong to category-axis column, bar, line and area charts.
@@ -2145,6 +2201,9 @@ mod series_kind_tests {
             pivot: None,
             plotted: Default::default(),
             text: Default::default(),
+            axes: Default::default(),
+            bars: Default::default(),
+            vary: None,
         }
     }
 
@@ -2322,6 +2381,9 @@ mod tests {
             pivot: None,
             plotted: Default::default(),
             text: Default::default(),
+            axes: Default::default(),
+            bars: Default::default(),
+            vary: None,
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");
         json.as_object_mut().expect("chart object").remove("hole_size");
@@ -2352,6 +2414,9 @@ mod tests {
             pivot: None,
             plotted: Default::default(),
             text: ChartText { chart: Some(18.0), ..ChartText::default() },
+            axes: Default::default(),
+            bars: Default::default(),
+            vary: None,
         };
         let mut json = serde_json::to_value(&chart).expect("serialize chart");
         json.as_object_mut().expect("chart object").remove("text");

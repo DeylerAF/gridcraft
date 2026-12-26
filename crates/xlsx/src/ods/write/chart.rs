@@ -14,9 +14,12 @@ use gridcraft_model::{
     Anchor, Chart, ChartDataTable, ChartKind, LegendPos, LineDash, Series, Sheet, SparklineEmpty, StyleId, Trendline, TrendlineKind, Workbook,
 };
 
-use super::Ctx;
+use super::styles::Numbers;
 use super::text::inline_text;
+use super::{Ctx, Losses};
 use crate::ods::objects::{DASHES, addresses, sheet_of};
+
+mod axes;
 
 /// Most cells one column of a chart's own table holds; the rest of a longer range is left out of it.
 const MAX_CACHED: usize = 100_000;
@@ -27,6 +30,7 @@ const MAX_SLICES: usize = 1_000;
 const TEXT: &str = "#595959";
 const TITLE: &str = "#262626";
 const GRID: &str = "#d9d9d9";
+const MINOR_GRID: &str = "#f2f2f2";
 const AXIS: &str = "#bfbfbf";
 const PRICES: &str = "#404040";
 
@@ -47,7 +51,7 @@ pub(super) fn frame(ctx: &mut Ctx, sheet: &Sheet, chart: &Chart) -> String {
             if kinds.iter().any(|k| approximated(*k)) || (chart.kind == ChartKind::Stock && !of_prices(chart)) {
                 ctx.losses.features.insert("histogram, Pareto, waterfall, funnel and stock charts (written as the nearest kind)");
             }
-            drawn(ctx.wb, ctx.sheet, chart, &kinds)
+            drawn(ctx.wb, ctx.sheet, chart, &kinds, &mut ctx.losses)
         }
     };
     ctx.parts.charts.push(files);
@@ -245,16 +249,23 @@ struct Styles {
     font: String,
     /// The dashes its lines have, which are defined in the object's `styles.xml`.
     dashes: BTreeSet<&'static str>,
+    /// The number formats of its axes.
+    numbers: Numbers,
 }
 
 impl Styles {
     fn new(font: &str) -> Styles {
         let font = if font.is_empty() { String::new() } else { format!(" fo:font-family=\"{}\"", esc_attr(font)) };
-        Styles { xml: String::new(), known: HashMap::new(), font, dashes: BTreeSet::new() }
+        Styles { xml: String::new(), known: HashMap::new(), font, dashes: BTreeSet::new(), numbers: Numbers::default() }
     }
 
     /// The attribute that gives an element the style with these properties.
     fn add(&mut self, chart: &str, graphic: &str, text: &str) -> String {
+        self.numbered(chart, graphic, text, "")
+    }
+
+    /// The same with `numbers`, the attribute that names its number format.
+    fn numbered(&mut self, chart: &str, graphic: &str, text: &str, numbers: &str) -> String {
         let mut body = String::new();
         if !chart.is_empty() {
             body.push_str(&format!("<style:chart-properties{chart}/>"));
@@ -263,13 +274,15 @@ impl Styles {
             body.push_str(&format!("<style:graphic-properties{graphic}/>"));
         }
         body.push_str(text);
+        // The number format of the cells is used; a style of an axis has to name one all the same.
+        let needs_one = numbers.is_empty() && chart.contains("chart:link-data-style-to-source");
+        let numbers = if needs_one { " style:data-style-name=\"N0\"" } else { numbers };
+        let body = format!("{numbers}>{body}");
         let name = match self.known.get(&body) {
             Some(name) => name.clone(),
             None => {
                 let name = format!("ch{}", self.known.len() + 1);
-                // The number format of the cells is used; a style of an axis has to name one all the same.
-                let numbers = if chart.contains("chart:link-data-style-to-source") { " style:data-style-name=\"N0\"" } else { "" };
-                self.xml.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"chart\"{numbers}>{body}</style:style>"));
+                self.xml.push_str(&format!("<style:style style:name=\"{name}\" style:family=\"chart\"{body}</style:style>"));
                 self.known.insert(body, name.clone());
                 name
             }
@@ -442,7 +455,7 @@ fn own_cells(at: usize, count: usize) -> String {
 }
 
 /// The files of a chart written from the model, and the ranges it shows.
-fn drawn(wb: &Workbook, sheet: usize, chart: &Chart, kinds: &[ChartKind]) -> (ObjectFiles, Vec<String>) {
+fn drawn(wb: &Workbook, sheet: usize, chart: &Chart, kinds: &[ChartKind], losses: &mut Losses) -> (ObjectFiles, Vec<String>) {
     let plot = family(kinds.first().copied().unwrap_or(chart.kind));
     let ring = chart.kind == ChartKind::Doughnut;
     let prices = of_prices(chart);
@@ -534,7 +547,8 @@ fn drawn(wb: &Workbook, sheet: usize, chart: &Chart, kinds: &[ChartKind]) -> (Ob
         } else {
             Shape::Filled { labels_inside: family.stacked && class_is_bar }
         };
-        let points = points(&mut styles, wb, series, &Points { count, shape, labels: chart.data_labels, own_color });
+        let points =
+            points(&mut styles, wb, series, &Points { count, shape, labels: chart.data_labels, own_color, color: rgb, varied: chart.varied() });
         series_xml.push_str(&format!(
             "<chart:series{style}{class} chart:values-cell-range-address=\"{}\"{name}{axis}>{domains}{trends}{points}</chart:series>",
             esc_attr(&address)
@@ -552,7 +566,7 @@ fn drawn(wb: &Workbook, sheet: usize, chart: &Chart, kinds: &[ChartKind]) -> (Ob
     // A chart of one series that states no title has its name.
     let name = data.columns.last().map(|column| column.name.as_str()).filter(|_| chart.series.len() == 1);
     let title = styles.title(chart.title.as_deref().or(name), 14, TITLE, 0);
-    let axes = axes(&mut styles, chart, &plot, class, &label, &categories);
+    let axes = axes::axes(&mut styles, chart, &axes::Plot { family: plot, class, kinds, label: &label, categories: &categories }, losses);
     let plot_style = styles.add(&plot_props(chart, &plot, curves, prices), "", "");
     let wall = styles.add("", " draw:stroke=\"none\" draw:fill=\"none\"", "");
     let floor = styles.add("", " draw:stroke=\"none\" draw:fill-color=\"#d9d9d9\"", "");
@@ -560,11 +574,12 @@ fn drawn(wb: &Workbook, sheet: usize, chart: &Chart, kinds: &[ChartKind]) -> (Ob
     let table = chart.data_table.as_ref().map(|table| data_table(&mut styles, table, &label)).unwrap_or_default();
     let content = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><office:document-content{ns} office:version=\"1.3\">\
-         <office:automatic-styles><number:number-style style:name=\"N0\"><number:number number:min-integer-digits=\"1\"/></number:number-style>{autos}</office:automatic-styles>\
+         <office:automatic-styles><number:number-style style:name=\"N0\"><number:number number:min-integer-digits=\"1\"/></number:number-style>{numbers}{autos}</office:automatic-styles>\
          <office:body><office:chart><chart:chart{size} xlink:href=\"{from}\" xlink:type=\"simple\" chart:class=\"chart:{class}\"{area}>{title}{legend}{table}\
          <chart:plot-area{plot_style}>{axes}{series_xml}<chart:wall{wall}/><chart:floor{floor}/></chart:plot-area>\
          {values}</chart:chart></office:chart></office:body></office:document-content>",
         ns = super::namespaces(),
+        numbers = styles.numbers.xml(),
         autos = styles.xml,
         size = format_args!(
             " svg:width=\"{:.4}in\" svg:height=\"{:.4}in\"",
@@ -599,14 +614,17 @@ struct Points {
     count: usize,
     shape: Shape,
     labels: bool,
-    /// The colour the series states.
+    /// The colour the series states, and the one it has.
     own_color: Option<[u8; 3]>,
+    color: [u8; 3],
+    /// Whether every point has a colour of its own.
+    varied: bool,
 }
 
 /// The points of a series: every slice of a round chart, and in the others those with a colour of their own.
 fn points(styles: &mut Styles, wb: &Workbook, series: &Series, of: &Points) -> String {
     // `None` is a point that is not drawn.
-    let own: BTreeMap<usize, Option<[u8; 3]>> =
+    let mut own: BTreeMap<usize, Option<[u8; 3]>> =
         series.points.iter().map(|(at, color)| (*at as usize, color.resolve(&wb.theme))).filter(|(at, _)| *at < of.count).collect();
     let mut point = |color: Option<[u8; 3]>, line: &str, label_on: bool| {
         let fill = match color {
@@ -616,11 +634,20 @@ fn points(styles: &mut Styles, wb: &Workbook, series: &Series, of: &Points) -> S
         let label = if of.labels && label_on { styles.text(9, color.map_or(TEXT, readable_on)) } else { String::new() };
         format!("<chart:data-point{}/>", styles.add("", &fill, &label))
     };
+    // The first one has the colour of the series, if that has one.
+    let automatic = |at: usize| match of.own_color {
+        _ if !of.varied => of.color,
+        Some(color) if at == 0 => color,
+        _ => wb.theme.series_color(at),
+    };
     if of.shape == Shape::Slices {
         let border = " draw:stroke=\"solid\" svg:stroke-width=\"0.053cm\" svg:stroke-color=\"#ffffff\"";
-        // The first slice has the colour of the series, if that has one.
-        let automatic = |at: usize| of.own_color.filter(|_| at == 0).unwrap_or_else(|| wb.theme.series_color(at));
         return (0..of.count.min(MAX_SLICES)).map(|at| point(own.get(&at).copied().unwrap_or_else(|| Some(automatic(at))), border, true)).collect();
+    }
+    if of.varied {
+        for at in 0..of.count.min(MAX_SLICES) {
+            own.entry(at).or_insert_with(|| Some(automatic(at)));
+        }
     }
     let plain = |points: usize| if points == 0 { String::new() } else { format!("<chart:data-point chart:repeated=\"{points}\"/>") };
     let mut xml = String::new();
@@ -635,44 +662,6 @@ fn points(styles: &mut Styles, wb: &Workbook, series: &Series, of: &Points) -> S
         from = at + 1;
     }
     xml + &plain(of.count - from)
-}
-
-/// The axes of a chart with their names and its grid.
-fn axes(styles: &mut Styles, chart: &Chart, plot: &Family, class: &str, label: &str, categories: &str) -> String {
-    // Names that run up and down: those of the values, and in a chart of bars those of the categories.
-    let (across, up) = if plot.vertical { (90, 0) } else { (0, 90) };
-    let x_title = styles.title(chart.x_title.as_deref(), 10, TEXT, across);
-    let y_title = styles.title(chart.y_title.as_deref(), 10, TEXT, up);
-    // Round charts go against the clock unless the axis they go along is reversed, and the first ring is the inner one unless
-    // the other axis is.
-    let clockwise = !chart.plotted.counterclockwise;
-    let (x_reversed, y_reversed) = match class {
-        "circle" => (false, clockwise),
-        "ring" => (chart.plotted.first_in_front, clockwise),
-        "radar" => (clockwise, false),
-        _ => (false, false),
-    };
-    let axis = |reversed: bool| {
-        format!(
-            " chart:display-label=\"true\" chart:logarithmic=\"false\" chart:reverse-direction=\"{reversed}\" chart:link-data-style-to-source=\"true\""
-        )
-    };
-    let (x_props, y_props) = (axis(x_reversed), axis(y_reversed));
-    let x_style = styles.add(&format!("{x_props} text:line-break=\"true\" chart:label-arrangement=\"side-by-side\""), &styles_line(AXIS), label);
-    let overlap = if plot.stacked { " chart:overlap=\"100\"" } else { "" };
-    let y_line = if class == "radar" { styles_line(AXIS) } else { " draw:stroke=\"none\"".to_string() };
-    let y_style = styles.add(&format!("{y_props} chart:gap-width=\"150\"{overlap}"), &y_line, label);
-    let grid = if chart.gridlines { format!("<chart:grid{} chart:class=\"major\"/>", styles.add("", &styles_line(GRID), "")) } else { String::new() };
-    let categories =
-        if categories.is_empty() { String::new() } else { format!("<chart:categories table:cell-range-address=\"{}\"/>", esc_attr(categories)) };
-    let mut axes = format!(
-        "<chart:axis chart:dimension=\"x\" chart:name=\"primary-x\"{x_style}>{x_title}{categories}</chart:axis>\
-         <chart:axis chart:dimension=\"y\" chart:name=\"primary-y\"{y_style}>{y_title}{grid}</chart:axis>"
-    );
-    if chart.series.iter().any(|series| series.secondary) {
-        axes.push_str(&format!("<chart:axis chart:dimension=\"y\" chart:name=\"secondary-y\"{y_style}/>"));
-    }
-    axes
 }
 
 /// The properties of the plot area: how the series are put together, and what empty and hidden cells are.
@@ -692,6 +681,7 @@ fn plot_props(chart: &Chart, plot: &Family, curves: bool, prices: bool) -> Strin
         (plot.vertical, " chart:vertical=\"true\""),
         (curves, " chart:interpolation=\"cubic-spline\""),
         (prices && chart.series.len() == 4, " chart:japanese-candle-stick=\"true\""),
+        (chart.plotted.side_by_side, " chart:group-bars-per-axis=\"false\""),
     ] {
         if is {
             props.push_str(prop);

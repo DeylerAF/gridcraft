@@ -136,6 +136,9 @@ fn chart(plotted: Plotted) -> Chart {
         pivot: None,
         plotted,
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     }
 }
 

@@ -8,9 +8,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use craft_xml::El;
 use gridcraft_core::{CellRef, RangeRef, col_to_letters};
 use gridcraft_model::{
-    Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Plotted, PreservedPart, Series, SparklineEmpty, Theme, Trendline, TrendlineKind,
-    preserved,
+    BarSpacing, Chart, ChartDataTable, ChartKind, Color, LegendPos, LineDash, Plotted, PreservedPart, Series, SparklineEmpty, Theme, Trendline,
+    TrendlineKind, preserved,
 };
+
+mod axes;
 
 use super::super::xml::displayed_text;
 use super::super::{SheetMap, parse_part};
@@ -226,9 +228,7 @@ fn read(root: &El, map: &SheetMap, theme: &Theme) -> Option<(Chart, Option<Strin
     let flags = plot_flags(root, plot.attr("chart:style-name"));
     let plot_props = chart_props(style_of(root, plot.attr("chart:style-name")));
     let local = Local::of(chart);
-    let axes: Vec<&El> = plot.children("chart:axis").collect();
-    let x_axis = axes.iter().copied().find(|a| a.attr("chart:dimension") == Some("x"));
-    let y_axis = axes.iter().copied().find(|a| a.attr("chart:dimension") == Some("y") && a.attr("chart:name") != Some("secondary-y"));
+    let [x_axis, y_axis] = ["x", "y"].map(|dimension| axes::find(plot, dimension, false));
     let categories =
         x_axis.and_then(|a| a.child("chart:categories")).and_then(|c| c.attr("table:cell-range-address")).and_then(|r| source(r, map, &local));
     let ring = chart_class == "ring";
@@ -292,7 +292,8 @@ fn read(root: &El, map: &SheetMap, theme: &Theme) -> Option<(Chart, Option<Strin
             values: series_values,
             bubble_sizes,
             color,
-            secondary: el.attr("chart:attached-axis") == Some("secondary-y"),
+            // Without an axis of its own it goes by the first one.
+            secondary: el.attr("chart:attached-axis") == Some("secondary-y") && axes::find(plot, "y", true).is_some(),
             smooth: is_line
                 && kind != ChartKind::Radar
                 && curved(chart_props(style).filter(|own| own.attr("chart:interpolation").is_some()).or(plot_props)),
@@ -338,7 +339,7 @@ fn read(root: &El, map: &SheetMap, theme: &Theme) -> Option<(Chart, Option<Strin
         legend: legend_of(chart),
         data_labels: labels,
         data_table: chart.child("loext:data-table").or_else(|| chart.child("chart:data-table")).map(|table| data_table(root, table)),
-        gridlines: y_axis.is_some_and(|a| a.child("chart:grid").is_some()),
+        gridlines: y_axis.is_some_and(|axis| axes::grids(root, axis).0),
         style: Chart::DEFAULT_STYLE,
         hole_size,
         first_slice_angle: first_slice(plot_props),
@@ -349,6 +350,9 @@ fn read(root: &El, map: &SheetMap, theme: &Theme) -> Option<(Chart, Option<Strin
         pivot: None,
         plotted,
         text: Default::default(),
+        axes: axes::read(root, plot, &chart_class, &drawn),
+        bars: [y_axis, axes::find(plot, "y", true)].map(|axis| bar_spacing(root, axis, &drawn)),
+        vary: None,
     };
     out.set_drawn_kinds(&drawn, empty);
     Some((out, chart.attr("loext:data-pilot-source").filter(|name| !name.is_empty()).map(str::to_string)))
@@ -488,6 +492,16 @@ fn drawn_kind(class: &str, flags: &Flags, style: Option<&El>, ring: bool) -> Opt
     Some(kind)
 }
 
+/// How wide the bars on an axis of the values are: the style of the axis says it. In LibreOffice the bars of a stack always stand
+/// on each other, so only a file that says otherwise of them has them apart.
+fn bar_spacing(root: &El, axis: Option<&El>, drawn: &[ChartKind]) -> BarSpacing {
+    let Some(axis) = axis else { return BarSpacing::default() };
+    let props = chart_props(style_of(root, axis.attr("chart:style-name")));
+    let number = |name: &str| props?.attr(name)?.trim().trim_end_matches('%').parse::<f64>().ok().filter(|n| n.is_finite()).map(|n| n.round() as i64);
+    let stacked = drawn.iter().copied().find(|kind| BarSpacing::default().overlap(*kind) != 0);
+    BarSpacing::new(Some(number("chart:gap-width").unwrap_or(100)), number("chart:overlap"), stacked.unwrap_or(ChartKind::ColumnClustered))
+}
+
 /// Which cells of its data a chart plots: the style of its plot area says it. LibreOffice leaves out
 /// that the hidden ones are, and writes that they are not.
 fn plotted(props: Option<&El>) -> Plotted {
@@ -499,6 +513,7 @@ fn plotted(props: Option<&El>) -> Plotted {
             Some("ignore") => SparklineEmpty::Span,
             _ => SparklineEmpty::Gap,
         },
+        side_by_side: prop("chart:group-bars-per-axis") == Some("false"),
         ..Plotted::default()
     }
 }

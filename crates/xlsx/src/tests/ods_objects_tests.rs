@@ -105,6 +105,9 @@ pub(super) fn chart(id: u32, kind: ChartKind, cell: &str, title: Option<&str>, s
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     }
 }
 

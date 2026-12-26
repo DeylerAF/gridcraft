@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 
-use super::frame::{Bx, CatAxis, Labels, ValAxis, frame, on, value_range};
-use super::legend::{automatic_color, cat_label, pareto_line_color, point_color};
+use super::axes::frame;
+use super::frame::{Bx, CatAxis, Labels, ValAxis, on, value_range};
+use super::legend::{cat_label, paint, pareto_line_color, point_color};
 use super::lines::{decimate, draw_runs, joined};
 use super::{
-    AXIS, Chart, ChartData, Ctx, DOWN, Fmt, GRID, HAIRLINE, HAlign, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES, NO_FILL, Prim,
-    QuartileMethod, Rgba, STOCK, Scale, SeriesData, SparklineEmpty, TAU, TEXT, UP, VAlign, WHITE, clean, nice_scale,
+    AXIS, Chart, ChartData, ChartKind, Ctx, DOWN, Extent, Fmt, GRID, HAIRLINE, HAlign, MAX_LABELS, MAX_LINE_PTS, MAX_MARKERS, MAX_SERIES, MAX_WEDGES,
+    NO_FILL, Prim, QuartileMethod, Rgba, STOCK, Scale, SeriesData, SparklineEmpty, TAU, TEXT, UP, VAlign, WHITE, clean,
 };
 
 // ---------------------------------------------------------------- per-pixel merging
@@ -169,17 +170,19 @@ pub(super) fn histogram(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
     let Some((labels, counts)) = histogram_bins(&vals, &f) else { return };
     let bins = counts.len();
     let maxc = counts.iter().copied().max().unwrap_or(0) as f64;
-    let ys = nice_scale(0.0, maxc, true);
-    let fc = Fmt::new("General", ctx.region);
-    let plot = frame(ctx, area, CatAxis::Labels(Labels::List(&labels), &[]), &ValAxis { scale: ys, fmt: &fc }, None, false, chart.gridlines);
+    let axis = &chart.axes.y;
+    let ys = Extent::between(0.0, maxc).scale(true, axis);
+    let fc = Fmt::of(axis, "General", ctx.region);
+    let (plot, _) = frame(ctx, area, chart, CatAxis::of(Labels::List(&labels)), &ValAxis { scale: ys, fmt: &fc, axis }, None, false);
     if !plot.ok() {
         return;
     }
     let cw = plot.w / bins as f32;
+    let bw = cw * chart.bars[0].alone(ChartKind::Histogram);
     for (b, c) in counts.iter().enumerate() {
-        let top = plot.bottom() - ys.frac(*c as f64) * plot.h;
+        let top = plot.bottom() - ys.within(*c as f64) * plot.h;
         let x = plot.x + b as f32 * cw;
-        ctx.rect(x, top, cw, plot.bottom() - top, s.color, Some((WHITE, 0.75)));
+        ctx.rect(x + (cw - bw) / 2.0, top, bw, plot.bottom() - top, s.color, Some((WHITE, 0.75)));
         if chart.data_labels {
             ctx.text(x + cw / 2.0, top - 2.0, &c.to_string(), ctx.sz.data_labels, TEXT, (HAlign::Center, VAlign::Bottom));
         }
@@ -236,21 +239,16 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     }
     let hi = vals.iter().copied().fold(0.0f64, f64::max);
     let lo = vals.iter().copied().fold(0.0f64, f64::min);
-    let ys = nice_scale(lo, hi, true);
-    let pct = Fmt::new("0%", ctx.region);
-    let value_fmt = if binned { Fmt::new("General", ctx.region) } else { Fmt::new(&s.number_format, ctx.region) };
+    let (first, second) = (&chart.axes.y, &chart.axes.y2);
+    let ys = Extent::between(lo, hi).scale(true, first);
+    let pct = Fmt::of(second, "0%", ctx.region);
+    let code = if binned { "General" } else { s.number_format.as_str() };
+    let (value_fmt, axis_fmt) = (Fmt::new(code, ctx.region), Fmt::of(first, code, ctx.region));
     // A cumulative percentage axis is fixed at 0–100%: Excel shows it that way, and the line
     // below maps each cumulative share straight onto the plot height.
-    let ys2 = Scale { min: 0.0, max: 1.0, step: 0.2 };
-    let plot = frame(
-        ctx,
-        area,
-        CatAxis::Labels(Labels::List(&labels), &[]),
-        &ValAxis { scale: ys, fmt: &value_fmt },
-        Some(&ValAxis { scale: ys2, fmt: &pct }),
-        false,
-        chart.gridlines,
-    );
+    let shares = ValAxis { scale: Scale::even(0.0, 1.0, 0.2), fmt: &pct, axis: second };
+    let values = ValAxis { scale: ys, fmt: &axis_fmt, axis: first };
+    let (plot, _) = frame(ctx, area, chart, CatAxis::of(Labels::List(&labels)), &values, Some(&shares), false);
     if !plot.ok() {
         return;
     }
@@ -259,10 +257,10 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     // path counts values, so its counts always are.
     let cumulative = total.is_finite() && total != 0.0 && (binned || vals.iter().all(|v| *v >= 0.0));
     let cw = plot.w / n as f32;
-    // The columns touch, with a light line between them.
-    let bw = cw.max(1.0);
+    // The columns touch, with a light line between them, unless the chart says otherwise.
+    let bw = (cw * chart.bars[0].alone(ChartKind::Pareto)).max(1.0);
     let edge = (cw >= 3.0).then_some((WHITE, 0.75));
-    let y0 = plot.bottom() - ys.frac(0.0) * plot.h;
+    let y0 = plot.bottom() - ys.within(0.0) * plot.h;
     let mut pts = Vec::with_capacity(n);
     let mut cum = 0.0;
     // Columns closer than a pixel are merged per pixel column (every one touches the zero line, rising from it or hanging below it).
@@ -270,7 +268,7 @@ pub(super) fn pareto(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bw, false, s.color, edge);
     for (j, v) in vals.iter().enumerate() {
         let x = plot.x + (j as f32 + 0.5) * cw;
-        let yv = plot.bottom() - ys.frac(*v) * plot.h;
+        let yv = plot.bottom() - ys.within(*v) * plot.h;
         let (left, top, h) = (x - bw / 2.0, yv.min(y0), (y0 - yv).abs().max(0.5));
         runs.at(ctx, x, &draw);
         runs.add(ctx, 0, [left, top, bw, h], (left, top, top + h), &draw);
@@ -321,15 +319,17 @@ pub(super) fn waterfall(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx
         }
     }
     let (lo, hi) = value_range(bars.iter().flat_map(|(b, t, _)| [*b, *t])).unwrap_or((0.0, 0.0));
-    let ys = nice_scale(lo, hi, true);
+    let axis = &chart.axes.y;
+    let ys = Extent::between(lo, hi).scale(true, axis);
     let f = Fmt::new(&s.number_format, ctx.region);
-    let plot = frame(ctx, area, CatAxis::Labels(labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
+    let own = Fmt::of(axis, &s.number_format, ctx.region);
+    let (plot, _) = frame(ctx, area, chart, CatAxis::of(labels), &ValAxis { scale: ys, fmt: &own, axis }, None, false);
     if !plot.ok() {
         return;
     }
     let cw = plot.w / ncat as f32;
-    let bw = cw / 1.5;
-    let vy = |v: f64| plot.bottom() - ys.frac(v) * plot.h;
+    let bw = cw * chart.bars[0].alone(ChartKind::Waterfall);
+    let vy = |v: f64| plot.bottom() - ys.within(v) * plot.h;
     let color = |kind: usize| match kind {
         1 => UP,
         2 => DOWN,
@@ -377,7 +377,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         return;
     }
     let slot = plot.h / n as f32;
-    let bh = slot * 0.85;
+    let bh = slot * chart.bars[0].alone(ChartKind::Funnel);
     let f = Fmt::new(&s.number_format, ctx.region);
     let show = slot >= ctx.sz.x.labels * 0.9;
     // Rows closer than a pixel are merged per pixel row: the bars are centred, so the widest covers the rest.
@@ -501,7 +501,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
         if let Some((a0, sweep, j, _)) = t
             && (sweep > min_sweep || sweep * f64::from(r) >= 1.0)
         {
-            wedge(ctx, &thin_ring, turned(a0, sweep) as f32, sweep as f32, point_color(data, j));
+            wedge(ctx, &thin_ring, turned(a0, sweep) as f32, sweep as f32, point_color(chart, data, j));
         }
     };
     for (j, v) in vals.iter().enumerate() {
@@ -519,7 +519,7 @@ pub(super) fn pie(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, inne
             }
         } else {
             draw_thin(ctx, thin.take());
-            let fill = point_color(data, j);
+            let fill = point_color(chart, data, j);
             wedge(ctx, &ring, turned(a, sweep) as f32, sweep as f32, fill);
             if (chart.data_labels || names) && vals.len() <= MAX_LABELS {
                 let t = if names { cat_label(data, j).into_owned() } else { f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None) };
@@ -598,7 +598,7 @@ pub(super) fn doughnut(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx)
         for (j, v) in slices {
             let sweep = (v / total) as f32 * TAU;
             if sweep > MIN_SLICE_SWEEP {
-                let fill = s.point(j).unwrap_or_else(|| automatic_color(data, j));
+                let fill = paint(chart, data, s, j);
                 wedge(ctx, &ring, turned(a, sweep), sweep, fill);
                 if chart.data_labels && n <= MAX_LABELS {
                     let t = f.format(s.values.get(j).copied().flatten().unwrap_or(0.0), None);
@@ -699,7 +699,7 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
     let f = Fmt::new(&s.number_format, ctx.region);
     for (j, v, b) in squarify(&items, area) {
-        let fill = point_color(data, j);
+        let fill = point_color(chart, data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
         if b.w > 24.0 && b.h > ctx.sz.rest * 1.6 {
             let name = ctx.fit(&cat_label(data, j), ctx.sz.rest, b.w - 8.0);
@@ -726,17 +726,17 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         return;
     }
     let (cx, cy) = (area.cx(), area.cy());
-    let (lo, hi) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())).unwrap_or((0.0, 0.0));
-    let sc = nice_scale(lo, hi, true);
-    let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
+    let axis = &chart.axes.y;
+    let sc = Extent::of(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())).unwrap_or_default().scale(true, axis);
+    let f = Fmt::of(axis, data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
     let round = if chart.plotted.counterclockwise { -TAU } else { TAU };
     let ang = |j: usize| j as f32 / ncat as f32 * round;
     let pt = |a: f32, rr: f32| [cx + rr * a.sin(), cy - rr * a.cos()];
-    let ticks = sc.ticks();
+    let ticks = ValAxis { scale: sc, fmt: &f, axis }.labels();
     let spacing = r / ticks.len().saturating_sub(1).max(1) as f32;
     let every = ((ctx.sz.y.labels * 1.3 / spacing.max(1e-3)).ceil() as usize).max(1);
-    for (ti, t) in ticks.into_iter().enumerate() {
-        let rr = sc.frac(t) * r;
+    for (ti, (t, text)) in ticks.iter().enumerate() {
+        let rr = sc.frac(*t) * r;
         if rr > 0.5 && chart.gridlines {
             let mut ring: Vec<[f32; 2]> = (0..ncat).map(|j| pt(ang(j), rr)).collect();
             if ncat < 3 {
@@ -746,8 +746,8 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             }
             ctx.line(ring, GRID, HAIRLINE);
         }
-        if ti % every == 0 {
-            ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), ctx.sz.y.labels * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
+        if ti % every == 0 && axis.labelled() {
+            ctx.text(cx - 3.0, cy - rr, text, ctx.sz.y.labels * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
         }
     }
     let step = ncat.div_ceil(72).max(1);
@@ -770,15 +770,18 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         } else {
             VAlign::Middle
         };
-        let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.sz.x.labels, lw.max(20.0));
-        ctx.text(p[0], p[1], &t, ctx.sz.x.labels, TEXT, (align, valign));
+        if chart.axes.x.labelled() {
+            let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.sz.x.labels, lw.max(20.0));
+            ctx.text(p[0], p[1], &t, ctx.sz.x.labels, TEXT, (align, valign));
+        }
     }
     for s in &data.series {
-        let pts: Vec<Option<[f32; 2]>> = (0..ncat).map(|j| s.values.get(j).copied().flatten().map(|value| pt(ang(j), sc.frac(value) * r))).collect();
+        let pts: Vec<Option<[f32; 2]>> =
+            (0..ncat).map(|j| s.values.get(j).copied().flatten().map(|value| pt(ang(j), sc.within(value) * r))).collect();
         let mut ring = joined(&pts, chart.plotted.blanks == SparklineEmpty::Span).into_owned();
         // from the last one back to the first one
         ring.extend(ring.first().copied());
-        draw_runs(ctx, &ring, s.color, 2.25, None);
+        draw_runs(ctx, &ring, s.color, 2.25, (None, false));
     }
 }
 
@@ -803,17 +806,18 @@ fn quantile(sorted: &[f64], q: f64, method: QuartileMethod) -> f64 {
 
 pub(super) fn box_whisker(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let labels: Vec<String> = data.series.iter().map(|s| s.name.clone()).collect();
-    let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
-    let ys = nice_scale(lo, hi, false);
-    let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
-    let plot = frame(ctx, area, CatAxis::Labels(Labels::List(&labels), &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
+    let Some(numbers) = Extent::of(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
+    let axis = &chart.axes.y;
+    let ys = numbers.scale(false, axis);
+    let f = Fmt::of(axis, data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
+    let (plot, _) = frame(ctx, area, chart, CatAxis::of(Labels::List(&labels)), &ValAxis { scale: ys, fmt: &f, axis }, None, false);
     if !plot.ok() {
         return;
     }
     let n = data.series.len().max(1);
     let cw = plot.w / n as f32;
-    let bw = (cw * 0.4).min(80.0);
-    let vy = |v: f64| plot.bottom() - ys.frac(v) * plot.h;
+    let bw = (cw * chart.bars[0].gap.map_or(0.4, |_| chart.bars[0].alone(ChartKind::BoxWhisker))).min(80.0);
+    let vy = |v: f64| plot.bottom() - ys.within(v) * plot.h;
     for (i, s) in data.series.iter().enumerate() {
         let mut v: Vec<f64> = s.values.iter().flatten().copied().collect();
         if v.is_empty() {
@@ -852,10 +856,11 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         return;
     }
     let labels = Labels::cats(data, ncat);
-    let Some((lo, hi)) = value_range(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
-    let ys = nice_scale(lo, hi, false);
-    let f = Fmt::new(data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
-    let plot = frame(ctx, area, CatAxis::Labels(labels, &[]), &ValAxis { scale: ys, fmt: &f }, None, false, chart.gridlines);
+    let Some(numbers) = Extent::of(data.series.iter().flat_map(|s| s.values.iter().flatten().copied())) else { return };
+    let axis = &chart.axes.y;
+    let ys = numbers.scale(false, axis);
+    let f = Fmt::of(axis, data.series.first().map(|s| s.number_format.as_str()).unwrap_or("General"), ctx.region);
+    let (plot, cats) = frame(ctx, area, chart, CatAxis::of(labels), &ValAxis { scale: ys, fmt: &f, axis }, None, false);
     if !plot.ok() {
         return;
     }
@@ -870,7 +875,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let get = |s: Option<&SeriesData>, j: usize| s.and_then(|s| s.values.get(j).copied().flatten());
     let cw = plot.w / ncat as f32;
     let tick = (cw * 0.25).max(1.0);
-    let vy = |v: f64| plot.bottom() - ys.frac(v) * plot.h;
+    let vy = |v: f64| plot.bottom() - ys.within(v) * plot.h;
     let bw = (cw * 0.5).max(1.0);
     // Shapes of categories closer than a pixel are merged per pixel column, each kind apart: the
     // high-low line, rising and falling bodies, close ticks and close dots. Such bodies are a
@@ -903,7 +908,7 @@ pub(super) fn stock(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         }
     };
     for j in 0..ncat {
-        let c = plot.x + (j as f32 + 0.5) * cw;
+        let c = cats.center(j);
         runs.at(ctx, c, &draw);
         if let (Some(h), Some(l)) = (get(high, j), get(low, j)) {
             let (yh, yl) = (vy(h), vy(l));

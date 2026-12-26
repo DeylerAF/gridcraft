@@ -69,6 +69,9 @@ fn chart(id: u32, kind: ChartKind, trendlines: Vec<Trendline>) -> Chart {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     }
 }
 

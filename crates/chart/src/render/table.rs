@@ -1,5 +1,6 @@
 //! The chart data table uses the same primitives as the plot, including in print/PDF output.
 
+use super::axes::Cats;
 use super::frame::{Bx, CatAxis, Labels, level_groups};
 use super::legend::{Swatch, cat_label, draw_swatch};
 use super::{AXIS, Chart, ChartData, ChartKind, Ctx, Fmt, HAIRLINE, HAlign, TEXT, VAlign};
@@ -12,10 +13,10 @@ pub(super) struct Layout {
     columns: usize,
 }
 
-pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: Labels<'a>, outer: &'a [&'a [String]]) -> CatAxis<'a> {
+pub(super) fn category_axis<'a>(layout: &Option<Layout>, labels: Labels<'a>, outer: &'a [&'a [String]], on_marks: bool) -> CatAxis<'a> {
     match layout {
         Some(t) => CatAxis::Table(labels, t.stub),
-        None => CatAxis::Labels(labels, outer),
+        None => CatAxis::Labels { labels, outer, on_marks },
     }
 }
 
@@ -42,7 +43,7 @@ pub(super) fn reserve(ctx: &mut Ctx, chart: &Chart, data: &ChartData, mut area: 
     (area, Some(Layout { top: area.bottom(), row_height, headers, stub, columns }))
 }
 
-pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, layout: Option<&Layout>) {
+pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, (plot, cats): (Bx, &Cats), layout: Option<&Layout>) {
     let Some(layout) = layout else { return };
     let Some(settings) = &chart.data_table else { return };
     let x0 = plot.x - layout.stub;
@@ -55,7 +56,7 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
         for (first, end) in level_groups(level, layout.columns) {
             let text = level.get(first).map(String::as_str).unwrap_or("");
             let text = ctx.fit(text, ctx.sz.data_table, (end - first) as f32 * cw - 4.0);
-            let x = plot.x + (first + end) as f32 * cw / 2.0;
+            let x = (cats.edge(first) + cats.edge(end)) / 2.0;
             ctx.text(x, top + (i as f32 + 0.5) * layout.row_height, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
         }
     }
@@ -64,7 +65,7 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
     for j in 0..layout.columns {
         let text = if j < n { cat_label(data, j) } else { "".into() };
         let text = ctx.fit(&text, ctx.sz.data_table, cw - 4.0);
-        ctx.text(plot.x + (j as f32 + 0.5) * cw, header_y, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
+        ctx.text(cats.center(j), header_y, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
     }
     for (i, series) in data.series.iter().enumerate() {
         let y = top + (layout.headers as f32 + i as f32 + 0.5) * layout.row_height;
@@ -83,7 +84,7 @@ pub(super) fn draw(ctx: &mut Ctx, chart: &Chart, data: &ChartData, plot: Bx, lay
         for j in 0..layout.columns {
             let value = series.values.get(j).copied().flatten().map(|v| fmt.format(v, None)).unwrap_or_default();
             let text = ctx.fit(&value, ctx.sz.data_table, cw - 4.0);
-            ctx.text(plot.x + (j as f32 + 0.5) * cw, y, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
+            ctx.text(cats.center(j), y, &text, ctx.sz.data_table, TEXT, (HAlign::Center, VAlign::Middle));
         }
     }
     if settings.horizontal_border {

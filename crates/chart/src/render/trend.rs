@@ -72,7 +72,7 @@ fn clip_segment(a: (f64, f64), b: (f64, f64)) -> Option<ClippedSegment> {
 
 /// Clips a sampled polyline in plot fractions (`None` = gap) to the plot box (the unit
 /// square), returning the visible runs.
-fn clip_unit(pts: &[Option<(f64, f64)>]) -> Vec<Vec<(f64, f64)>> {
+pub(super) fn clip_unit(pts: &[Option<(f64, f64)>]) -> Vec<Vec<(f64, f64)>> {
     const LIM: f64 = 1e9;
     let ok = |p: &(f64, f64)| p.0.is_finite() && p.1.is_finite();
     let cl = |p: (f64, f64)| (p.0.clamp(-LIM, LIM), p.1.clamp(-LIM, LIM));

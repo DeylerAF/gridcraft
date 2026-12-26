@@ -2,7 +2,7 @@
 
 use gridcraft_calc::evaluate;
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS, RangeRef, Value, category_levels, number_to_text};
-use gridcraft_model::{Chart, ChartKind, Color, SparklineEmpty, Theme, Workbook};
+use gridcraft_model::{Chart, ChartKind, Color, Series, SparklineEmpty, Theme, Workbook};
 use gridcraft_numfmt::{NumberFormat, format_value_in};
 
 use crate::{ChartData, NO_FILL, Rgba, SeriesData, TrendlineData};
@@ -449,20 +449,21 @@ fn clip_label(s: &str, room: usize) -> String {
     s.get(..end).unwrap_or_default().to_string()
 }
 
-/// The label of category `i` (value `v`) in at most `room` bytes: formatted with its source
-/// cell's number format when it is a number.
-fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)>, i: usize, v: &Value, room: usize) -> String {
+/// The label of category `i` (value `v`) in at most `room` bytes: formatted, when it is a number, with the
+/// number format `own` of its axis, else with that of its source cell.
+fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)>, i: usize, v: &Value, room: usize, own: Option<&str>) -> String {
     if room == 0 {
         return String::new(); // nothing fits: skip the number formatting
     }
-    if let (Some((s, r)), Value::Number(_)) = (src, v) {
-        let w = r.width().max(1) as usize;
-        let at = r.start.offset((i / w) as i64, (i % w) as i64);
-        if let Some(c) = at {
-            let code = wb.styles.get(s.style_id(c)).num_fmt.as_str();
-            if !code.eq_ignore_ascii_case("general") {
-                return clip_label(&format_value_in(v, &NumberFormat::parse_cached(code), wb.date_system, wb.region).text, room);
-            }
+    if matches!(v, Value::Number(_)) {
+        let of_cell = || {
+            let (s, r) = src?;
+            let w = r.width().max(1) as usize;
+            let at = r.start.offset((i / w) as i64, (i % w) as i64)?;
+            Some(wb.styles.get(s.style_id(at)).num_fmt.as_str())
+        };
+        if let Some(code) = own.or_else(of_cell).filter(|code| !code.trim().eq_ignore_ascii_case("general")) {
+            return clip_label(&format_value_in(v, &NumberFormat::parse_cached(code), wb.date_system, wb.region).text, room);
         }
     }
     // Text is clipped before it is copied: the source may be one long shared string.
@@ -481,7 +482,14 @@ fn category_label(wb: &Workbook, src: Option<(&gridcraft_model::Sheet, RangeRef)
 /// the outer levels of a multi-level axis: a category range wider than a column of values (or
 /// taller than a row of values) groups its innermost labels, year beside month. Each outer level
 /// has one entry per category, non-empty where a group starts, as the cells are.
-fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limit: usize, innermost: bool) -> (Vec<String>, Vec<Vec<String>>) {
+fn category_table(
+    wb: &Workbook,
+    sheet: usize,
+    (formula, values): (&str, &str),
+    limit: usize,
+    innermost: bool,
+    own: Option<&str>,
+) -> (Vec<String>, Vec<Vec<String>>) {
     let cells: Option<(usize, RangeRef)> = parse_ref(wb, sheet, formula);
     let value_range = parse_ref(wb, sheet, values).map(|(_, r)| r);
     // Bound the category dimension by `limit` and read only the cells the levels use (the
@@ -530,7 +538,7 @@ fn category_table(wb: &Workbook, sheet: usize, formula: &str, values: &str, limi
             if !kept(i) {
                 return String::new();
             }
-            let label = category_label(wb, src, i, v, room);
+            let label = category_label(wb, src, i, v, room, own);
             room = room.saturating_sub(label.len());
             label
         })
@@ -573,10 +581,22 @@ fn series_name(wb: &Workbook, sheet: usize, name: &str) -> String {
         let vals = eval_list(wb, sheet, t);
         // a name is what its cells show: a day, a year, a percentage
         let src = parse_ref(wb, sheet, t).and_then(|(at, r)| wb.sheet(at).map(|s| (s, r)));
-        let shown = vals.iter().enumerate().map(|(i, v)| category_label(wb, src, i, v, usize::MAX));
+        let shown = vals.iter().enumerate().map(|(i, v)| category_label(wb, src, i, v, usize::MAX, None));
         return shown.filter(|s| !s.is_empty()).take(8).collect::<Vec<_>>().join(" ");
     }
     t.to_string()
+}
+
+/// The name of the series at `index` as it is shown: its own, or its number for one without a name.
+fn shown_name(wb: &Workbook, sheet: usize, index: usize, series: &Series) -> String {
+    let own = series.name.as_deref().map(|name| series_name(wb, sheet, name)).filter(|name| !name.is_empty());
+    own.unwrap_or_else(|| format!("Series{}", index + 1))
+}
+
+/// The names of all the series of a chart, in their order in [`Chart::series`]: also of the ones whose cells are hidden, which
+/// the data of [`resolve`] does not have.
+pub fn series_names(wb: &Workbook, sheet: usize, chart: &Chart) -> Vec<String> {
+    chart.series.iter().take(MAX_SERIES).enumerate().map(|(index, series)| shown_name(wb, sheet, index, series)).collect()
 }
 
 /// Evaluates a chart's series formulas: names, values, categories (default "1", "2", …), X
@@ -591,7 +611,7 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let mut category_levels = Vec::new();
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
         let Some(values) = shown::points(wb, sheet, &s.values, limit, chart.plotted.hidden, chart.plotted.blanks) else { continue };
-        let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
+        let name = shown_name(wb, sheet, i, s);
         let color = s
             .color
             .as_ref()
@@ -607,8 +627,9 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
         if categories.is_none()
             && let Some(f) = &s.categories
         {
-            let shown = if chart.plotted.hidden { None } else { shown::category_table(wb, sheet, (f, &s.values), limit, s.innermost_categories) };
-            let (mut c, outer) = shown.unwrap_or_else(|| category_table(wb, sheet, f, &s.values, limit, s.innermost_categories));
+            let (own, cells) = (chart.axes.x.number_format.as_deref(), (f.as_str(), s.values.as_str()));
+            let shown = if chart.plotted.hidden { None } else { shown::category_table(wb, sheet, cells, limit, s.innermost_categories, own) };
+            let (mut c, outer) = shown.unwrap_or_else(|| category_table(wb, sheet, cells, limit, s.innermost_categories, own));
             c.truncate(limit);
             if !c.is_empty() {
                 categories = Some(c);
@@ -709,7 +730,7 @@ mod label_budget_tests {
     #[test]
     fn category_labels_share_one_byte_budget() {
         let wb = Workbook::new();
-        let (texts, _) = super::category_table(&wb, 0, r#"=IF(SEQUENCE(100000),REPT("x",32767))"#, "", super::MAX_POINTS, false);
+        let (texts, _) = super::category_table(&wb, 0, (r#"=IF(SEQUENCE(100000),REPT("x",32767))"#, ""), super::MAX_POINTS, false, None);
         assert_eq!(texts.len(), 100_000);
         assert_eq!(texts.first().map(String::len), Some(super::MAX_LABEL_CHARS));
         assert!(texts.iter().map(String::len).sum::<usize>() <= super::MAX_CATEGORY_BYTES);
@@ -732,7 +753,7 @@ mod label_budget_tests {
             }
         }
         // Five columns: column A is a fourth outer level and is discarded.
-        let (inner, outer) = super::category_table(&wb, 0, "=A1:E8000", "", super::MAX_POINTS, false);
+        let (inner, outer) = super::category_table(&wb, 0, ("=A1:E8000", ""), super::MAX_POINTS, false, None);
         assert_eq!(outer.len(), 3);
         assert_eq!(inner.last().map(String::len), Some(super::MAX_LABEL_CHARS));
         assert_eq!(outer.first().and_then(|l| l.last()).map(String::len), Some(super::MAX_LABEL_CHARS));

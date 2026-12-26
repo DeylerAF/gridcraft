@@ -537,6 +537,8 @@ pub fn read_xlsx<'a>(bytes: &'a [u8], opts: crate::ReadOptions<'a>) -> Result<(W
     read_persons(&mut cx, &wb_rels);
 
     read_workbook_properties(&mut cx, &mut wb, &wb_xml);
+    // The programs number themselves here: 4 is Excel 2007, and those that write as it did say so too.
+    cx.chart_budget.excel_2007 = wb_xml.child("fileVersion").and_then(|v| v.attr("lastEdited")) == Some("4");
     crate::slicers::read_caches(&mut cx, &wb_rels);
     wb.calc.indirect_reference_syntax = libreoffice_ref_syntax;
     let view_el = selected_workbook_view(&wb_xml);

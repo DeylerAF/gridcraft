@@ -74,6 +74,9 @@ fn a_series_in_a_hidden_column_is_not_in_the_chart_and_the_others_keep_their_col
     let data = resolve(&wb, 0, &chart);
     assert_eq!(data.series.len(), 1);
     assert_eq!((data.series[0].values[0], data.series[0].color), (Some(1.0), color));
+    // its name is still one of the chart's, where a program lists them
+    let names = crate::series_names(&wb, 0, &chart);
+    assert_eq!((names.len(), &names[1]), (2, &data.series[0].name));
     // with the column of the labels hidden the values are numbered
     hide(&mut wb, &[], &[1]);
     assert_eq!(resolve(&wb, 0, &chart).categories, ["1", "2", "3", "4", "5"]);

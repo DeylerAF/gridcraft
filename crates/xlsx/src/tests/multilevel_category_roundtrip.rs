@@ -57,6 +57,9 @@ fn workbook(categories: &str, values: &str) -> Workbook {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     });
     Workbook { sheets: vec![Arc::new(s)], ..Workbook::default() }
 }

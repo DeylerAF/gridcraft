@@ -8880,6 +8880,9 @@ fn a_multi_level_pivot_chart_draws_one_label_per_point_after_saves() {
         first_slice_angle: 0,
         hole_size: 50,
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     });
     let labels = ["Ottawa", "Toronto", "Boston", "NYC"];
     for _ in 0..2 {
@@ -9943,6 +9946,7 @@ fn a_script_cannot_switch_windows() {
     assert_eq!(v(&s, "A1"), Value::number(2.0));
 }
 
+mod chart_axes;
 mod chart_data;
 mod choice_controls;
 mod controls;

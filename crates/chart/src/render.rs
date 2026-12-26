@@ -6,11 +6,12 @@ use std::f32::consts::{PI, TAU};
 use gridcraft_core::Region;
 use gridcraft_model::{AxisText, Chart, ChartKind, ChartText, LineDash, QuartileMethod, SparklineEmpty, Theme, TrendlineKind};
 
-use crate::axis::{Fmt, Scale, clean, nice_scale, regional};
+use crate::axis::{Extent, Fmt, Scale, clean, regional};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
 use crate::trend::{auto_name, fit_trendline, moving_average};
 use crate::{ChartData, HAlign, Measure, NO_FILL, Prim, Rgba, SeriesData, VAlign};
 
+mod axes;
 mod cartesian;
 mod frame;
 mod kinds;
@@ -31,6 +32,8 @@ pub use trend::supports_trendline;
 pub(crate) const TEXT: Rgba = [0x59, 0x59, 0x59, 0xFF];
 const DARK_TEXT: Rgba = [0x26, 0x26, 0x26, 0xFF];
 const GRID: Rgba = [0xD9, 0xD9, 0xD9, 0xFF];
+/// The lines of the grid between its labels.
+const MINOR_GRID: Rgba = [0xF2, 0xF2, 0xF2, 0xFF];
 const AXIS: Rgba = [0xBF, 0xBF, 0xBF, 0xFF];
 const WHITE: Rgba = [0xFF, 0xFF, 0xFF, 0xFF];
 const STOCK: Rgba = [0x40, 0x40, 0x40, 0xFF];
@@ -116,6 +119,8 @@ impl Sizes {
 
 struct Ctx<'a> {
     out: Vec<Prim>,
+    /// What is drawn over all the rest.
+    over: Vec<Prim>,
     m: &'a dyn Measure,
     region: &'static Region,
     sz: Sizes,
@@ -291,7 +296,7 @@ pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &d
         return vec![];
     }
     let data = sanitized(data);
-    let mut ctx = Ctx { out: Vec::new(), m, region: labels.region, sz: Sizes::of(chart) };
+    let mut ctx = Ctx { out: Vec::new(), over: Vec::new(), m, region: labels.region, sz: Sizes::of(chart) };
     ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
@@ -311,6 +316,7 @@ pub fn render_with_labels(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &d
     if area.ok() && !data.series.is_empty() {
         draw_kind(&mut ctx, chart, &data, area);
     }
+    ctx.out.append(&mut ctx.over);
     finalize(ctx.out, w, h)
 }
 
@@ -324,12 +330,13 @@ fn draw_kind(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         Funnel => funnel(ctx, chart, data, area),
         Radar => radar(ctx, chart, data, area),
         _ => {
-            let area = axis_titles(ctx, chart, area);
+            let lying = matches!(chart.kind, BarClustered | BarStacked | BarStacked100);
+            let area = axis_titles(ctx, chart, area, lying);
             if !area.ok() {
                 return;
             }
             match chart.kind {
-                BarClustered | BarStacked | BarStacked100 => cartesian(ctx, chart, data, area, true),
+                _ if lying => cartesian(ctx, chart, data, area, true),
                 Scatter | ScatterLines | Bubble => scatter(ctx, chart, data, area),
                 Histogram => histogram(ctx, chart, data, area),
                 Pareto => pareto(ctx, chart, data, area),

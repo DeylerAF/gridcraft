@@ -6,11 +6,11 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{AxisText, Chart, ChartKind, ChartText, LegendPos, QuartileMethod, Series, Workbook};
+use gridcraft_model::{AxisLabels, AxisText, BarSpacing, Chart, ChartKind, ChartText, LegendPos, QuartileMethod, Series, Workbook};
 
-use crate::chart::Letters;
+use crate::chart::{ChartexAx, Letters, chartex_axis_xml};
 use crate::drawing::srgb;
-use crate::xml::{El, esc, esc_attr};
+use crate::xml::{El, esc, num};
 
 pub const CT_CHARTEX: &str = "application/vnd.ms-office.chartex+xml";
 pub const REL_CHARTEX: &str = "http://schemas.microsoft.com/office/2014/relationships/chartEx";
@@ -194,6 +194,10 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         data_labels: series_els.iter().find_map(|s| s.child("dataLabels").and_then(|l| l.child("txPr")).and_then(crate::chart::props_size)),
         data_table: None,
     };
+    let (axes, gridlines) = crate::chart::read_chartex_axes(chart.and_then(|c| c.child("plotArea")));
+    // The room between the bars, in widths of one.
+    let gap = chart.and_then(|c| c.path(&["plotArea", "axis", "catScaling"])).and_then(|scaling| scaling.attr("gapWidth"));
+    let gap = gap.and_then(|gap| gap.trim().parse::<f64>().ok()).filter(|gap| gap.is_finite()).map(|gap| (gap * 100.0).round() as i64);
     Some(Chart {
         id: 0,
         kind,
@@ -205,7 +209,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         data_labels: dc.data_labels
             && series_els.iter().filter_map(|s| s.child("dataLabels")).any(|l| l.child("visibility").is_none_or(|v| v.flag("value", true))),
         data_table: None,
-        gridlines: dc.gridlines,
+        gridlines,
         style: 2,
         hole_size: 75,
         first_slice_angle: 0,
@@ -216,6 +220,9 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
         pivot: None,
         plotted: Default::default(),
         text,
+        axes,
+        bars: [BarSpacing::new(gap, None, kind), BarSpacing::default()],
+        vary: None,
     })
 }
 
@@ -333,7 +340,10 @@ fn fill_xml(color: &str, line: bool) -> String {
 }
 
 /// Light grey for gridlines and the chart border: the text colour at a quarter strength.
-const GREY: &str = "<a:schemeClr val=\"tx1\"><a:lumMod val=\"25000\"/><a:lumOff val=\"75000\"/></a:schemeClr>";
+pub(crate) const GREY: &str = "<a:schemeClr val=\"tx1\"><a:lumMod val=\"25000\"/><a:lumOff val=\"75000\"/></a:schemeClr>";
+
+/// The lines of the grid between those at the labels.
+pub(crate) const MINOR_GREY: &str = "<a:schemeClr val=\"tx1\"><a:lumMod val=\"5000\"/><a:lumOff val=\"95000\"/></a:schemeClr>";
 
 fn accent(i: usize) -> String {
     format!("<a:schemeClr val=\"accent{}\"/>", i % 6 + 1)
@@ -464,13 +474,8 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
     }
     s.push_str("</cx:plotAreaRegion>");
-    let gap = match ch.kind {
-        ChartKind::Histogram | ChartKind::Pareto => Some("0"),
-        ChartKind::BoxWhisker => Some("1"),
-        ChartKind::Waterfall => Some("0.5"),
-        ChartKind::Funnel => Some("0.06"),
-        _ => None,
-    };
+    let with_bars = matches!(ch.kind, ChartKind::Histogram | ChartKind::Pareto | ChartKind::BoxWhisker | ChartKind::Waterfall | ChartKind::Funnel);
+    let gap = with_bars.then(|| num(f64::from(ch.bars[0].gap(ch.kind)) / 100.0));
     // The letters of an axis are written only when it has a size of its own: without one it takes the chart's.
     let labels = |own: AxisText, size: u32| match ChartText::clean(own.labels) {
         Some(_) => crate::chart::chartex_letters(size),
@@ -484,30 +489,30 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             .unwrap_or_default()
     };
     if let Some(gap) = gap {
-        let _ = write!(
-            s,
-            "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/>{}</cx:axis>",
-            esc_attr(gap),
-            title(ch.x_title.as_deref(), letters.x.title),
-            labels(ch.text.x, letters.x.labels)
-        );
+        s.push_str(&chartex_axis_xml(&ChartexAx {
+            id: 0,
+            gap: Some(&gap),
+            axis: &ch.axes.x,
+            grid: ch.axes.x.grid,
+            title: &title(ch.x_title.as_deref(), letters.x.title),
+            letters: &labels(ch.text.x, letters.x.labels),
+        }));
         if ch.kind != ChartKind::Funnel {
-            let _ = write!(
-                s,
-                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/>{}</cx:axis>",
-                title(ch.y_title.as_deref(), letters.y.title),
-                if ch.gridlines {
-                    format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
-                } else {
-                    String::new()
-                },
-                labels(ch.text.y, letters.y.labels)
-            );
+            s.push_str(&chartex_axis_xml(&ChartexAx {
+                id: 1,
+                gap: None,
+                axis: &ch.axes.y,
+                grid: ch.gridlines,
+                title: &title(ch.y_title.as_deref(), letters.y.title),
+                letters: &labels(ch.text.y, letters.y.labels),
+            }));
         }
     }
     if pareto {
         let own = labels(ch.text.y2, letters.y2.labels);
-        let _ = write!(s, "<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/>{own}</cx:axis>");
+        let hidden = if ch.axes.y2.hidden { " hidden=\"1\"" } else { "" };
+        let shown = if ch.axes.y2.labels == AxisLabels::None { "" } else { "<cx:tickLabels/>" };
+        let _ = write!(s, "<cx:axis id=\"2\"{hidden}><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/>{shown}{own}</cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {

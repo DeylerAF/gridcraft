@@ -1,4 +1,5 @@
 use super::frame::Bx;
+use super::trend::clip_unit;
 use super::{Ctx, HAIRLINE, MAX_LINE_PTS, MAX_MARKERS, Prim, Rgba};
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -135,19 +136,57 @@ pub(super) fn decimate_area(top: Vec<[f32; 2]>, base: Vec<[f32; 2]>, max: usize)
     poly
 }
 
+/// The two sides of an area, cut to the plot's height (`lo..=hi`): where one of them crosses an edge both get a
+/// point, so that what is left of it keeps its slope.
+pub(super) fn cut_strip(top: Vec<[f32; 2]>, base: Vec<[f32; 2]>, (lo, hi): (f32, f32)) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    let outside = |p: &[f32; 2]| p[1] < lo - 0.01 || p[1] > hi + 0.01;
+    if !top.iter().chain(&base).any(outside) {
+        return (top, base);
+    }
+    let clamped = |p: [f32; 2]| [p[0], p[1].clamp(lo, hi)];
+    // Where along a side it crosses an edge, as a share of the way from one point to the next.
+    let crossings = |a: [f32; 2], b: [f32; 2]| [lo, hi].map(|edge| (edge - a[1]) / (b[1] - a[1])).into_iter().filter(|t| *t > 0.0 && *t < 1.0);
+    let between = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let (mut above, mut below) = (Vec::with_capacity(top.len()), Vec::with_capacity(base.len()));
+    for pair in top.windows(2).zip(base.windows(2)) {
+        let (&[t0, t1], &[b0, b1]) = pair else { continue };
+        above.push(clamped(t0));
+        below.push(clamped(b0));
+        let mut cuts: Vec<f32> = crossings(t0, t1).chain(crossings(b0, b1)).collect();
+        cuts.sort_by(f32::total_cmp);
+        for t in cuts {
+            above.push(clamped(between(t0, t1, t)));
+            below.push(clamped(between(b0, b1, t)));
+        }
+    }
+    if let (Some(t), Some(b)) = (top.last(), base.last()) {
+        above.push(clamped(*t));
+        below.push(clamped(*b));
+    }
+    (above, below)
+}
+
+/// The parts of a line that are in the plot.
+fn cut_line(line: &[[f32; 2]], plot: Bx) -> Vec<Vec<[f32; 2]>> {
+    let share = |p: &[f32; 2]| Some((f64::from((p[0] - plot.x) / plot.w), f64::from((p[1] - plot.y) / plot.h)));
+    let place = |(x, y): (f64, f64)| [plot.x + x as f32 * plot.w, plot.y + y as f32 * plot.h];
+    clip_unit(&line.iter().map(share).collect::<Vec<_>>()).into_iter().map(|run| run.into_iter().map(place).collect()).collect()
+}
+
 /// The points of a line, without the empty ones where `across` says that it goes over them.
 pub(super) fn joined(pts: &[Option<[f32; 2]>], across: bool) -> Cow<'_, [Option<[f32; 2]>]> {
     if across && pts.iter().any(Option::is_none) { Cow::Owned(pts.iter().filter(|p| p.is_some()).copied().collect()) } else { Cow::Borrowed(pts) }
 }
 
-/// Draws a polyline split at gaps (`None`), decimated when long. With `smooth` (the plot box),
-/// each run is interpolated with a Catmull-Rom spline so the line curves through the data points.
+/// Draws a polyline split at gaps (`None`), decimated when long, and cut to the plot, when it has one, where an
+/// axis ends before the numbers do. With `smooth` each run is interpolated with a Catmull-Rom spline so the line
+/// curves through the data points.
 ///
 /// The points of the smoothed runs (data points included) are budgeted across all the runs of the line, not per run:
 /// short runs between gaps escape decimation, and 100 sub-segments each would turn a
 /// 100,000-point series of three-point runs into millions of points. Past the budget the
 /// remaining runs are drawn through their data points only.
-pub(super) fn draw_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: Rgba, width: f32, smooth: Option<Bx>) {
+pub(super) fn draw_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: Rgba, width: f32, (plot, smooth): (Option<Bx>, bool)) {
     let mut budget = MAX_LINE_PTS * 2;
     let mut run: Vec<[f32; 2]> = Vec::new();
     for p in pts.iter().chain(std::iter::once(&None)) {
@@ -156,15 +195,19 @@ pub(super) fn draw_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: Rgba, wi
             None => {
                 if run.len() >= 2 {
                     let r = decimate(std::mem::take(&mut run), MAX_LINE_PTS);
-                    let r = match smooth {
+                    let past = plot.filter(|plot| r.iter().any(|p| !plot.holds(*p)));
+                    let r = match plot.filter(|_| smooth) {
                         Some(plot) => {
-                            let r = smooth_run(r, plot, budget);
+                            let r = smooth_run(r, past.is_none().then_some(plot), budget);
                             budget = budget.saturating_sub(r.len());
                             r
                         }
                         None => r,
                     };
-                    ctx.line(r, color, width);
+                    match past {
+                        Some(plot) => cut_line(&r, plot).into_iter().for_each(|part| ctx.line(part, color, width)),
+                        None => ctx.line(r, color, width),
+                    }
                 } else {
                     run.clear();
                 }
@@ -173,12 +216,25 @@ pub(super) fn draw_runs(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], color: Rgba, wi
     }
 }
 
+/// Draws a line in straight parts, each in the colour of the point where it ends. `across`: it goes over the empty points.
+pub(super) fn draw_parts(ctx: &mut Ctx, pts: &[Option<[f32; 2]>], across: bool, color: impl Fn(usize) -> Rgba, width: f32, plot: Bx) {
+    let mut from = None;
+    for (j, to) in pts.iter().enumerate() {
+        if from.is_some() && to.is_some() {
+            draw_runs(ctx, &[from, *to], color(j), width, (Some(plot), false));
+        }
+        if to.is_some() || !across {
+            from = *to;
+        }
+    }
+}
+
 /// Catmull-Rom spline through `pts`: every segment gets the same number of sub-segments (up to
 /// 100), chosen so the whole curve stays within `cap` points (one per data point when `cap` is
 /// smaller than that). Endpoints are
 /// duplicated so the curve passes through the first and last points, and the curve is clamped
-/// to the `plot` box (a spline overshoots its data near sharp turns).
-fn smooth_run(pts: Vec<[f32; 2]>, plot: Bx, cap: usize) -> Vec<[f32; 2]> {
+/// to the `plot` box, when there is one (a spline overshoots its data near sharp turns).
+fn smooth_run(pts: Vec<[f32; 2]>, plot: Option<Bx>, cap: usize) -> Vec<[f32; 2]> {
     let n = pts.len();
     if n < 3 {
         return pts;
@@ -189,9 +245,10 @@ fn smooth_run(pts: Vec<[f32; 2]>, plot: Bx, cap: usize) -> Vec<[f32; 2]> {
         let j = i.clamp(0, n as isize - 1) as usize;
         pts.get(j).copied().unwrap_or([0.0, 0.0])
     };
-    let (x0, x1) = (plot.x.min(plot.right()), plot.x.max(plot.right()));
-    let (y0, y1) = (plot.y.min(plot.bottom()), plot.y.max(plot.bottom()));
-    let clip = |p: [f32; 2]| [p[0].clamp(x0, x1), p[1].clamp(y0, y1)];
+    let clip = |p: [f32; 2]| match plot {
+        Some(plot) => [p[0].clamp(plot.x, plot.x.max(plot.right())), p[1].clamp(plot.y, plot.y.max(plot.bottom()))],
+        None => p,
+    };
     for i in 0..n.saturating_sub(1) {
         let (p0, p1, p2, p3) = (at(i as isize - 1), at(i as isize), at(i as isize + 1), at(i as isize + 2));
         for s in 0..steps {
@@ -236,7 +293,7 @@ mod smooth_tests {
     fn long_runs_are_smoothed_uniformly_within_the_cap() {
         let plot = Bx { x: 0.0, y: 0.0, w: 3000.0, h: 100.0 };
         let pts: Vec<[f32; 2]> = (0..1500).map(|i| [i as f32 * 2.0, if i % 2 == 0 { 20.0 } else { 80.0 }]).collect();
-        let out = smooth_run(pts, plot, MAX_LINE_PTS * 2);
+        let out = smooth_run(pts, Some(plot), MAX_LINE_PTS * 2);
         assert!(out.len() <= MAX_LINE_PTS * 2 + 1, "{}", out.len());
         // Two sub-segments per segment all the way to the end, not 100 each and then a straight tail.
         assert_eq!(out.len(), 1499 * 2 + 1);
@@ -248,7 +305,7 @@ mod smooth_tests {
         let plot = Bx { x: 0.0, y: 10.0, w: 300.0, h: 100.0 };
         // A step right at the plot edges: Catmull-Rom overshoots past both.
         let pts = vec![[0.0, 110.0], [100.0, 110.0], [110.0, 10.0], [200.0, 10.0], [300.0, 10.0]];
-        let out = smooth_run(pts, plot, MAX_LINE_PTS * 2);
+        let out = smooth_run(pts, Some(plot), MAX_LINE_PTS * 2);
         assert!(out.len() > 5);
         assert!(out.iter().all(|p| (0.0..=300.0).contains(&p[0]) && (10.0..=110.0).contains(&p[1])));
     }
@@ -261,8 +318,8 @@ mod smooth_tests {
         let pts: Vec<Option<[f32; 2]>> =
             (0..100_000).map(|i| if i % 4 == 3 { None } else { Some([i as f32, if i % 2 == 0 { 20.0 } else { 80.0 }]) }).collect();
         let m = crate::ApproxMeasure;
-        let mut ctx = Ctx { out: Vec::new(), m: &m, region: &gridcraft_core::region::EN_US, sz: super::super::Sizes::DEFAULT };
-        draw_runs(&mut ctx, &pts, WHITE, 1.0, Some(plot));
+        let mut ctx = Ctx { out: Vec::new(), over: Vec::new(), m: &m, region: &gridcraft_core::region::EN_US, sz: super::super::Sizes::DEFAULT };
+        draw_runs(&mut ctx, &pts, WHITE, 1.0, (Some(plot), true));
         let total: usize = ctx.out.iter().map(|p| if let Prim::Line { pts, .. } = p { pts.len() } else { 0 }).sum();
         // 75,000 data points, plus at most the budget added by interpolation.
         assert!(total <= 75_000 + MAX_LINE_PTS * 2, "{total}");

@@ -30,7 +30,7 @@ pub use raster::rasterize;
 pub use render::{ChartLabels, Swatch, legend_entries, legend_entries_with, render, render_with_labels, supports_trendline};
 pub use resolve::{
     default_palette, formula_is_volatile, formula_is_volatile_with, has_volatile_name, has_volatile_series, has_volatile_series_with, resolve,
-    series_color,
+    series_color, series_names,
 };
 pub use sparkline::{SparklineData, SparklineScales, draw_sparkline, render_sparkline, render_sparkline_vector, resolve_sparkline};
 

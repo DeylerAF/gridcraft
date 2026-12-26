@@ -6,6 +6,8 @@ use gridcraft_model::{Anchor, Chart, ChartKind, Color, LegendPos, Series, Sparkl
 use crate::render::{DOWN, MAX_MARKERS};
 use crate::*;
 
+mod axes;
+mod bars;
 mod budget;
 mod data_table;
 mod long_series;
@@ -66,6 +68,9 @@ fn chart(kind: ChartKind) -> Chart {
         pivot: None,
         plotted: Default::default(),
         text: Default::default(),
+        axes: Default::default(),
+        bars: Default::default(),
+        vary: None,
     }
 }
 
@@ -1986,10 +1991,10 @@ fn drawing_and_resolving_agree_on_the_combo_plot_kind() {
 
 #[test]
 fn ticks_of_a_scale_off_the_step_grid_start_at_its_min() {
-    let s = Scale { min: 3.0, max: 7.0, step: 4.0 };
+    let s = Scale::even(3.0, 7.0, 4.0);
     assert_eq!(s.ticks(), vec![3.0, 7.0]);
     // Aligned scales still snap float error away.
-    let s = Scale { min: 0.0, max: 1.0, step: 0.1 };
+    let s = Scale::even(0.0, 1.0, 0.1);
     assert!((s.ticks()[3] - 0.3).abs() < 1e-12 && s.ticks()[0] == 0.0);
 }
 

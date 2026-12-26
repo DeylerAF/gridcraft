@@ -479,6 +479,9 @@ fn forecast_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             pivot: None,
             plotted: Default::default(),
             text: Default::default(),
+            axes: Default::default(),
+            bars: Default::default(),
+            vary: None,
         });
         cx.wb.sheets.insert(at, Arc::new(sheet));
         for nm in cx.wb.names_mut().iter_mut() {

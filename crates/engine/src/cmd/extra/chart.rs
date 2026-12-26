@@ -2,6 +2,8 @@ use super::{
     CellRef, Chart, Color, EngineError, Json, LegendPos, RangeRef, Result, Session, Trendline, TrendlineKind, bad, bool_param, cell_param_on, edit,
     f64_param, json, split_sheet, str_param, u32_param,
 };
+use crate::cmd::insert::chart_kind;
+use gridcraft_model::ChartKind;
 
 fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
     let d = s.doc()?;
@@ -14,7 +16,7 @@ fn find_chart(s: &Session, p: &Json) -> Result<(usize, usize)> {
     idx.map(|i| (si, i)).ok_or_else(|| bad("chart", "no chart on this sheet"))
 }
 
-fn with_chart(s: &mut Session, p: &Json, f: impl FnOnce(&mut Chart) -> Result<()>) -> Result<Json> {
+pub(super) fn with_chart(s: &mut Session, p: &Json, f: impl FnOnce(&mut Chart) -> Result<()>) -> Result<Json> {
     let (si, ci) = find_chart(s, p)?;
     crate::cmd::refuse_locked_objects(s, si)?;
     edit(s, |cx| {
@@ -28,6 +30,7 @@ pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
     let el = str_param(p, "element").unwrap_or("title").to_string();
     let on = bool_param(p, "on").unwrap_or(true);
     let pos = str_param(p, "position").map(str::to_string);
+    let replace = bool_param(p, "replace").unwrap_or(false);
     with_chart(s, p, |c| {
         match el.as_str() {
             "title" => c.title = if on { c.title.clone().filter(|t| !t.is_empty()).or(Some("Chart Title".into())) } else { Some(String::new()) },
@@ -79,15 +82,21 @@ pub(super) fn add_element(s: &mut Session, p: &Json) -> Result<Json> {
                     return Err(bad("chart.addElement", "trendlines need a 2-D column, bar, line, area, scatter or bubble series"));
                 }
                 for i in eligible {
-                    if let Some(se) = c.series.get_mut(i) {
-                        se.trendlines.push(t.clone());
-                    }
+                    let Some(se) = c.series.get_mut(i) else { continue };
+                    let there = if replace { std::mem::take(&mut se.trendlines).into_iter().next() } else { None };
+                    se.trendlines.push(there.map_or_else(|| t.clone(), |old| like(&t, old)));
                 }
             }
             other => return Err(bad("chart.addElement", format!("unknown element `{other}`"))),
         }
         Ok(())
     })
+}
+
+/// The trendline `new` in the place of `old`: it keeps its name, its line and, while it is of the same kind, its intercept.
+fn like(new: &Trendline, old: Trendline) -> Trendline {
+    let same = std::mem::discriminant(&new.kind) == std::mem::discriminant(&old.kind);
+    Trendline { name: old.name, color: old.color, width: old.width, dash: old.dash, intercept: old.intercept.filter(|_| same), ..new.clone() }
 }
 
 /// The trendline described by `chart.addElement`'s trendline parameters (Excel's Add Chart
@@ -165,7 +174,7 @@ pub(super) fn change_colors(s: &mut Session, p: &Json) -> Result<Json> {
     };
     with_chart(s, p, |c| {
         // The colours of a pie are those of its slices.
-        let round = matches!(c.kind, gridcraft_model::ChartKind::Pie | gridcraft_model::ChartKind::Doughnut);
+        let round = matches!(c.kind, ChartKind::Pie | ChartKind::Doughnut);
         for (i, se) in c.series.iter_mut().enumerate() {
             se.color = color(if round { 0 } else { i });
             se.points = if round { (0..MAX_SLICES).filter_map(|at| Some((at as u32, color(at)?))).collect() } else { Vec::new() };
@@ -340,13 +349,49 @@ pub(super) fn move_chart(s: &mut Session, p: &Json) -> Result<Json> {
     })
 }
 
+/// Whether a series can be on a second axis of the values: one that stands upright over the categories.
+fn second_axis_allowed(chart: &Chart, index: usize) -> bool {
+    index < chart.series.len() && (chart.kind == ChartKind::Combo || chart.kind.combines()) && chart.series_kind(index).combines()
+}
+
 pub(super) fn format_series(s: &mut Session, p: &Json) -> Result<Json> {
+    let refused = |why: &str| bad("chart.formatSelection", why);
     let idx = u32_param(p, "series").unwrap_or(0) as usize;
-    let color = str_param(p, "color").and_then(Color::from_hex);
+    let color = match p.get("color") {
+        None => None,
+        Some(Json::Null) => Some(None),
+        Some(color) => match crate::cmd::format::color_param(Some(color)) {
+            Some(color) => Some(Some(color).filter(|color| *color != Color::Auto)),
+            None => return Err(refused("`color` must be a hex colour, {theme, tint} or null")),
+        },
+    };
+    let (secondary, smooth) = (bool_param(p, "secondary"), bool_param(p, "smooth"));
+    let mixed = "only columns, lines and areas can be in one chart";
+    let kind = match str_param(p, "type") {
+        None => None,
+        Some(name @ ("column" | "line" | "area")) => Some(chart_kind(name, str_param(p, "subtype").unwrap_or(""))),
+        Some(_) => return Err(refused(mixed)),
+    };
     with_chart(s, p, |c| {
+        if secondary == Some(true) {
+            if !second_axis_allowed(c, idx) {
+                return Err(refused("this series cannot have a second axis"));
+            }
+            if !c.series.iter().enumerate().any(|(i, series)| i != idx && !series.secondary) {
+                return Err(refused("one series stays on the first axis"));
+            }
+        }
         if let Some(se) = c.series.get_mut(idx) {
-            se.color = color;
-            se.points.clear();
+            // Without a word on anything the series takes its automatic colour.
+            if color.is_some() || (secondary, smooth, kind) == (None, None, None) {
+                se.color = color.flatten();
+                se.points.clear();
+            }
+            se.secondary = secondary.unwrap_or(se.secondary);
+            se.smooth = smooth.unwrap_or(se.smooth);
+        }
+        if kind.is_some_and(|kind| !c.draw_series_as(idx, kind)) {
+            return Err(refused(mixed));
         }
         Ok(())
     })

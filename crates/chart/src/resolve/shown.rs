@@ -161,6 +161,7 @@ pub(super) fn category_table(
     (formula, values): (&str, &str),
     limit: usize,
     innermost: bool,
+    own: Option<&str>,
 ) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     let (at, whole) = parse_ref(wb, sheet, formula)?;
     let sh = wb.sheet(at)?;
@@ -189,7 +190,7 @@ pub(super) fn category_table(
     let mut shown: Vec<u32> = levels.filter(|level| if down { !hidden.col(*level) } else { !hidden.row(*level) }).collect();
     let mut room = MAX_CATEGORY_BYTES;
     let mut label = |at: CellRef| {
-        let text = sh.value_ref(at).map_or_else(String::new, |value| category_label(wb, Some((sh, RangeRef::cell(at))), 0, value, room));
+        let text = sh.value_ref(at).map_or_else(String::new, |value| category_label(wb, Some((sh, RangeRef::cell(at))), 0, value, room, own));
         room = room.saturating_sub(text.len());
         text
     };
