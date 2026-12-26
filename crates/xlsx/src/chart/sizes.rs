@@ -15,9 +15,8 @@ fn points(el: &El) -> Option<f32> {
     el.attr_u32("sz").map(|hundredths| hundredths as f32 / 100.0)
 }
 
-/// The size the text properties `el` (a `c:txPr`, or a `cx:txPr`) say: the first `sz` of an `a:defRPr`
-/// inside it, in document order.
-pub(crate) fn props_size(el: &El) -> Option<f32> {
+/// The first `sz` of an element named `name` inside `el`, in document order, within the visit limit.
+fn first_size_of(el: &El, name: &str) -> Option<f32> {
     let mut stack = vec![el];
     let mut visits = 0usize;
     while let Some(e) = stack.pop() {
@@ -25,7 +24,7 @@ pub(crate) fn props_size(el: &El) -> Option<f32> {
         if visits > MAX_VISITS {
             return None;
         }
-        if e.name == "defRPr"
+        if e.name == name
             && let Some(size) = points(e)
         {
             return Some(size);
@@ -34,6 +33,18 @@ pub(crate) fn props_size(el: &El) -> Option<f32> {
         stack.extend(e.children.iter().rev());
     }
     None
+}
+
+/// The size the text properties `el` (a `c:txPr`, or a `cx:txPr`) say: the first `sz` of an `a:defRPr`
+/// inside it, in document order.
+pub(crate) fn props_size(el: &El) -> Option<f32> {
+    first_size_of(el, "defRPr")
+}
+
+/// The size a chart of 2016 says for a title (`cx:title`): the `sz` of its `a:defRPr`, else of its
+/// `a:rPr` run, as a hand-made file may give it.
+pub(crate) fn chartex_title_size(el: &El) -> Option<f32> {
+    props_size(el).or_else(|| first_size_of(el, "rPr"))
 }
 
 /// The size a `c:title` says: its first run's `a:rPr`, else the `a:defRPr` of its first paragraph,

@@ -187,7 +187,7 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     let axes = [axis(false), axis(true)];
     let text = ChartText {
         chart: root.and_then(|r| r.child("txPr")).and_then(crate::chart::props_size),
-        title: chart.and_then(|c| c.child("title")).and_then(crate::chart::props_size),
+        title: chart.and_then(|c| c.child("title")).and_then(crate::chart::chartex_title_size),
         axis_titles: axes.iter().flatten().find_map(|a| a.child("title").and_then(crate::chart::props_size)),
         labels: axes.iter().flatten().find_map(|a| a.child("txPr").and_then(crate::chart::props_size)),
         legend: chart.and_then(|c| c.child("legend")).and_then(|l| l.child("txPr")).and_then(crate::chart::props_size),

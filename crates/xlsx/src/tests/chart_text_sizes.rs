@@ -131,6 +131,23 @@ fn a_chartex_chart_keeps_the_sizes_of_its_title_and_labels() {
     assert_eq!(plain.text.data_labels, None);
 }
 
+/// A waterfall of 2016 whose title run says its size in `a:rPr` (not in `a:defRPr`), as a
+/// hand-made file may.
+const CHARTEX_RUN_TITLE: &str = "<cx:chartSpace xmlns:cx=\"http://schemas.microsoft.com/office/drawing/2014/chartex\" \
+    xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><cx:chartData><cx:data id=\"0\">\
+    <cx:numDim type=\"val\"><cx:f>Data!$B$2:$B$5</cx:f></cx:numDim></cx:data></cx:chartData><cx:chart>\
+    <cx:title pos=\"t\" align=\"ctr\" overlay=\"0\"><cx:tx><cx:txData><cx:v>Sales</cx:v></cx:txData></cx:tx>\
+    <cx:txPr><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr sz=\"2200\"/><a:t>Sales</a:t></a:r></a:p></cx:txPr></cx:title>\
+    <cx:plotArea><cx:plotAreaRegion><cx:series layoutId=\"waterfall\"><cx:dataId val=\"0\"/></cx:series></cx:plotAreaRegion>\
+    </cx:plotArea></cx:chart></cx:chartSpace>";
+
+#[test]
+fn a_chartex_title_takes_the_size_of_its_run() {
+    let root = parse(CHARTEX_RUN_TITLE.as_bytes()).expect("well-formed chartex part");
+    let back = crate::chartex::read_chartex(&root).expect("a chartex chart");
+    assert_eq!(back.text.title, Some(22.0), "the title's run gives its size");
+}
+
 #[test]
 fn a_chartex_chart_keeps_the_sizes_of_its_axes_and_legend() {
     let mut ch = read(&line_chart(&props("1600"), ""));
@@ -142,4 +159,3 @@ fn a_chartex_chart_keeps_the_sizes_of_its_axes_and_legend() {
     assert_eq!(back.text.labels, Some(13.0), "the axes' labels are written and read again");
     assert_eq!(back.text.legend, Some(14.0), "the legend is written and read again");
 }
-

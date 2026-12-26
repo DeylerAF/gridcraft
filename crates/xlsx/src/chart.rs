@@ -20,7 +20,7 @@ mod look;
 mod sizes;
 
 pub(crate) use look::{chartex_letters, chartex_text, chartex_title};
-pub(crate) use sizes::props_size;
+pub(crate) use sizes::{chartex_title_size, props_size};
 
 // ---------------------------------------------------------------- reading
 
