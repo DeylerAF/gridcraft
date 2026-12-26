@@ -80,9 +80,10 @@ No alpha blockers: every core workflow passes the [alpha gate](roadmap.md#alpha-
 - **Estimate:** 6–10 h. [file-format-parity.md](file-format-parity.md)
 
 ### 4. Charts lose options on round trip; shallow chart model (F, FF)
-- **Missing:** axis scaling, label options, error bars, per-point formatting.
+- **Missing:** date axes, label options, error bars, per-point formatting, colours of axis lines and gridlines.
+- **Added:** axes (ends, steps, logarithms, order, crossing, units, number formats, labels, marks, minor gridlines), the room and the overlap of bars, colours by point.
 - **Added:** data tables beneath supported charts with live source values, legend keys, border controls, XLSX round-trip and print/PDF.
-- **Evidence:** `Chart` has a data-label flag, gridline flag, axis titles and no axis bounds; `Series` supports colour, smoothing and trendlines. All 2-D kinds survive XLSX round trip, charts resize from handles (#190), and smooth lines, Switch Row/Column, trendlines and multi-level category axes are in.
+- **Evidence:** `Chart` has a data-label flag, axis titles and the options of three axes (`ChartAxes`); `Series` supports colour, smoothing and trendlines. All 2-D kinds survive XLSX round trip, charts resize from handles (#190), and smooth lines, Switch Row/Column, trendlines and multi-level category axes are in.
 - **Impact:** charts are in most business workbooks.
 - **Estimate:** 25–35 h for beta (40–60 h full). [chart-parity.md](chart-parity.md)
 

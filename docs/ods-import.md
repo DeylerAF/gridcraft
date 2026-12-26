@@ -48,6 +48,10 @@ hold yet:
 
 Very hidden sheets are written as hidden, and threaded comments are written as notes.
 
+The axes of a chart keep their ends, steps, order, crossing, number format, labels and marks, and its
+bars their gap and overlap. The display unit of an axis is written in the extension LibreOffice uses for
+it (`loext:display-units`), which has the units from hundreds to trillions and no others.
+
 ## Example
 
 ```sh

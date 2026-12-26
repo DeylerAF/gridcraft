@@ -1,6 +1,6 @@
 # Chart parity
 
-> **Last reviewed:** 2026-10-18 · **Last updated:** 2026-11-16 · **Change:** minor (Pareto charts: sorted columns and a cumulative percentage line on a fixed 0–100% axis; earlier: an unedited embedded chart keeps its original XML on save (#1668); chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: a selected chart outlines its series names, category labels and values in Excel's colours, and dragging a corner of the values outline changes the plotted block, #4389, #4390; earlier: combo series drawn and saved by their own kind; earlier: chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: doughnut charts: every series is a concentric ring, the first series innermost; hole size and first slice angle kept; rotated slices cover their own sweep; legend names categories; earlier: charts resize from eight handles, chart data tables, legend keys and borders, native XLSX round-trip and print/PDF; earlier: selected chart source outlines stay beneath floating objects) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
+> **Last reviewed:** 2026-10-18 · **Last updated:** 2026-12-26 · **Change:** minor (axes, bars and one series are read, drawn, changed and saved; earlier: Pareto charts: sorted columns and a cumulative percentage line on a fixed 0–100% axis; earlier: an unedited embedded chart keeps its original XML on save (#1668); chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: a selected chart outlines its series names, category labels and values in Excel's colours, and dragging a corner of the values outline changes the plotted block, #4389, #4390; earlier: combo series drawn and saved by their own kind; earlier: chart-data-table keys pass the series index to the shared combo plot-kind rule, restoring compilation after #1150; earlier: doughnut charts: every series is a concentric ring, the first series innermost; hole size and first slice angle kept; rotated slices cover their own sweep; legend names categories; earlier: charts resize from eight handles, chart data tables, legend keys and borders, native XLSX round-trip and print/PDF; earlier: selected chart source outlines stay beneath floating objects) · **Target:** Microsoft Excel (Microsoft 365), Excel for Mac 16.113.4
 
 Excel's chart types and chart elements against GridCraft. Part of
 [target-app-parity.md](target-app-parity.md). **Breadth ~50%, ready ~30%, 40–60 h** (estimated).
@@ -40,19 +40,20 @@ Sources: `crates/model/src/features.rs` (`ChartKind`, `Chart`, `Series`), `crate
 | Move and resize the chart object | yes | yes (eight handles, each moving only its own edges; Format Chart Area Size fields) (#190) |
 | Selected chart source-data outline | visible on uncovered cells, beneath floating objects | painted above cells and below charts, shapes, pictures and slicers; retains pane clipping and right-to-left cell geometry (#2861); series names red, category labels purple, values one blue block (#4390); series that are not one block keep a blue outline per series |
 | Drag the source-data outline to change the chart's data | corner handles on the outline resize the plotted range | the values outline's four corners show resize cursors; a drag previews the block and the release runs `chart.setValuesRange` as one undo step: series keep their formatting, a wider block adds series and a narrower one drops them, aligned names and category labels follow; Esc cancels (#4389). Moving the block by its edge and dragging the name or category outlines are not done |
-| Chart title, axis titles | text, linked to cells, full formatting | text only |
+| Chart title, axis titles | text, linked to cells, full formatting | text and its size |
 | Legend | position, overlay, formatting, per-entry delete | position only |
 | Data labels | value, category, series, percentage, from cells, callouts, position | one on/off flag |
-| Gridlines | major/minor per axis, formatting | one on/off flag |
-| Axis options | min/max/units, log scale, reverse order, crossing point, display units, date axis, number format | **missing** (auto only) |
+| Gridlines | major/minor per axis, formatting | major and minor lines of each axis (`chart.setAxis` `grid`, `minorGrid`); no formatting |
+| Axis options | min/max/units, log scale, reverse order, crossing point, display units, date axis, number format | `chart.setAxis`, for the category axis and both value axes: lowest and highest value, major and minor step, base of a logarithm, reverse order, where it stands on the other axis, display unit with its label, number format, place of the labels, major and minor marks, a label for every so many categories, categories on or between the marks, hidden axis or line. Read, drawn and written in XLSX and ODS. No date axis; colours and widths of lines are not kept when the chart is edited |
+| Bars | gap width, overlap, colours by point | `chart.set` `gapWidth`, `overlap`, `varyColors`; the bars of the secondary axis stand in front, with spacing of their own. Read, drawn and written in XLSX and ODS |
 | Multi-level category axis (a category range two or more columns wide beside the values: year beside month) | the outer levels grouped under the labels with separators | read (`multiLvlStrRef`), drawn (rows under the labels; columns beside them in bar charts; up to three outer levels), written back with Excel's level caches |
 | Doughnut hole size, first slice angle | 10–90% hole (Excel default 75%), 0–359° first slice | Format Chart pane sliders; read from and written to `c:holeSize` / `c:firstSliceAng`; documents saved before the setting existed keep their old 50% hole |
 | Secondary axis | any series | any combo series; a one-kind chart's secondary series keep their axis in XLSX |
-| Trendlines | linear, exponential, logarithmic, polynomial, power, moving average, equation and R² | all six types, several per series, name, forward/backward forecast, set intercept, equation and R² label, line colour/width/dash; read, written and drawn on 2-D column, bar, line, area, scatter and bubble series; `chart.addElement` `trendline` adds/removes them. No Format Trendline pane, label position/number format not kept |
+| Trendlines | linear, exponential, logarithmic, polynomial, power, moving average, equation and R² | all six types, several per series, name, forward/backward forecast, set intercept, equation and R² label, line colour/width/dash; read, written and drawn on 2-D column, bar, line, area, scatter and bubble series; `chart.addElement` `trendline` adds, replaces (`replace`) and removes them; one without a name is named in the language of the workbook's region. No Format Trendline pane, label position/number format not kept |
 | Error bars | fixed, %, standard deviation/error, custom | **missing** |
 | Up/down bars, high-low lines, drop lines, series lines | yes | **missing** |
 | Data table under the chart | yes | yes for column, bar, line, area and compatible combo charts: live formatted values, blank cells, grouped category headers, optional legend keys, horizontal/vertical borders and outline; native `c:dTable` XLSX round-trip; shared UI/print/PDF rendering |
-| Per-series / per-point fill, line, marker, effects | Format pane for every element | series colour only; Format Chart pane covers chart-level options |
+| Per-series / per-point fill, line, marker, effects | Format pane for every element | `chart.formatSelection`: a colour (hex or of the theme), the kind it is drawn as, its axis, a smooth line; Format Chart pane covers chart-level options |
 | Chart styles and colour palettes | ~16 styles × colour sets | new charts use Excel style 2; chart.set preserves requested legacy style IDs 1–48 and loaded XLSX styles are preserved; GridCraft does not offer or render the full Excel style catalogue, and uses its own palettes |
 | Chart sheets | yes | **kept, not editable**: not shown, and written back unchanged in their place on save (#727); left out when a sheet they plot is deleted or renamed. No F11 / Move Chart > New sheet |
 | Chart templates (`.crtx`) | yes | **missing** |
@@ -82,8 +83,8 @@ Format reference: [Microsoft's DrawingML data table documentation](https://learn
 
 Charts are read from and written to DrawingML chart parts. A chart that was not edited keeps its
 original chart part on save, with its style, colour and user-shape parts (#1668): everything the
-model doesn't hold (axis scaling, label options, error bars, per-point formats, text boxes in the
-chart) survives. Moving or resizing a chart is not an edit. The original part is not used, and
+model doesn't hold (label options, error bars, per-point formats, text boxes in the chart)
+survives. Moving or resizing a chart is not an edit. The original part is not used, and
 the chart is written from the model as before, when the chart was edited (title, series, kind,
 legend…), when a sheet its formulas name was renamed or deleted (including references the model
 doesn't hold, such as a title taken from a cell), or after a row or column insert that moved its
@@ -123,7 +124,7 @@ orders series by `c:order`, then sets the chart's kind and each series' own kind
 that type (it draws the same).
 
 Known gaps: a one-kind bar chart's secondary series get secondary axes in XLSX, which the
-renderer does not yet draw for horizontal charts; a stock series in a combo
+renderer does not yet draw for horizontal charts, nor for scatter charts; a stock series in a combo
 beside stacked lines is saved in the stacked line group but drawn unstacked; a stock series
 beside columns (other than a 3- or 4-series stock group) is saved as a line and reopens as one;
 a per-series line or scatter kind left in an older GridCraft JSON workbook by a type change is
@@ -134,7 +135,7 @@ column chart draws and saves its forecast series as columns, not lines.
 ## Work (40–60 h)
 
 1. Preserve unmodelled chart XML on round-trip: the original part is kept for unedited charts (#1668); patch only edited fields (#1675) and move references the model doesn't hold (#1676): 4–8 h.
-2. Axis options, label options, gridlines per axis, legend formatting: 10–15 h.
+2. Date axes, colours of axis lines and gridlines, label options, legend formatting: 5–8 h.
 3. Error bars; Format Trendline pane (trendlines landed): 4–6 h.
 4. Per-element Format pane parity, smoothed lines, exploded pie, pie/bar of pie, 100% variants: 8–12 h.
 5. 3-D column/bar/pie/area, surface and contour: 8–12 h.
@@ -144,6 +145,7 @@ column chart draws and saves its forecast series as columns, not lines.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-26 | minor | Axes (`chart.setAxis`): ends, steps, logarithms, reverse order, crossing, display units, number formats, labels, marks, minor gridlines, hidden axes; bars (`chart.set` `gapWidth`, `overlap`, `varyColors`); one series (`chart.formatSelection` `type`, theme colours) and a trendline in the place of another (`chart.addElement` `replace`). All of it is read from and written to XLSX and ODS and drawn on screen, in print and in PDF. A line without `c:smooth` is a curve, as the format says. The words a chart writes by itself (units, trendlines, the steps of a waterfall, the line of a Pareto chart) are those of the workbook's region. No readiness score change. |
 | 2026-12-18 | minor | `chart.set` preserves explicitly requested legacy XLSX chart style IDs 1–48. This preserves the stored ID through save/reload; it does not add rendering for Excel's full style catalogue (#5623). |
 | 2026-11-16 | minor | A selected chart outlines its series names (red), category labels (purple) and values (one blue block), and the values outline has corner handles: dragging one changes the block the series plot through the new `chart.setValuesRange` command, keeping each series' formatting (#4389, #4390). Engine and real-input UI tests cover growing, shrinking, adding series, undo and Esc. No readiness score change. |
 | 2026-11-14 | minor | Combo series drawn and saved by their own kind (`Chart::series_kind`): areas, stacked columns and marker lines in combos round-trip XLSX; the series of one type on one pair of axes share the first one's grouping on screen and in the file (as Excel keeps them); combo charts are drawn and saved on category axes (pies, doughnuts, bubbles and chartex kinds as columns, scatter and radar as lines); one-kind charts keep secondary-axis series (pie and doughnut charts stay one group); changing the type applies it to every series; charts without series survive XLSX. No readiness score change. |
