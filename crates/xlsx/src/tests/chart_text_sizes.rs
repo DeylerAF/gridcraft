@@ -217,6 +217,29 @@ fn each_axis_keeps_its_own_sizes() {
     assert_eq!((again.text.x, again.text.y, again.text.y2), (own.x, own.y, own.y2), "a save writes each axis with its own");
 }
 
+/// A scatter with two pairs of axes, all four of them value axes: the second vertical one is the last of its pair, in
+/// whatever order the file has them.
+#[test]
+fn the_second_vertical_axis_of_a_scatter_keeps_its_own_size() {
+    let group = |at: u8, (x, y): (u8, u8)| {
+        format!(
+            "<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:ser><c:idx val=\"{at}\"/><c:order val=\"{at}\"/><c:yVal><c:numRef>\
+             <c:f>Data!$A$1:$A$5</c:f></c:numRef></c:yVal></c:ser><c:axId val=\"{x}\"/><c:axId val=\"{y}\"/></c:scatterChart>"
+        )
+    };
+    let ax =
+        |id: u8, pos: &str, sz: &str| format!("<c:valAx><c:axId val=\"{id}\"/><c:delete val=\"0\"/><c:axPos val=\"{pos}\"/>{}</c:valAx>", props(sz));
+    let [x, y, top, right] = [ax(1, "b", "1800"), ax(2, "l", "1000"), ax(3, "t", "2000"), ax(4, "r", "1500")];
+    for axes in [[&x, &y, &top, &right], [&right, &top, &y, &x]] {
+        let axes: String = axes.into_iter().cloned().collect();
+        let groups = group(0, (1, 2)) + &group(1, (3, 4));
+        let first = read(&format!("<c:chartSpace {NS}><c:chart><c:plotArea>{groups}{axes}</c:plotArea></c:chart></c:chartSpace>"));
+        let sizes = |t: &ChartText| [t.x, t.y, t.y2].map(|of| of.labels);
+        assert_eq!(sizes(&first.text), [Some(18.0), Some(10.0), Some(15.0)]);
+        assert_eq!(sizes(&read(&write_chart(&Workbook::default(), 0, &first, "Book1")).text), sizes(&first.text));
+    }
+}
+
 #[test]
 fn the_labels_of_a_hidden_data_label_part_keep_their_size() {
     // The labels are off, but the file still gives their letters a size: a save keeps it.

@@ -1,7 +1,7 @@
 //! DrawingML charts (`xl/charts/chartN.xml`): reading the common 2-D/3-D chart groups into the
 //! model, and writing model charts (with cached series values) from scratch.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use craft_drawingml::chart::{Chart as DmlChart, ChartType, Trendline as DmlTrendline, TrendlineType};
@@ -554,11 +554,12 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
-    // The value axis of the secondary pair, whose other axis is hidden or, in a scatter, along the bottom or the top.
-    let second = plot
-        .into_iter()
-        .flat_map(|p| p.kids("valAx"))
-        .find(|a| !primary_axes.is_empty() && !primary(a) && shown(a) && !y_ax.is_some_and(|y| std::ptr::eq(y, *a)));
+    // The value axis of the secondary pair: the last of its group, as the other one of a scatter is a value axis too,
+    // along the bottom or the top.
+    let secondary = pairs.iter().filter(|ids| !primary_axes.is_empty() && **ids != primary_axes);
+    let seconds: HashSet<&str> = secondary.filter_map(|ids| ids.iter().rev().copied().find(|id| val_sides.contains_key(id))).collect();
+    let of_second = |a: &El| a.child_val("axId").is_some_and(|id| seconds.contains(id));
+    let second = plot.into_iter().flat_map(|p| p.kids("valAx")).find(|a| of_second(a) && shown(a) && !y_ax.is_some_and(|y| std::ptr::eq(y, *a)));
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
     // Each series element with its axes and the kind its group draws it as (a line's markers and
