@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::f32::consts::{PI, TAU};
 
 use gridcraft_core::Region;
-use gridcraft_model::{Chart, ChartKind, ChartText, LineDash, QuartileMethod, SparklineEmpty, Theme, TrendlineKind};
+use gridcraft_model::{AxisText, Chart, ChartKind, ChartText, LineDash, QuartileMethod, SparklineEmpty, Theme, TrendlineKind};
 
 use crate::axis::{Fmt, Scale, clean, nice_scale, regional};
 use crate::resolve::{MAX_POINTS, MAX_SERIES, MAX_TRENDLINES, points_per_series, series_color};
@@ -66,10 +66,12 @@ pub(crate) const MAX_WEDGES: usize = 2_048;
 /// sizes this drawing always had.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Sizes {
-    /// The titles of the axes.
-    pub(crate) axis_title: f32,
-    /// The labels of the axes.
-    pub(crate) label: f32,
+    /// The axis of the categories, the one of the values, and the one of the values of a second scale.
+    pub(crate) x: AxisSizes,
+    pub(crate) y: AxisSizes,
+    pub(crate) y2: AxisSizes,
+    /// What has no size of its own in the model: the equation of a trendline, the names in a tree map.
+    pub(crate) rest: f32,
     /// The entries of the legend.
     pub(crate) legend: f32,
     /// The labels of the points.
@@ -78,18 +80,33 @@ pub(crate) struct Sizes {
     pub(crate) data_table: f32,
 }
 
+/// The sizes of the title and of the labels of an axis in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct AxisSizes {
+    pub(crate) title: f32,
+    pub(crate) labels: f32,
+}
+
 impl Sizes {
     /// What a chart that says no size is drawn with.
-    pub(crate) const DEFAULT: Sizes =
-        Sizes { axis_title: AXIS_TITLE_SIZE, label: LABEL_SIZE, legend: LABEL_SIZE, data_labels: LABEL_SIZE, data_table: LABEL_SIZE };
+    pub(crate) const DEFAULT: Sizes = {
+        let axis = AxisSizes { title: AXIS_TITLE_SIZE, labels: LABEL_SIZE };
+        Sizes { x: axis, y: axis, y2: axis, rest: LABEL_SIZE, legend: LABEL_SIZE, data_labels: LABEL_SIZE, data_table: LABEL_SIZE }
+    };
 
     /// The sizes of `chart`: each part's own from its file, else the whole chart's, else the default.
     pub(crate) fn of(chart: &Chart) -> Self {
         let px = |pt: Option<f32>, default: f32| pt.map_or(default, |pt| pt * PT);
         let (t, d) = (&chart.text, Sizes::DEFAULT);
+        let axis = |axis: AxisText| {
+            let own = t.axis_pt(axis);
+            AxisSizes { title: px(own.title, d.x.title), labels: px(own.labels, d.x.labels) }
+        };
         Sizes {
-            axis_title: px(t.axis_titles_pt(), d.axis_title),
-            label: px(t.labels_pt(), d.label),
+            x: axis(t.x),
+            y: axis(t.y),
+            y2: axis(t.y2),
+            rest: px(t.chart_pt(), d.rest),
             legend: px(t.legend_pt(), d.legend),
             data_labels: px(t.data_labels_pt(), d.data_labels),
             data_table: px(t.data_table_pt(), d.data_table),

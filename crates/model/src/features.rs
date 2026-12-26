@@ -761,6 +761,14 @@ impl Default for ChartDataTable {
     }
 }
 
+/// The sizes of the letters of one axis, in points.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxisText {
+    pub title: Option<f32>,
+    pub labels: Option<f32>,
+}
+
 /// The sizes of a chart's letters that its file says, in points. A part that says none takes the
 /// size of the whole chart (`chart`, the text properties of the chart space) and the title 1.2 times
 /// it, as PowerPoint and Excel do; where neither says one, the drawing keeps its own sizes.
@@ -771,10 +779,12 @@ pub struct ChartText {
     pub chart: Option<f32>,
     /// The chart's title.
     pub title: Option<f32>,
-    /// The titles of the horizontal and the vertical axis.
-    pub axis_titles: Option<f32>,
-    /// The labels of the axes.
-    pub labels: Option<f32>,
+    /// The axis of the categories, or of the x values.
+    pub x: AxisText,
+    /// The axis of the values.
+    pub y: AxisText,
+    /// The axis of the values of the series that have one of their own (`Series::secondary`), whose title is not kept.
+    pub y2: AxisText,
     /// The legend.
     pub legend: Option<f32>,
     /// The labels of the points.
@@ -809,12 +819,9 @@ impl ChartText {
         Self::clean(self.title).or_else(|| Self::clean(self.chart).map(|c| (c * 1.2).min(Self::MAX_PT)))
     }
 
-    pub fn axis_titles_pt(&self) -> Option<f32> {
-        Self::part(self.axis_titles, self.chart)
-    }
-
-    pub fn labels_pt(&self) -> Option<f32> {
-        Self::part(self.labels, self.chart)
+    /// The sizes of `axis`, one of the chart's.
+    pub fn axis_pt(&self, axis: AxisText) -> AxisText {
+        AxisText { title: Self::part(axis.title, self.chart), labels: Self::part(axis.labels, self.chart) }
     }
 
     pub fn legend_pt(&self) -> Option<f32> {
@@ -2351,8 +2358,9 @@ mod tests {
         let legacy: Chart = serde_json::from_value(json).expect("deserialize a chart saved before the sizes existed");
         assert_eq!(legacy.text, ChartText::default(), "a document without sizes says none");
         assert_eq!(chart.text.title_pt().map(|t| (t * 10.0).round()), Some(216.0), "the title is 1.2 times the chart's size");
-        let hostile = ChartText { labels: Some(f32::NAN), legend: Some(0.5), data_labels: Some(1.0e6), ..ChartText::default() };
-        assert_eq!(hostile.labels_pt(), None);
+        let nan = AxisText { labels: Some(f32::NAN), ..AxisText::default() };
+        let hostile = ChartText { x: nan, legend: Some(0.5), data_labels: Some(1.0e6), ..ChartText::default() };
+        assert_eq!(hostile.axis_pt(hostile.x), AxisText::default());
         assert_eq!(hostile.legend_pt(), None);
         assert_eq!(hostile.data_labels_pt(), None);
     }

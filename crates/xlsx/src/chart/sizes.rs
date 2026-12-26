@@ -2,7 +2,7 @@
 //! properties of the chart space, the title, the axes, the legend, the labels of the points and
 //! the data table. Only the reader uses them here; the drawing takes them from the model.
 
-use gridcraft_model::ChartText;
+use gridcraft_model::{AxisText, ChartText};
 
 use crate::xml::El;
 
@@ -41,10 +41,10 @@ pub(crate) fn props_size(el: &El) -> Option<f32> {
     first_size_of(el, "defRPr")
 }
 
-/// The size a chart of 2016 says for a title (`cx:title`): the `sz` of its `a:defRPr`, else of its
-/// `a:rPr` run, as a hand-made file may give it.
+/// The size a chart of 2016 says for a title (`cx:title`): the `sz` of its first run (`a:rPr`), else of
+/// the paragraph's `a:defRPr`, which is what a run without one takes.
 pub(crate) fn chartex_title_size(el: &El) -> Option<f32> {
-    props_size(el).or_else(|| first_size_of(el, "rPr"))
+    first_size_of(el, "rPr").or_else(|| props_size(el))
 }
 
 /// The size a `c:title` says: its first run's `a:rPr`, else the `a:defRPr` of its first paragraph,
@@ -59,16 +59,16 @@ fn title_size(title: &El) -> Option<f32> {
         .or_else(|| title.child("txPr").and_then(props_size))
 }
 
-/// The size of the labels of an axis, from its text properties.
-fn axis_size(axis: Option<&El>) -> Option<f32> {
-    axis.and_then(|a| a.child("txPr")).and_then(props_size)
+/// The sizes of the title and of the labels of an axis.
+fn axis_text(axis: Option<&El>) -> AxisText {
+    let part = |name: &str| axis.and_then(|a| a.child(name));
+    AxisText { title: part("title").and_then(title_size), labels: part("txPr").and_then(props_size) }
 }
 
-/// The sizes the chart says, from its chart space (`root`), its plot area and its primary axes.
-/// The labels of the axes take the category axis's size, else the value axis's: the drawing sizes
-/// both axes' labels alike. The labels of the points are those of the first group or series that
-/// has them.
-pub(crate) fn chart_text(root: Option<&El>, plot: Option<&El>, x_ax: Option<&El>, y_ax: Option<&El>) -> ChartText {
+/// The sizes the chart says, from its chart space (`root`), its plot area, its primary axes and the
+/// value axis of the secondary ones. The labels of the points are those of the first group or series
+/// that has them.
+pub(crate) fn chart_text(root: Option<&El>, plot: Option<&El>, [x, y, y2]: [Option<&El>; 3]) -> ChartText {
     let chart = root.and_then(|r| r.child("chart"));
     let groups = plot.into_iter().flat_map(|p| p.children.iter()).filter(|g| g.name.ends_with("Chart"));
     let data_labels = groups
@@ -76,12 +76,12 @@ pub(crate) fn chart_text(root: Option<&El>, plot: Option<&El>, x_ax: Option<&El>
         .filter_map(|g| g.child("dLbls").and_then(|d| d.child("txPr")).and_then(props_size))
         .chain(groups.flat_map(|g| g.kids("ser")).filter_map(|s| s.child("dLbls").and_then(|d| d.child("txPr")).and_then(props_size)))
         .next();
-    let axis_titles = [x_ax, y_ax].into_iter().flatten().find_map(|a| a.child("title").and_then(title_size));
     ChartText {
         chart: root.and_then(|r| r.child("txPr")).and_then(props_size),
         title: chart.and_then(|c| c.child("title")).and_then(title_size),
-        axis_titles,
-        labels: axis_size(x_ax).or_else(|| axis_size(y_ax)),
+        x: axis_text(x),
+        y: axis_text(y),
+        y2: AxisText { title: None, ..axis_text(y2) },
         legend: chart.and_then(|c| c.child("legend")).and_then(|l| l.child("txPr")).and_then(props_size),
         data_labels,
         data_table: plot.and_then(|p| p.child("dTable")).and_then(|t| t.child("txPr")).and_then(props_size),

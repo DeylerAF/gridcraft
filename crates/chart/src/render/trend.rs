@@ -159,13 +159,13 @@ pub(super) fn draw_trendlines(
 
 /// Trendline equation / R² labels, stacked in the plot's top-right corner.
 pub(super) fn draw_trend_labels(ctx: &mut Ctx, plot: Bx, labels: &[String]) {
-    let lh = ctx.sz.label * 1.3;
+    let lh = ctx.sz.rest * 1.3;
     for (i, t) in labels.iter().enumerate() {
         let y = plot.y + 4.0 + i as f32 * lh;
         if y + lh > plot.bottom() {
             break;
         }
-        let t = ctx.fit(&regional(t.clone(), ctx.region), ctx.sz.label, plot.w - 8.0);
-        ctx.text(plot.right() - 4.0, y, &t, ctx.sz.label, TEXT, (HAlign::Right, VAlign::Top));
+        let t = ctx.fit(&regional(t.clone(), ctx.region), ctx.sz.rest, plot.w - 8.0);
+        ctx.text(plot.right() - 4.0, y, &t, ctx.sz.rest, TEXT, (HAlign::Right, VAlign::Top));
     }
 }

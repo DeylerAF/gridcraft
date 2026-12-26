@@ -371,7 +371,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     if max.is_nan() || max <= 0.0 {
         return;
     }
-    let lw = ((0..n.min(2000)).map(|j| ctx.tw(&cat_label(data, j), ctx.sz.label)).fold(0.0f32, f32::max) + 8.0).min(area.w * 0.35);
+    let lw = ((0..n.min(2000)).map(|j| ctx.tw(&cat_label(data, j), ctx.sz.x.labels)).fold(0.0f32, f32::max) + 8.0).min(area.w * 0.35);
     let plot = Bx { x: area.x + lw, w: area.w - lw, ..area };
     if !plot.ok() {
         return;
@@ -379,7 +379,7 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let slot = plot.h / n as f32;
     let bh = slot * 0.85;
     let f = Fmt::new(&s.number_format, ctx.region);
-    let show = slot >= ctx.sz.label * 0.9;
+    let show = slot >= ctx.sz.x.labels * 0.9;
     // Rows closer than a pixel are merged per pixel row: the bars are centred, so the widest covers the rest.
     let mut runs = PixelRuns::<1>::new(ctx, slot);
     let draw = |ctx: &mut Ctx, _: usize, r: &Run| r.rect(ctx, bh, true, s.color, None);
@@ -398,8 +398,8 @@ pub(super) fn funnel(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
                 let color = if ctx.tw(&t, ctx.sz.data_labels) + 4.0 <= bw { on(s.color) } else { TEXT };
                 ctx.text(plot.cx(), yc, &t, ctx.sz.data_labels, color, (HAlign::Center, VAlign::Middle));
             }
-            let l = ctx.fit(&cat_label(data, j), ctx.sz.label, lw - 8.0);
-            ctx.text(plot.x - 6.0, yc, &l, ctx.sz.label, TEXT, (HAlign::Right, VAlign::Middle));
+            let l = ctx.fit(&cat_label(data, j), ctx.sz.x.labels, lw - 8.0);
+            ctx.text(plot.x - 6.0, yc, &l, ctx.sz.x.labels, TEXT, (HAlign::Right, VAlign::Middle));
         }
     }
     runs.finish(ctx, &draw);
@@ -701,12 +701,12 @@ pub(super) fn treemap(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) 
     for (j, v, b) in squarify(&items, area) {
         let fill = point_color(data, j);
         ctx.rect(b.x, b.y, b.w, b.h, fill, Some((WHITE, 1.5)));
-        if b.w > 24.0 && b.h > ctx.sz.label * 1.6 {
-            let name = ctx.fit(&cat_label(data, j), ctx.sz.label, b.w - 8.0);
-            ctx.text(b.x + 4.0, b.y + 4.0, &name, ctx.sz.label, on(fill), (HAlign::Left, VAlign::Top));
-            if chart.data_labels && b.h > (ctx.sz.label + ctx.sz.data_labels) * 1.6 {
+        if b.w > 24.0 && b.h > ctx.sz.rest * 1.6 {
+            let name = ctx.fit(&cat_label(data, j), ctx.sz.rest, b.w - 8.0);
+            ctx.text(b.x + 4.0, b.y + 4.0, &name, ctx.sz.rest, on(fill), (HAlign::Left, VAlign::Top));
+            if chart.data_labels && b.h > (ctx.sz.rest + ctx.sz.data_labels) * 1.6 {
                 let t = ctx.fit(&f.format(v, None), ctx.sz.data_labels, b.w - 8.0);
-                ctx.text(b.x + 4.0, b.y + 4.0 + ctx.sz.label * 1.4, &t, ctx.sz.data_labels, on(fill), (HAlign::Left, VAlign::Top));
+                ctx.text(b.x + 4.0, b.y + 4.0 + ctx.sz.rest * 1.4, &t, ctx.sz.data_labels, on(fill), (HAlign::Left, VAlign::Top));
             }
         }
     }
@@ -720,8 +720,8 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         return;
     }
     let labels: Vec<String> = (0..ncat).map(|j| cat_label(data, j).into_owned()).collect();
-    let lw = labels.iter().map(|t| ctx.tw(t, ctx.sz.label)).fold(0.0f32, f32::max).min(area.w * 0.2);
-    let r = ((area.w - 2.0 * (lw + 8.0)).min(area.h - 2.0 * (ctx.sz.label * 1.4 + 6.0)) / 2.0).max(0.0);
+    let lw = labels.iter().map(|t| ctx.tw(t, ctx.sz.x.labels)).fold(0.0f32, f32::max).min(area.w * 0.2);
+    let r = ((area.w - 2.0 * (lw + 8.0)).min(area.h - 2.0 * (ctx.sz.x.labels * 1.4 + 6.0)) / 2.0).max(0.0);
     if r < 5.0 {
         return;
     }
@@ -734,7 +734,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
     let pt = |a: f32, rr: f32| [cx + rr * a.sin(), cy - rr * a.cos()];
     let ticks = sc.ticks();
     let spacing = r / ticks.len().saturating_sub(1).max(1) as f32;
-    let every = ((ctx.sz.label * 1.3 / spacing.max(1e-3)).ceil() as usize).max(1);
+    let every = ((ctx.sz.y.labels * 1.3 / spacing.max(1e-3)).ceil() as usize).max(1);
     for (ti, t) in ticks.into_iter().enumerate() {
         let rr = sc.frac(t) * r;
         if rr > 0.5 && chart.gridlines {
@@ -747,7 +747,7 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
             ctx.line(ring, GRID, HAIRLINE);
         }
         if ti % every == 0 {
-            ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), ctx.sz.label * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
+            ctx.text(cx - 3.0, cy - rr, &f.format(t, Some(sc.step)), ctx.sz.y.labels * 0.9, TEXT, (HAlign::Right, VAlign::Middle));
         }
     }
     let step = ncat.div_ceil(72).max(1);
@@ -770,8 +770,8 @@ pub(super) fn radar(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx) {
         } else {
             VAlign::Middle
         };
-        let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.sz.label, lw.max(20.0));
-        ctx.text(p[0], p[1], &t, ctx.sz.label, TEXT, (align, valign));
+        let t = ctx.fit(labels.get(j).map(String::as_str).unwrap_or(""), ctx.sz.x.labels, lw.max(20.0));
+        ctx.text(p[0], p[1], &t, ctx.sz.x.labels, TEXT, (align, valign));
     }
     for s in &data.series {
         let pts: Vec<Option<[f32; 2]>> = (0..ncat).map(|j| s.values.get(j).copied().flatten().map(|value| pt(ang(j), sc.frac(value) * r))).collect();

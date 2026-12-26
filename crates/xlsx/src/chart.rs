@@ -10,7 +10,8 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    Chart, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind, Workbook,
+    AxisText, Chart, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind,
+    Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
@@ -553,6 +554,11 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
     } else {
         (first_of(&["catAx", "dateAx"], &[]), first_of(&["valAx"], &[]))
     };
+    // The value axis of the secondary pair, whose other axis is hidden or, in a scatter, along the bottom or the top.
+    let second = plot
+        .into_iter()
+        .flat_map(|p| p.kids("valAx"))
+        .find(|a| !primary_axes.is_empty() && !primary(a) && shown(a) && !y_ax.is_some_and(|y| std::ptr::eq(y, *a)));
     let title_of = |a: Option<&El>| a.and_then(|a| a.child("title")).map(axis_title);
     let axis_titles = if plot.is_some() { (title_of(x_ax), title_of(y_ax)) } else { dc.axis_titles.clone() };
     // Each series element with its axes and the kind its group draws it as (a line's markers and
@@ -731,7 +737,7 @@ pub(crate) fn from_dml_chart(dc: DmlChart, root: Option<&El>, budget: &mut Chart
         by_rows: false,
         pivot,
         plotted: root.and_then(|r| r.child("chart")).map(plotted).unwrap_or_default(),
-        text: sizes::chart_text(root, plot, x_ax, y_ax),
+        text: sizes::chart_text(root, plot, [x_ax, y_ax, second]),
     };
     // Series of one family are one chart; series of other families make a combination chart.
     ch.set_drawn_kinds(&drawn, first_kind);
@@ -1318,11 +1324,19 @@ fn title_xml(t: &str, size: u32, upright: bool) -> String {
 pub(crate) struct Letters {
     pub(crate) chart: u32,
     pub(crate) title: u32,
-    pub(crate) axis_title: u32,
-    pub(crate) labels: u32,
+    pub(crate) x: AxisLetters,
+    pub(crate) y: AxisLetters,
+    pub(crate) y2: AxisLetters,
     pub(crate) legend: u32,
     pub(crate) data_labels: u32,
     pub(crate) data_table: u32,
+}
+
+/// The sizes of the title and of the labels of an axis.
+#[derive(Clone, Copy)]
+pub(crate) struct AxisLetters {
+    pub(crate) title: u32,
+    pub(crate) labels: u32,
 }
 
 impl Letters {
@@ -1332,11 +1346,16 @@ impl Letters {
     /// The sizes of `ch`'s letters in hundredths of a point; those of the kinds of 2016 are the same.
     pub(crate) fn of(ch: &Chart) -> Self {
         let t = &ch.text;
+        let axis = |axis: AxisText| {
+            let own = t.axis_pt(axis);
+            AxisLetters { title: look::hundredths(own.title, look::AXIS_TITLE), labels: look::hundredths(own.labels, look::LETTERS) }
+        };
         Letters {
             chart: look::hundredths(t.chart_pt(), look::LETTERS),
             title: look::hundredths(t.title_pt(), look::TITLE),
-            axis_title: look::hundredths(t.axis_titles_pt(), look::AXIS_TITLE),
-            labels: look::hundredths(t.labels_pt(), look::LETTERS),
+            x: axis(t.x),
+            y: axis(t.y),
+            y2: axis(t.y2),
             legend: look::hundredths(t.legend_pt(), look::LETTERS),
             data_labels: look::hundredths(t.data_labels_pt(), look::LETTERS),
             data_table: look::hundredths(t.data_table_pt(), look::LETTERS),
@@ -1345,8 +1364,7 @@ impl Letters {
 }
 
 struct Ax<'a> {
-    /// The sizes of the letters of the chart.
-    letters: Letters,
+    letters: AxisLetters,
     cat: bool,
     id: u32,
     cross: u32,
@@ -1371,7 +1389,7 @@ fn axis_xml(a: &Ax<'_>) -> String {
         let _ = write!(s, "<c:majorGridlines>{}</c:majorGridlines>", look::line(look::GRID).replace("<a:noFill/><a:ln", "<a:ln"));
     }
     if let Some(t) = a.title {
-        s.push_str(&title_xml(t, a.letters.axis_title, matches!(a.pos, "l" | "r")));
+        s.push_str(&title_xml(t, a.letters.title, matches!(a.pos, "l" | "r")));
     }
     let _ = write!(
         s,
@@ -1512,7 +1530,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     };
     if primary_axes != Axes::None {
         s.push_str(&axis_xml(&Ax {
-            letters,
+            letters: letters.x,
             cat,
             id: 1,
             cross: 2,
@@ -1524,7 +1542,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             line: Some(look::AXIS),
         }));
         s.push_str(&axis_xml(&Ax {
-            letters,
+            letters: letters.y,
             cat: false,
             id: 2,
             cross: 1,
@@ -1549,7 +1567,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
     };
     if !cat_pos.is_empty() {
         s.push_str(&axis_xml(&Ax {
-            letters,
+            letters: letters.x,
             cat,
             id: 3,
             cross: 4,
@@ -1561,7 +1579,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart, book_name: &str) -> Str
             line: None,
         }));
         s.push_str(&axis_xml(&Ax {
-            letters,
+            letters: letters.y2,
             cat: false,
             id: 4,
             cross: 3,

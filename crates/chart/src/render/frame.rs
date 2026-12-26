@@ -47,21 +47,21 @@ pub(super) fn chart_title(chart: &Chart, data: &ChartData) -> Option<String> {
 }
 
 pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
-    let size = ctx.sz.axis_title;
-    let lh = size * 1.4 + 2.0;
+    let (size, upright) = (ctx.sz.x.title, ctx.sz.y.title);
+    let row = |size: f32| size * 1.4 + 2.0;
     if let Some(t) = chart.x_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         let t = ctx.fit(t, size, area.w);
         ctx.text(area.cx(), area.bottom(), &t, size, TEXT, (HAlign::Center, VAlign::Bottom));
-        area.h -= lh;
+        area.h -= row(size);
     }
     if let Some(t) = chart.y_title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
-        let t = ctx.fit(t, size, area.h);
+        let t = ctx.fit(t, upright, area.h);
         if !t.is_empty() {
             ctx.out.push(Prim::Text {
                 x: area.x,
                 y: area.cy(),
                 text: t,
-                size,
+                size: upright,
                 color: TEXT,
                 bold: false,
                 align: HAlign::Center,
@@ -69,8 +69,8 @@ pub(super) fn axis_titles(ctx: &mut Ctx, chart: &Chart, mut area: Bx) -> Bx {
                 rotation: -PI / 2.0,
             });
         }
-        area.x += lh;
-        area.w -= lh;
+        area.x += row(upright);
+        area.w -= row(upright);
     }
     area
 }
@@ -148,19 +148,20 @@ impl ValAxis<'_> {
 
 /// Draws gridlines, axis labels and the category axis line; returns the plot rectangle.
 pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis>, horizontal: bool, grid: bool) -> Bx {
-    let ls = ctx.sz.label;
-    let lh = ls * 1.4;
+    // the letters of the categories (or of the x values), of the values and of those of the second scale
+    let (ls, ys, y2s) = (ctx.sz.x.labels, ctx.sz.y.labels, ctx.sz.y2.labels);
+    let (lh, yh) = (ls * 1.4, ys * 1.4);
     let ylabels = y.labels();
     let stub = match &cat {
         CatAxis::Table(_, width) => *width,
         _ => 0.0,
     };
-    let maxw = |ctx: &Ctx, l: &[(f64, String)]| l.iter().map(|(_, t)| ctx.tw(t, ls)).fold(0.0f32, f32::max);
+    let maxw = |ctx: &Ctx, l: &[(f64, String)], size: f32| l.iter().map(|(_, t)| ctx.tw(t, size)).fold(0.0f32, f32::max);
     if !horizontal {
-        let left = (maxw(ctx, &ylabels) + 6.0).min(area.w * 0.4).max(stub);
+        let left = (maxw(ctx, &ylabels, ys) + 6.0).min(area.w * 0.4).max(stub);
         let y2labels = y2.map(ValAxis::labels);
         let right = match (&y2labels, &cat) {
-            (Some(l), _) => (maxw(ctx, l) + 6.0).min(area.w * 0.3),
+            (Some(l), _) => (maxw(ctx, l, y2s) + 6.0).min(area.w * 0.3),
             (None, CatAxis::Numeric(s, f)) => (ctx.tw(&f.format(s.max, Some(s.step)), ls) / 2.0).min(area.w * 0.2),
             _ => 4.0,
         };
@@ -168,7 +169,9 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             CatAxis::Labels(_, o) => o.len() as f32,
             CatAxis::Numeric(..) | CatAxis::Table(..) => 0.0,
         };
-        let plot = Bx { x: area.x + left, y: area.y + lh * 0.5, w: area.w - left - right, h: area.h - lh * 1.5 - 4.0 - lh * levels };
+        // the label at the top of a scale stands half above the plot
+        let top = if y2labels.is_some() { yh.max(y2s * 1.4) } else { yh } * 0.5;
+        let plot = Bx { x: area.x + left, y: area.y + top, w: area.w - left - right, h: area.h - top - 4.0 - lh * (levels + 1.0) };
         if !plot.ok() {
             return plot;
         }
@@ -177,12 +180,12 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
             if grid {
                 ctx.hline(plot.x, plot.right(), yy, GRID, HAIRLINE);
             }
-            ctx.text(plot.x - 4.0, yy, t, ls, TEXT, (HAlign::Right, VAlign::Middle));
+            ctx.text(plot.x - 4.0, yy, t, ys, TEXT, (HAlign::Right, VAlign::Middle));
         }
         if let (Some(a), Some(l)) = (y2, &y2labels) {
             for (v, t) in l {
                 let yy = plot.bottom() - a.scale.frac(*v) * plot.h;
-                ctx.text(plot.right() + 4.0, yy, t, ls, TEXT, (HAlign::Left, VAlign::Middle));
+                ctx.text(plot.right() + 4.0, yy, t, y2s, TEXT, (HAlign::Left, VAlign::Middle));
             }
         }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };
@@ -244,13 +247,13 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
         let level_w: Vec<f32> =
             outer.iter().map(|l| (l.iter().take(2000).map(|t| ctx.tw(t, ls)).fold(0.0f32, f32::max) + 6.0).min(area.w * 0.15)).collect();
         let levels_w: f32 = level_w.iter().sum();
-        let right = ylabels.last().map(|(_, t)| ctx.tw(t, ls) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + 2.0;
+        let right = ylabels.last().map(|(_, t)| ctx.tw(t, ys) / 2.0).unwrap_or(0.0).min(area.w * 0.2) + 2.0;
         let left = (lw + levels_w).max(stub);
-        let plot = Bx { x: area.x + left, y: area.y + 2.0, w: area.w - left - right, h: area.h - lh - 6.0 };
+        let plot = Bx { x: area.x + left, y: area.y + 2.0, w: area.w - left - right, h: area.h - yh - 6.0 };
         if !plot.ok() {
             return plot;
         }
-        let vw = maxw(ctx, &ylabels);
+        let vw = maxw(ctx, &ylabels, ys);
         let slot = plot.w / ylabels.len().max(1) as f32;
         let k = (((vw + 6.0) / slot.max(1e-3)).ceil() as usize).max(1);
         for (i, (v, t)) in ylabels.iter().enumerate() {
@@ -259,7 +262,7 @@ pub(super) fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Opti
                 ctx.vline(xx, plot.y, plot.bottom(), GRID, HAIRLINE);
             }
             if i % k == 0 {
-                ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, (HAlign::Center, VAlign::Top));
+                ctx.text(xx, plot.bottom() + 3.0, t, ys, TEXT, (HAlign::Center, VAlign::Top));
             }
         }
         let zero = if y.scale.min <= 0.0 && y.scale.max >= 0.0 { 0.0 } else { y.scale.min };

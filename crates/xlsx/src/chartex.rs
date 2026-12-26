@@ -6,7 +6,7 @@ use std::{collections::HashMap, fmt::Write as _};
 
 use gridcraft_core::RangeRef;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, ChartText, LegendPos, QuartileMethod, Series, Workbook};
+use gridcraft_model::{AxisText, Chart, ChartKind, ChartText, LegendPos, QuartileMethod, Series, Workbook};
 
 use crate::chart::Letters;
 use crate::drawing::srgb;
@@ -178,18 +178,18 @@ pub(crate) fn from_dml_chartex(dc: craft_drawingml::chart::Chart, root: Option<&
     // The sizes of the letters say where they are in the file: the chart space, the title, the axes,
     // the legend and the labels of the points (the first series that has them).
     let chart = root.and_then(|r| r.child("chart"));
-    let axis = |is_val: bool| {
-        root?
-            .path(&["chart", "plotArea"])?
-            .kids("axis")
-            .find(|a| if is_val { a.child("valScaling").is_some() } else { a.child("catScaling").is_some() })
+    // The second value axis is the one of the percentages of a Pareto chart.
+    let sizes = |scaling: &str, nth: usize| {
+        let axis = root.and_then(|r| r.path(&["chart", "plotArea"])).and_then(|p| p.kids("axis").filter(|a| a.child(scaling).is_some()).nth(nth));
+        let part = |name: &str| axis.and_then(|a| a.child(name));
+        AxisText { title: part("title").and_then(crate::chart::chartex_title_size), labels: part("txPr").and_then(crate::chart::props_size) }
     };
-    let axes = [axis(false), axis(true)];
     let text = ChartText {
         chart: root.and_then(|r| r.child("txPr")).and_then(crate::chart::props_size),
         title: chart.and_then(|c| c.child("title")).and_then(crate::chart::chartex_title_size),
-        axis_titles: axes.iter().flatten().find_map(|a| a.child("title").and_then(crate::chart::props_size)),
-        labels: axes.iter().flatten().find_map(|a| a.child("txPr").and_then(crate::chart::props_size)),
+        x: sizes("catScaling", 0),
+        y: sizes("valScaling", 0),
+        y2: AxisText { title: None, ..sizes("valScaling", 1) },
         legend: chart.and_then(|c| c.child("legend")).and_then(|l| l.child("txPr")).and_then(crate::chart::props_size),
         data_labels: series_els.iter().find_map(|s| s.child("dataLabels").and_then(|l| l.child("txPr")).and_then(crate::chart::props_size)),
         data_table: None,
@@ -471,42 +471,43 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         ChartKind::Funnel => Some("0.06"),
         _ => None,
     };
-    // The letters of the axes are written only when the model gives them a size, so a chart that
-    // says none keeps its axes as they were.
-    let labels = if ch.text.labels_pt().is_some() { crate::chart::chartex_letters(letters.labels) } else { String::new() };
-    let title = |t: Option<&str>| {
+    // The letters of an axis are written only when it has a size of its own: without one it takes the chart's.
+    let labels = |own: AxisText, size: u32| match ChartText::clean(own.labels) {
+        Some(_) => crate::chart::chartex_letters(size),
+        None => String::new(),
+    };
+    let title = |t: Option<&str>, size: u32| {
         t.filter(|t| !t.is_empty())
             .map(|t| {
-                format!(
-                    "<cx:title><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>",
-                    esc(t),
-                    crate::chart::chartex_title(letters.axis_title)
-                )
+                format!("<cx:title><cx:tx><cx:txData><cx:v>{}</cx:v></cx:txData></cx:tx>{}</cx:title>", esc(t), crate::chart::chartex_title(size))
             })
             .unwrap_or_default()
     };
     if let Some(gap) = gap {
         let _ = write!(
             s,
-            "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/>{labels}</cx:axis>",
+            "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/>{}</cx:axis>",
             esc_attr(gap),
-            title(ch.x_title.as_deref())
+            title(ch.x_title.as_deref(), letters.x.title),
+            labels(ch.text.x, letters.x.labels)
         );
         if ch.kind != ChartKind::Funnel {
             let _ = write!(
                 s,
-                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/>{labels}</cx:axis>",
-                title(ch.y_title.as_deref()),
+                "<cx:axis id=\"1\"><cx:valScaling/>{}{}<cx:tickLabels/>{}</cx:axis>",
+                title(ch.y_title.as_deref(), letters.y.title),
                 if ch.gridlines {
                     format!("<cx:majorGridlines><cx:spPr><a:ln w=\"9525\"><a:solidFill>{GREY}</a:solidFill></a:ln></cx:spPr></cx:majorGridlines>")
                 } else {
                     String::new()
-                }
+                },
+                labels(ch.text.y, letters.y.labels)
             );
         }
     }
     if pareto {
-        let _ = write!(s, "<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/>{labels}</cx:axis>");
+        let own = labels(ch.text.y2, letters.y2.labels);
+        let _ = write!(s, "<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/>{own}</cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
