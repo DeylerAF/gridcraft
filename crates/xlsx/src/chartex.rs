@@ -486,13 +486,12 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             .unwrap_or_default()
     };
     if let Some(gap) = gap {
-        let _ =
-            write!(
-                s,
-                "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/>{labels}</cx:axis>",
-                esc_attr(gap),
-                title(ch.x_title.as_deref())
-            );
+        let _ = write!(
+            s,
+            "<cx:axis id=\"0\"><cx:catScaling gapWidth=\"{}\"/>{}<cx:tickLabels/>{labels}</cx:axis>",
+            esc_attr(gap),
+            title(ch.x_title.as_deref())
+        );
         if ch.kind != ChartKind::Funnel {
             let _ = write!(
                 s,
@@ -507,10 +506,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         }
     }
     if pareto {
-        let _ = write!(
-            s,
-            "<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/>{labels}</cx:axis>"
-        );
+        let _ = write!(s, "<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/>{labels}</cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {
@@ -523,11 +519,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
     if let Some(p) = pos {
         // The legend's letters are written only when the model gives them a size.
         if ch.text.legend_pt().is_some() {
-            let _ = write!(
-                s,
-                "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\">{}</cx:legend>",
-                crate::chart::chartex_letters(letters.legend)
-            );
+            let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\">{}</cx:legend>", crate::chart::chartex_letters(letters.legend));
         } else {
             let _ = write!(s, "<cx:legend pos=\"{p}\" align=\"ctr\" overlay=\"0\"/>");
         }

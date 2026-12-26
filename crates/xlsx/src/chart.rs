@@ -10,8 +10,7 @@ use craft_drawingml::style::{ColorBase, ColorRef as DmlColor, Fill as DmlFill};
 use gridcraft_core::{CellRef, RangeRef, Value, category_levels};
 use gridcraft_formula::Expr;
 use gridcraft_model::{
-    Chart, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind,
-    Workbook,
+    Chart, ChartDataTable, ChartKind, ChartText, Color, LegendPos, LineDash, Plotted, Series, SparklineEmpty, Trendline, TrendlineKind, Workbook,
 };
 
 use crate::drawing::{dml_color, srgb};
